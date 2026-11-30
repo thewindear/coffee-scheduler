@@ -15,6 +15,8 @@
 | **幂等投递** | `idempotency_key` 防止重复投递 |
 | **Redis Lua 原子操作** | pull / ack / nack / heartbeat / pump 均由 Lua 脚本保证原子性 |
 | **MySQL 分区表** | 按天 `RANGE` 分区 + UUIDv7 自动裁剪，支持海量历史查询 |
+| **动态任务类型与结果派发** | MySQL 持久化 `task_type_configs` 与 `result_subscriptions`，通过 Admin API / CLI 动态增删改，无需重启 |
+| **分级结构化日志** | 支持 `text` / `json` 格式与 `X-Request-ID` 请求追踪，严格不输出 token、`payload` 与 `receipt` |
 | **Prometheus 指标** | 内建 `/metrics` 端点，开箱即用 |
 
 ## 🏗️ 架构概览
@@ -120,9 +122,23 @@ python -m app.admin issue ops
 | `dlq_read`、`dlq_retry` | 查看和批量重试授权范围内的死信 |
 | `monitor`、`metrics` | 范围内的队列与投递统计，或部署级 Prometheus 指标 |
 | `cron_read`、`cron_manage` | 定时规则的读写。规则归属创建服务，创建、启用和触发还校验目标队列的提交权限 |
-| `create-service --admin` | 全局操作与管理员 Worker 查询 |
+| `create-service --admin` | 全局操作、管理员 Worker 查询与 `/api/v1/admin/task-types` 动态配置管理 |
 
-升级前排空旧版本正在执行的租约，并先运行 `alembic upgrade head`。通过 CLI 重建服务授权和默认 HTTP 订阅，配置自定义类型时使用 `task_types` 和 `task_type`。数据库订阅按业务、类型、接收服务和步骤去重，覆盖同一绑定的静态接收规则。配置中的 `shared_grants` 仍可显式选择额外接收方，已停用的数据库绑定会屏蔽相同的静态规则。Kafka 默认接收规则可继续留在类型配置中。历史 Cron 规则由管理员通过启用操作领用后恢复触发。
+动态管理源任务类型（`task_type`）与下游订阅无需重启任何 API 或 Scheduler 进程：
+
+```bash
+# 1. 创建/更新源任务类型路由（等价于 PUT /api/v1/admin/task-types/{business}/{task_type}）
+python -m app.admin upsert-task-type editorial document.inspect documents.inspect
+
+# 2. 查询或删除任务类型（存在关联订阅时禁止删除）
+python -m app.admin list-task-types --business editorial
+python -m app.admin delete-task-type editorial document.inspect
+
+# 3. 开通/停用/恢复下游 HTTP 结果订阅
+python -m app.admin open-subscription editorial document.inspect archive archive documents.archive
+```
+
+数据库订阅按业务、类型、接收服务和步骤去重；`shared_grants` 仍可显式选择额外接收方，已停用的数据库绑定会屏蔽对应的默认规则，Kafka 默认接收规则可继续配在任务类型的 `default_services` 中。历史 Cron 规则由管理员通过启用操作领用后恢复触发。
 
 停用订阅后可继续领取之前确认的任务。需要停止领取时，另行运行 `revoke-grant <service> pull --business <id> --queue <queue>`。使用 `list-subscriptions` 查看当前状态，使用 `enable-subscription` 恢复接收后续完成结果。
 
@@ -161,6 +177,15 @@ python -m app.admin issue ops
 | `GET` | `/api/v1/deliveries/stats` | 结果投递和处理统计 |
 | `GET` | `/api/v1/deliveries/backlog` | 源任务、待派发和处理任务积压 |
 | `GET` | `/api/v1/admin/workers` | 按服务和队列查询近期活跃 Worker |
+
+### 动态任务类型配置（管理员）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/api/v1/admin/task-types` | 列出任务类型配置（支持 `business_id` / `task_type` 筛选） |
+| `GET` | `/api/v1/admin/task-types/{business_id}/{task_type}` | 查询单条任务类型配置 |
+| `PUT` | `/api/v1/admin/task-types/{business_id}/{task_type}` | 动态创建或更新任务类型配置 |
+| `DELETE` | `/api/v1/admin/task-types/{business_id}/{task_type}` | 删除任务类型配置（存在关联订阅时返回 409） |
 
 ### Cron 定时任务
 
@@ -342,9 +367,13 @@ python -m scripts.bench_local --tasks 5000 --producers 16 --workers 16
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `APP_ENV` | `dev` | 运行环境 |
-| `HOST` | `0.0.0.0` | 监听地址 |
-| `PORT` | `8000` | 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址（`uvicorn` CLI 需显式传 `--host` 或 `UVICORN_HOST`） |
+| `PORT` | `8000` | 监听端口（`uvicorn` CLI 需显式传 `--port` 或 `UVICORN_PORT`） |
 | `EMBEDDED_SCHEDULER` | `true` | 是否内嵌调度引擎（开发模式） |
+| `REQUIRE_HTTPS` | `true` | 是否强制要求 HTTPS（本地开发可设 `false`） |
+| `TRUSTED_PROXY_IPS` | `[]` | 受信任反向代理 IP / CIDR 列表 |
+| `LOG_LEVEL` | `INFO` | 日志级别（`DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`） |
+| `LOG_FORMAT` | `text` | 日志格式（`text` 或 `json`） |
 
 ### Redis
 
@@ -381,7 +410,7 @@ python -m scripts.bench_local --tasks 5000 --producers 16 --workers 16
 | `DEFAULT_LEASE_SECONDS` | `60` | 默认租约时长 |
 | `RETRY_BASE_DELAY_MS` | `1000` | 重试指数退避基数 |
 | `MAX_RECEIPT_BYTES` | `16384` | 回执最大字节数（16KB） |
-| `TASK_HASH_TTL_SECONDS` | `86400` | Redis 任务 Hash 过期时间 |
+| `TASK_HASH_TTL_SECONDS` | `300` | Redis 终态存根（Tombstone）过期时间（秒） |
 | `IDEMPOTENCY_TTL_SECONDS` | `86400` | 幂等键过期时间 |
 | `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Worker 心跳 TTL |
 | `PARTITION_PRECREATE_DAYS` | `7` | 预创建分区天数 |
@@ -448,49 +477,69 @@ ruff check app/ tests/
 coffee-scheduler/
 ├── app/
 │   ├── api/
-│   │   ├── deps.py              # FastAPI 依赖注入
+│   │   ├── deps.py                  # FastAPI 依赖注入 & Bearer 鉴权
 │   │   └── v1/
-│   │       ├── tasks.py         # 任务 API 路由
-│   │       └── cron_jobs.py     # Cron 规则 API 路由
+│   │       ├── tasks.py             # 任务 API 路由
+│   │       ├── deliveries.py        # 结果派发与统计路由
+│   │       ├── cron_jobs.py         # Cron 规则 API 路由
+│   │       ├── workers.py           # 管理员 Worker 查询路由
+│   │       └── task_types.py        # 管理员动态任务类型配置路由
 │   ├── core/
-│   │   ├── config.py            # Pydantic Settings 配置
-│   │   ├── db.py                # SQLAlchemy 异步引擎 & 分区管理
-│   │   ├── metrics.py           # Prometheus 自定义指标
-│   │   ├── redis_client.py      # Redis 客户端 & Lua 脚本加载器
-│   │   └── uuidv7.py            # UUIDv7 生成器
+│   │   ├── access.py                # 服务身份、凭证摘要与操作授权
+│   │   ├── config.py                # Pydantic Settings 配置
+│   │   ├── db.py                    # SQLAlchemy 异步引擎 & 分区管理
+│   │   ├── delivery_config.py       # 动态任务类型配置校验与持久化
+│   │   ├── logging.py               # 分级结构化日志 & request_id 上下文
+│   │   ├── metrics.py               # Prometheus 自定义指标
+│   │   ├── redis_client.py          # Redis 客户端 & Lua 脚本加载器
+│   │   ├── subscriptions.py         # 持久 HTTP 订阅管理
+│   │   └── uuidv7.py                # UUIDv7 生成器
 │   ├── lua/
-│   │   ├── pull.lua             # 原子拉取任务
-│   │   ├── ack.lua              # 原子确认完成
-│   │   ├── nack.lua             # 原子失败重试/死信
-│   │   ├── heartbeat.lua        # 原子续租
-│   │   ├── pump.lua             # 延迟队列 → 就绪队列
-│   │   └── reap_lease.lua       # 过期租约回收
+│   │   ├── pull.lua                 # 原子拉取任务
+│   │   ├── ack.lua                  # 原子确认完成 & 终态存根清理
+│   │   ├── nack.lua                 # 原子失败重试/死信 & 终态存根清理
+│   │   ├── heartbeat.lua            # 原子续租
+│   │   ├── pump.lua                 # 延迟队列 → 就绪队列
+│   │   └── reap_lease.lua           # 过期租约回收
 │   ├── models/
-│   │   └── tables.py            # SQLAlchemy ORM 表定义
+│   │   └── tables.py                # SQLAlchemy ORM 表定义（含完整表/字段注释）
 │   ├── schemas/
-│   │   ├── tasks.py             # 任务请求/响应 Schema
-│   │   └── cron_jobs.py         # Cron 规则 Schema
+│   │   ├── tasks.py                 # 任务请求/响应 Schema
+│   │   ├── delivery.py              # 派发追踪 Schema
+│   │   └── cron_jobs.py             # Cron 规则 Schema
 │   ├── services/
-│   │   ├── dispatcher.py        # 核心调度逻辑
-│   │   ├── flusher.py           # 异步批量刷盘
-│   │   └── scheduler_loop.py    # 调度引擎（Pump/Reaper/Cron）
-│   ├── main.py                  # FastAPI 应用入口
-│   └── worker_scheduler.py      # 独立 Scheduler 进程入口
+│   │   ├── dispatcher.py            # 核心调度逻辑
+│   │   ├── delivery_dispatcher.py   # 结果派发与状态对账
+│   │   ├── kafka_publisher.py       # Kafka 兼容派发器
+│   │   ├── flusher.py               # 异步批量刷盘
+│   │   └── scheduler_loop.py        # 调度引擎（Pump/Reaper/Cron）
+│   ├── admin.py                     # 管理员 CLI（python -m app.admin）
+│   ├── main.py                      # FastAPI 应用入口
+│   └── worker_scheduler.py          # 独立 Scheduler 进程入口
+├── sdk/python/                      # 独立可安装 Python Worker SDK
+├── examples/                        # 端到端使用示例
 ├── tests/
-│   ├── conftest.py              # 测试 Fixtures
-│   ├── test_tasks_lifecycle.py  # 任务生命周期测试
-│   └── test_retry_dlq_and_queries.py  # 重试、死信、查询测试
-├── openspec/                    # 设计文档
-├── docker-compose.yml           # 开发环境 Redis + MySQL
-├── pyproject.toml               # 项目元数据 & 依赖
-└── .env.example                 # 环境变量模板
+│   ├── conftest.py                  # 测试 Fixtures
+│   ├── test_tasks_lifecycle.py      # 任务生命周期测试
+│   ├── test_retry_dlq_and_queries.py# 重试、死信、查询测试
+│   ├── test_result_delivery.py      # 结果派发与隔离测试
+│   ├── test_dynamic_task_types.py   # 动态任务类型配置与 CLI 测试
+│   ├── test_redis_task_hash.py      # Redis Hash 精简与终态存根测试
+│   ├── test_worker_access.py        # 鉴权、订阅与并发测试
+│   ├── test_worker_sdk.py           # Python Worker SDK 测试
+│   ├── test_logging.py              # 分级结构化日志与脱敏测试
+│   └── test_schema_comments.py      # 表/字段注释与迁移兼容性测试
+├── openspec/                        # OpenSpec 规范与变更文档
+├── docker-compose.yml               # 开发环境 Redis + MySQL
+├── pyproject.toml                   # 项目元数据 & 依赖
+└── .env.example                     # 环境变量模板
 ```
 
 ## 📊 Redis 数据结构
 
 | Key | 类型 | 说明 |
 |-----|------|------|
-| `cs:task:{task_id}` | Hash | 任务元数据（payload、status、retry 等） |
+| `cs:task:{task_id}` | Hash | 运行中存最小必要调度字段（省略冗余/空值/默认值）；进入 `SUCCEEDED`/`DEAD` 终态后清理 `payload`/`receipt` 等大字段，仅保留极简存根（默认 TTL 300s），完整详情回源 MySQL |
 | `cs:idemp:{key}` | String | 幂等键（`SET NX EX`） |
 | `cs:delay:{shard}` | ZSET | 延迟队列（score = 执行时间戳），16 片分片 |
 | `cs:ready:{queue}` | ZSET | 就绪优先级队列（score = 优先级复合分值） |

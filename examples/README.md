@@ -4,10 +4,10 @@
 
 ## 开通
 
-在 API、独立调度器和管理员 CLI 使用相同的 `DELIVERY_CONFIG_JSON`。用 Alembic 初始化或升级 MySQL 后，在部署环境执行以下命令。
+用 Alembic 初始化或升级 MySQL 后，在部署环境执行以下命令动态注册任务类型、服务授权与下游订阅（无需重启服务；也可以通过管理员接口 `PUT /api/v1/admin/task-types/editorial/document.inspect` 完成任务类型配置）：
 
 ```bash
-export DELIVERY_CONFIG_JSON='{"task_types":[{"business_id":"editorial","task_type":"document.inspect","queue":"documents.inspect"}]}'
+python -m app.admin upsert-task-type editorial document.inspect documents.inspect
 
 python -m app.admin create-service author --business editorial
 python -m app.admin grant author submit --business editorial --task-type document.inspect
