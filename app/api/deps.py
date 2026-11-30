@@ -1,3 +1,4 @@
+import logging
 from ipaddress import ip_address
 
 from fastapi import Depends, HTTPException, Request
@@ -6,8 +7,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, authenticate
+from app.core.logging import log_event
 from app.services.dispatcher import TaskDispatcher
 
+logger = logging.getLogger(__name__)
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -30,8 +33,25 @@ async def get_identity(
             identity = await authenticate(session, credentials.credentials)
         if identity is not None:
             if request.app.state.settings.require_https and request.url.scheme != "https":
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "auth_forbidden",
+                    service_name=identity.service_name,
+                    reason="https_required",
+                    method=request.method,
+                    path=request.url.path,
+                )
                 raise HTTPException(403, "HTTPS is required")
             return identity
+    log_event(
+        logger,
+        logging.WARNING,
+        "auth_failed",
+        reason="missing_credentials" if not credentials else "invalid_credentials",
+        method=request.method,
+        path=request.url.path,
+    )
     raise HTTPException(
         401, "Valid Bearer credentials are required", headers={"WWW-Authenticate": "Bearer"}
     )

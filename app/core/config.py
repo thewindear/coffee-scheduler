@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     flusher_flush_interval_ms: int = 100
 
     max_receipt_bytes: int = 16384
-    task_hash_ttl_seconds: int = 86400
+    task_hash_ttl_seconds: int = 300
     idempotency_ttl_seconds: int = 86400
     worker_heartbeat_ttl_seconds: int = Field(default=60, ge=1)
     trusted_proxy_ips: list[str] = Field(default_factory=list)
@@ -46,7 +46,25 @@ class Settings(BaseSettings):
     delivery_batch_size: int = 100
     default_artifact_retention_seconds: int = 604800
     default_e2e_timeout_seconds: int = 3600
-    delivery_config_json: str | None = None
+
+    log_level: str = "INFO"
+    log_format: str = "text"
+
+    @field_validator("log_level")
+    @classmethod
+    def validate_log_level(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError(f"Unsupported LOG_LEVEL: {value}")
+        return normalized
+
+    @field_validator("log_format")
+    @classmethod
+    def validate_log_format(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"text", "json"}:
+            raise ValueError(f"Unsupported LOG_FORMAT: {value}")
+        return normalized
 
     @field_validator("trusted_proxy_ips")
     @classmethod

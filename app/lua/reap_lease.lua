@@ -44,7 +44,7 @@ for _, task_id in ipairs(expired) do
             redis.call("ZADD", prefix .. ":delay:" .. tostring(shard), next_run_at, task_id)
             table.insert(results, {task_id, "RETRY", tostring(next_retry), vals[4] or "", vals[5] or "0", tostring(next_run_at), vals[6] or ""})
         else
-            redis.call("HSET", task_key, "status", "DEAD", "finished_at", now_ms, "receipt", timeout_receipt)
+            redis.call("HSET", task_key, "status", "DEAD", "finished_at", now_ms)
             redis.call("RPUSH", KEYS[2], task_id)
             redis.call("EXPIRE", task_key, hash_ttl_sec)
             table.insert(results, {task_id, "DEAD", tostring(retry_count), vals[4] or "", vals[5] or "0", tostring(now_ms), vals[6] or ""})

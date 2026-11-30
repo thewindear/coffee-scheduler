@@ -12,10 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, forbidden, insert_once
 from app.core.config import Settings
-from app.core.delivery_config import DeliveryRegistry
+from app.core.delivery_config import get_task_type
+from app.core.logging import log_event
 from app.core.metrics import TASKS_SUBMITTED
 from app.core.redis_client import RedisLuaManager
-from app.core.uuidv7 import extract_uuid7_timestamp_ms, uuid7
+from app.core.uuidv7 import uuid7
 from app.models.tables import DeliveryDispatch, SourceSubmission, TaskCompletion, TaskRecord
 from app.schemas.delivery import (
     BacklogSegment,
@@ -31,7 +32,13 @@ from app.schemas.delivery import (
     TaskDeliveriesResponse,
 )
 from app.schemas.tasks import ArtifactRef, TaskSubmitResponse
-from app.services.dispatcher import TaskDispatcher, _ms_to_naive_utc, _naive_utc, _public_payload
+from app.services.dispatcher import (
+    TaskDispatcher,
+    _ms_to_naive_utc,
+    _naive_utc,
+    _public_payload,
+    build_task_hash_fields,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,14 +52,12 @@ class DeliveryDispatcher:
         dispatcher: TaskDispatcher,
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
-        registry: DeliveryRegistry,
     ) -> None:
         self.redis_mgr = redis_mgr
         self.redis = redis_mgr.redis
         self.dispatcher = dispatcher
         self.session_factory = session_factory
         self.settings = settings
-        self.registry = registry
 
     async def _project_task_to_redis(
         self,
@@ -69,51 +74,40 @@ class DeliveryDispatcher:
         if lease_score is not None and float(lease_score) > now_ms:
             return False
 
-        created_ms = extract_uuid7_timestamp_ms(task_row.task_id) or int(
-            task_row.created_at.replace(tzinfo=UTC).timestamp() * 1000
-        )
-        fields: dict[str, str] = {
-            "task_id": task_row.task_id,
-            "queue": task_row.queue,
-            "priority": str(task_row.priority),
-            "idempotency_key": task_row.idempotency_key or "",
-            "payload": json.dumps(
+        fields = build_task_hash_fields(
+            queue=task_row.queue,
+            priority=task_row.priority,
+            payload_json=json.dumps(
                 _public_payload(task_row.task_kind, task_row.payload),
                 separators=(",", ":"),
                 ensure_ascii=False,
             ),
-            "retry_count": str(task_row.retry_count),
-            "max_retries": str(
+            scheduled_at=task_row.scheduled_at,
+            max_retries=(
                 task_row.max_retries
                 if task_row.max_retries is not None
                 else self.settings.default_max_retries
             ),
-            "lease_ttl": str(task_row.lease_seconds or self.settings.default_lease_seconds),
-            "scheduled_at": str(task_row.scheduled_at),
-            "created_at_ms": str(created_ms),
-            "task_kind": task_row.task_kind,
-            "lease_generation": str(task_row.lease_generation),
-        }
-        if task_row.business_id:
-            fields["business_id"] = task_row.business_id
-        if task_row.task_type:
-            fields["task_type"] = task_row.task_type
-        if task_row.business_request_id:
-            fields["business_request_id"] = task_row.business_request_id
-        if task_row.source_task_id:
-            fields["source_task_id"] = task_row.source_task_id
-        if task_row.completion_id:
-            fields["completion_id"] = task_row.completion_id
-        if task_row.recipient_service:
-            fields["recipient_service"] = task_row.recipient_service
-        if task_row.step:
-            fields["step"] = task_row.step
-        if task_row.parent_task_id:
-            fields["parent_task_id"] = task_row.parent_task_id
-        if task_row.rerun_of_task_id:
-            fields["rerun_of_task_id"] = task_row.rerun_of_task_id
-        if artifacts is not None:
-            fields["artifacts"] = json.dumps(artifacts, separators=(",", ":"), ensure_ascii=False)
+            lease_ttl=task_row.lease_seconds or self.settings.default_lease_seconds,
+            task_kind=task_row.task_kind,
+            retry_count=task_row.retry_count,
+            lease_generation=task_row.lease_generation,
+            idempotency_key=task_row.idempotency_key,
+            business_id=task_row.business_id,
+            task_type=task_row.task_type,
+            business_request_id=task_row.business_request_id,
+            source_task_id=task_row.source_task_id,
+            completion_id=task_row.completion_id,
+            recipient_service=task_row.recipient_service,
+            step=task_row.step,
+            parent_task_id=task_row.parent_task_id,
+            rerun_of_task_id=task_row.rerun_of_task_id,
+            artifacts_json=(
+                json.dumps(artifacts, separators=(",", ":"), ensure_ascii=False)
+                if artifacts is not None
+                else None
+            ),
+        )
 
         _, _, created = await self.dispatcher._enqueue_task(
             task_row.task_id,
@@ -213,6 +207,18 @@ class DeliveryDispatcher:
         for task_row, artifacts in projections:
             await self._project_task_to_redis(task_row, artifacts=artifacts)
             TASKS_SUBMITTED.labels(queue=task_row.queue).inc()
+            log_event(
+                logger,
+                logging.INFO,
+                "delivery_dispatched",
+                processing_task_id=task_row.task_id,
+                source_task_id=task_row.source_task_id,
+                completion_id=task_row.completion_id,
+                recipient_service=task_row.recipient_service,
+                step=task_row.step,
+                target_queue=task_row.queue,
+                business_id=task_row.business_id,
+            )
         return len(projections)
 
     async def reconcile_once(self) -> int:
@@ -248,6 +254,8 @@ class DeliveryDispatcher:
                         break
             finally:
                 await records.close()
+        if repaired:
+            log_event(logger, logging.INFO, "delivery_reconciled", repaired_count=repaired)
         return repaired
 
     async def _load_source(
@@ -577,6 +585,18 @@ class DeliveryDispatcher:
                 )
 
         await self._project_task_to_redis(new_task, artifacts=comp.artifacts)
+        log_event(
+            logger,
+            logging.INFO,
+            "delivery_rerun",
+            dispatch_id=new_dispatch_id,
+            processing_task_id=new_proc_task_id,
+            source_task_id=source_task_id,
+            completion_id=completion_id,
+            recipient_service=recipient_service,
+            step=step,
+            deduplicated=False,
+        )
         return RerunStepResponse(
             dispatch_id=new_dispatch_id,
             processing_task_id=new_proc_task_id,
@@ -649,6 +669,18 @@ class DeliveryDispatcher:
             await session.commit()
 
         await self._project_task_to_redis(new_row)
+        log_event(
+            logger,
+            logging.INFO,
+            "task_rerun",
+            task_id=new_task_id,
+            parent_task_id=source_task_id,
+            queue=orig.queue,
+            business_id=orig.business_id,
+            task_type=orig.task_type,
+            status=initial_status,
+            deduplicated=False,
+        )
         return TaskSubmitResponse(
             task_id=new_task_id,
             queue=orig.queue,
@@ -740,7 +772,7 @@ class DeliveryDispatcher:
                     manual_rerun += 1
                 comp = await session.get(TaskCompletion, d.completion_id)
                 ct_cfg = (
-                    self.registry.get_task_type(d.business_id, comp.task_type) if comp else None
+                    await get_task_type(session, d.business_id, comp.task_type) if comp else None
                 )
                 timeout_s = (
                     ct_cfg.e2e_timeout_seconds

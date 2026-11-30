@@ -149,6 +149,10 @@ async def test_lease_reap_cold_hot_lookup_and_cursor_pagination(app_bundle):
     )
     reaped = await app.state.scheduler.reap_once()
     assert reaped == 1
+    # Before flusher drains, Redis tombstone still reflects DEAD status immediately
+    tombstone_detail = (await client.get(f"/api/v1/tasks/{tid_exp}")).json()
+    assert tombstone_detail["status"] == "DEAD"
+    await app.state.flusher.drain_once()
     dead_detail = (await client.get(f"/api/v1/tasks/{tid_exp}")).json()
     assert dead_detail["status"] == "DEAD"
     assert dead_detail["receipt"]["error_code"] == "LEASE_TIMEOUT"

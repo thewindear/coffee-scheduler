@@ -18,7 +18,7 @@ if ARGV[7] == "retry" then
     end
     redis.call("LREM", KEYS[5], 0, task_id)
     redis.call("PERSIST", KEYS[1])
-    redis.call("HDEL", KEYS[1], "worker_id", "worker_service", "pulled_at", "finished_at", "receipt_hash")
+    redis.call("HDEL", KEYS[1], "worker_id", "worker_service", "pulled_at", "finished_at", "receipt_hash", "retry_count", "receipt")
 elseif ARGV[7] == "project" then
     local existing = redis.call("HGET", KEYS[1], "status")
     if existing then

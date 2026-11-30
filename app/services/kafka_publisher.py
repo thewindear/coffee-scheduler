@@ -5,7 +5,8 @@ from typing import Any, Protocol
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.delivery_config import DeliveryRegistry
+from app.core.delivery_config import get_task_type
+from app.core.logging import log_event
 from app.core.uuidv7 import uuid7
 from app.models.tables import DeliveryDispatch, TaskCompletion
 
@@ -36,12 +37,10 @@ class KafkaCompatPublisher:
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
-        registry: DeliveryRegistry,
         producer: KafkaProducerProtocol | None = None,
         batch_size: int = 100,
     ) -> None:
         self.session_factory = session_factory
-        self.registry = registry
         self.producer: KafkaProducerProtocol = producer or InMemoryKafkaProducer()
         self.batch_size = batch_size
 
@@ -64,8 +63,8 @@ class KafkaCompatPublisher:
                     continue
 
                 # Guard against dual publishing: confirm Kafka handoff on current rule if present
-                ct_cfg = self.registry.get_task_type(
-                    dispatch.business_id, completion.task_type
+                ct_cfg = await get_task_type(
+                    session, dispatch.business_id, completion.task_type
                 )
                 if ct_cfg is not None:
                     matching_rule = next(
@@ -84,6 +83,15 @@ class KafkaCompatPublisher:
                     ):
                         dispatch.last_error = "KAFKA_HANDOFF_NOT_CONFIRMED"
                         await session.commit()
+                        log_event(
+                            logger,
+                            logging.WARNING,
+                            "kafka_handoff_not_confirmed",
+                            dispatch_id=dispatch.dispatch_id,
+                            source_task_id=dispatch.source_task_id,
+                            recipient_service=dispatch.recipient_service,
+                            step=dispatch.step,
+                        )
                         continue
 
                 if not dispatch.kafka_delivery_id:
@@ -111,8 +119,14 @@ class KafkaCompatPublisher:
                         value=message,
                     )
                 except Exception as exc:
-                    logger.warning(
-                        "Kafka publish failed for dispatch %s: %s", dispatch.dispatch_id, exc
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "kafka_publish_failed",
+                        dispatch_id=dispatch.dispatch_id,
+                        source_task_id=dispatch.source_task_id,
+                        topic=topic,
+                        error=str(exc)[:256],
                     )
                     dispatch.last_error = str(exc)[:512]
                     await session.commit()
@@ -122,5 +136,14 @@ class KafkaCompatPublisher:
                 dispatch.kafka_published_at_ms = int(time.time() * 1000)
                 dispatch.last_error = None
                 await session.commit()
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "kafka_published",
+                    dispatch_id=dispatch.dispatch_id,
+                    source_task_id=dispatch.source_task_id,
+                    topic=topic,
+                    kafka_delivery_id=dispatch.kafka_delivery_id,
+                )
                 published_count += 1
         return published_count

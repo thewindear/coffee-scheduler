@@ -9,9 +9,20 @@ from sqlalchemy import select
 from app.core.access import OPERATIONS, Grant, issue_credential, set_grant
 from app.core.config import get_settings
 from app.core.db import create_db_engine, create_session_factory
-from app.core.delivery_config import DeliveryRegistry
+from app.core.delivery_config import (
+    RecipientRule,
+    TaskTypeConfig,
+    delete_task_type,
+    list_task_types,
+    upsert_task_type,
+)
 from app.core.subscriptions import open_subscription, set_subscription_enabled
-from app.models.tables import ResultSubscription, ServiceCredential, ServiceIdentity
+from app.models.tables import (
+    ResultSubscription,
+    ServiceCredential,
+    ServiceIdentity,
+    TaskTypeConfigRecord,
+)
 
 
 def name(value: str) -> str:
@@ -50,6 +61,24 @@ def parser() -> argparse.ArgumentParser:
     listing = sub.add_parser("list-subscriptions")
     listing.add_argument("--business", type=name)
     listing.add_argument("--task-type", type=name)
+
+    upsert_tt = sub.add_parser("upsert-task-type")
+    upsert_tt.add_argument("business", type=name)
+    upsert_tt.add_argument("task_type", type=name)
+    upsert_tt.add_argument("queue", type=name)
+    upsert_tt.add_argument("--delivery-disabled", action="store_true")
+    upsert_tt.add_argument("--artifact-retention-seconds", type=int)
+    upsert_tt.add_argument("--e2e-timeout-seconds", type=int)
+    upsert_tt.add_argument("--default-services-json")
+    upsert_tt.add_argument("--shared-grants-json")
+
+    list_tt = sub.add_parser("list-task-types")
+    list_tt.add_argument("--business", type=name)
+    list_tt.add_argument("--task-type", type=name)
+
+    del_tt = sub.add_parser("delete-task-type")
+    del_tt.add_argument("business", type=name)
+    del_tt.add_argument("task_type", type=name)
     return cli
 
 
@@ -60,7 +89,20 @@ def subscription_view(row: ResultSubscription) -> dict:
     }
 
 
-async def execute(session, args, registry: DeliveryRegistry):
+def task_type_view(row: TaskTypeConfigRecord) -> dict:
+    return {
+        "business_id": row.business_id,
+        "task_type": row.task_type,
+        "queue": row.queue,
+        "delivery_enabled": row.delivery_enabled,
+        "default_services": row.default_services or [],
+        "shared_grants": row.shared_grants or [],
+        "artifact_retention_seconds": row.artifact_retention_seconds,
+        "e2e_timeout_seconds": row.e2e_timeout_seconds,
+    }
+
+
+async def execute(session, args):
     command = args.command
     if command == "create-service":
         if await session.get(ServiceIdentity, args.service):
@@ -115,9 +157,38 @@ async def execute(session, args, registry: DeliveryRegistry):
         if args.task_type:
             stmt = stmt.where(ResultSubscription.task_type == args.task_type)
         return [subscription_view(row) for row in await session.scalars(stmt)]
+    if command == "upsert-task-type":
+        default_services = (
+            [RecipientRule.model_validate(item) for item in json.loads(args.default_services_json)]
+            if args.default_services_json
+            else []
+        )
+        shared_grants = (
+            [RecipientRule.model_validate(item) for item in json.loads(args.shared_grants_json)]
+            if args.shared_grants_json
+            else []
+        )
+        cfg = TaskTypeConfig(
+            business_id=args.business,
+            task_type=args.task_type,
+            queue=args.queue,
+            delivery_enabled=not args.delivery_disabled,
+            default_services=default_services,
+            shared_grants=shared_grants,
+            artifact_retention_seconds=args.artifact_retention_seconds,
+            e2e_timeout_seconds=args.e2e_timeout_seconds,
+        )
+        row = await upsert_task_type(session, cfg)
+        return task_type_view(row)
+    if command == "list-task-types":
+        rows = await list_task_types(session, business_id=args.business, task_type=args.task_type)
+        return [task_type_view(row) for row in rows]
+    if command == "delete-task-type":
+        await delete_task_type(session, args.business, args.task_type)
+        return {"deleted": True, "business_id": args.business, "task_type": args.task_type}
     binding = (args.business, args.task_type, args.service, args.step)
     if command == "open-subscription":
-        row = await open_subscription(session, registry, *binding, args.queue)
+        row = await open_subscription(session, *binding, args.queue)
     else:
         row = await set_subscription_enabled(
             session, *binding, enabled=command == "enable-subscription"
@@ -130,7 +201,7 @@ async def run(args):
     engine = create_db_engine(cfg)
     try:
         async with create_session_factory(engine).begin() as session:
-            return await execute(session, args, DeliveryRegistry(cfg.delivery_config_json))
+            return await execute(session, args)
     finally:
         await engine.dispose()
 
@@ -140,7 +211,7 @@ def main() -> None:
     args = cli.parse_args()
     try:
         result = asyncio.run(run(args))
-    except ValueError as exc:
+    except (ValueError, LookupError) as exc:
         cli.exit(1, f"{exc}\n")
     print(json.dumps(result, ensure_ascii=False))
 

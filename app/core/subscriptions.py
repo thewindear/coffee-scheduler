@@ -2,7 +2,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.access import Grant, insert_once, set_grant
-from app.core.delivery_config import DeliveryRegistry, RecipientRule
+from app.core.delivery_config import (
+    RecipientRule,
+    configured_recipients,
+    get_task_type,
+    subscription_queue_allowed,
+)
 from app.models.tables import (
     ResultSubscription,
     ServiceIdentity,
@@ -20,7 +25,6 @@ async def lock_subscription_scope(session: AsyncSession, business_id: str, task_
 
 async def open_subscription(
     session: AsyncSession,
-    registry: DeliveryRegistry,
     business_id: str,
     task_type: str,
     recipient_service: str,
@@ -29,7 +33,7 @@ async def open_subscription(
 ) -> ResultSubscription:
     if "/" in recipient_service or "/" in step:
         raise ValueError("Recipient service and step must each fit in one HTTP path segment")
-    cfg = registry.get_task_type(business_id, task_type)
+    cfg = await get_task_type(session, business_id, task_type)
     if not cfg or not cfg.delivery_enabled:
         raise ValueError("Task type must be configured with result delivery enabled")
     await lock_subscription_scope(session, business_id, task_type)
@@ -41,7 +45,7 @@ async def open_subscription(
         return existing
     if await session.get(ServiceIdentity, recipient_service) is None:
         raise ValueError("Recipient service does not exist")
-    if not registry.subscription_queue_allowed(queue, business_id, recipient_service):
+    if not await subscription_queue_allowed(session, queue, business_id, recipient_service):
         raise ValueError("Queue is assigned to another route")
     await insert_once(
         session,
@@ -90,14 +94,13 @@ async def set_subscription_enabled(
 
 async def snapshot_recipients(
     session: AsyncSession,
-    registry: DeliveryRegistry,
     business_id: str,
     task_type: str,
     requested: list[str] | None,
 ) -> list[RecipientRule]:
-    cfg = registry.get_task_type(business_id, task_type)
+    cfg = await get_task_type(session, business_id, task_type)
     rules = {
-        (r.recipient_service, r.step): r for r in registry.configured_recipients(cfg, requested)
+        (r.recipient_service, r.step): r for r in configured_recipients(cfg, requested)
     }
     rows = (
         await session.scalars(

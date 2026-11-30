@@ -7,6 +7,7 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.core.logging import log_event
 from app.core.metrics import FLUSHER_BATCH_HISTOGRAM, FLUSHER_DURATION
 from app.models.tables import TaskRecord
 
@@ -119,6 +120,7 @@ class AsyncFlusher:
                     )
                 await session.execute(upsert_stmt)
                 await session.commit()
+                log_event(logger, logging.DEBUG, "flusher_flushed", count=len(rows))
 
     async def drain_once(self) -> int:
         async with self._flush_lock:
@@ -154,10 +156,17 @@ class AsyncFlusher:
 
             try:
                 await self.drain_once()
-            except Exception:
+            except Exception as exc:
                 if self._stop_event.is_set():
                     raise
-                logger.exception("AsyncFlusher will retry %d records", len(self._pending))
+                log_event(
+                    logger,
+                    logging.ERROR,
+                    "flusher_flush_error",
+                    exc_info=True,
+                    pending_count=len(self._pending),
+                    error=type(exc).__name__,
+                )
                 await asyncio.sleep(self.flush_interval_s)
 
     def start(self) -> None:

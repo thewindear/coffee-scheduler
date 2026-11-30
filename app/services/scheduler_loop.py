@@ -14,11 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.core.access import load_identity
 from app.core.config import Settings
 from app.core.db import ensure_task_records_partitions
+from app.core.logging import log_event
 from app.core.metrics import TASKS_NACKED
 from app.core.redis_client import RedisLuaManager
 from app.models.tables import CronJob, ServiceIdentity
 from app.schemas.tasks import TaskSubmitRequest
-from app.services.dispatcher import TaskDispatcher, _decode, _task_kind
+from app.services.dispatcher import TERMINAL_PRUNE_FIELDS, TaskDispatcher, _decode, _task_kind
 from app.services.flusher import AsyncFlusher
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,8 @@ class SchedulerEngine:
                 args=[self.redis_mgr.prefix, str(now_ms), str(self.settings.pump_batch_size)],
             )
             total += int(moved)
+        if total:
+            log_event(logger, logging.DEBUG, "delay_pumped", moved_count=total)
         return total
 
     async def reap_once(self) -> int:
@@ -127,6 +130,31 @@ class SchedulerEngine:
                         now_ms,
                         retry_count=rc,
                     )
+                if outcome == "DEAD":
+                    await self.redis.hdel(self.redis_mgr.task_key(tid), *TERMINAL_PRUNE_FIELDS)
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "lease_reaped",
+                    task_id=tid,
+                    queue=queue,
+                    task_kind=task_kind,
+                    outcome=outcome,
+                    retry_count=rc,
+                    worker_id=wid,
+                )
+                if outcome == "DEAD":
+                    log_event(
+                        logger,
+                        logging.INFO,
+                        "task_dead",
+                        task_id=tid,
+                        queue=queue,
+                        task_kind=task_kind,
+                        worker_id=wid,
+                        retry_count=rc,
+                        reason="lease_timeout",
+                    )
         return reaped_total
 
     async def scan_cron_once(self) -> int:
@@ -182,6 +210,16 @@ class SchedulerEngine:
                     else None
                 )
                 if owner is None:
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "cron_permission_revoked",
+                        cron_job_id=job.id,
+                        cron_name=job.name,
+                        owner_service=job.owner_service,
+                        queue=job.queue,
+                        reason="missing_owner",
+                    )
                     continue
                 identity = await load_identity(session, owner, lock=True)
                 request = TaskSubmitRequest(
@@ -199,12 +237,32 @@ class SchedulerEngine:
                 except HTTPException as exc:
                     if exc.status_code != 403:
                         raise
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "cron_permission_revoked",
+                        cron_job_id=job.id,
+                        cron_name=job.name,
+                        owner_service=job.owner_service,
+                        queue=job.queue,
+                        reason="submit_forbidden",
+                    )
                     continue
                 await self.dispatcher.submit_task(
                     request,
                     identity=identity,
                     cron_occurrence=(job.id, due_at),
                     route=route,
+                )
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "cron_triggered",
+                    cron_job_id=job.id,
+                    cron_name=job.name,
+                    queue=job.queue,
+                    business_id=job.business_id,
+                    due_at_ms=due_at,
                 )
                 triggered += 1
         return triggered
@@ -214,8 +272,15 @@ class SchedulerEngine:
         while not self._stop_event.is_set():
             try:
                 await coro_fn()
-            except Exception:
-                logger.exception("Scheduler loop %s error", name)
+            except Exception as exc:
+                log_event(
+                    logger,
+                    logging.ERROR,
+                    "scheduler_loop_error",
+                    exc_info=True,
+                    loop_name=name,
+                    error=type(exc).__name__,
+                )
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=interval_s)
             except TimeoutError:

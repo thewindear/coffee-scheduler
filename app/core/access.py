@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import logging
 import secrets
 from dataclasses import dataclass
 
@@ -9,7 +10,10 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import log_event
 from app.models.tables import ServiceCredential, ServiceGrant, ServiceIdentity
+
+logger = logging.getLogger(__name__)
 
 OPERATIONS = (
     "submit",
@@ -52,6 +56,14 @@ class Identity:
             else tuple(grant for grant in self.grants if grant.operation == operation)
         )
         if not scopes:
+            log_event(
+                logger,
+                logging.WARNING,
+                "auth_forbidden",
+                service_name=self.service_name,
+                operation=operation,
+                reason="missing_grant",
+            )
             raise forbidden()
         return scopes
 
@@ -62,11 +74,31 @@ class Identity:
             and (not grant.task_type or grant.task_type == task_type)
             for grant in self.scopes(operation)
         ):
+            log_event(
+                logger,
+                logging.WARNING,
+                "auth_forbidden",
+                service_name=self.service_name,
+                operation=operation,
+                business_id=business_id,
+                queue=queue,
+                task_type=task_type,
+                reason="scope_mismatch",
+            )
             raise forbidden()
 
     def queue_scopes(self, operation: str, queue: str) -> tuple[Grant, ...]:
         scopes = tuple(g for g in self.scopes(operation) if not g.queue or g.queue == queue)
         if not scopes:
+            log_event(
+                logger,
+                logging.WARNING,
+                "auth_forbidden",
+                service_name=self.service_name,
+                operation=operation,
+                queue=queue,
+                reason="queue_scope_mismatch",
+            )
             raise forbidden()
         return scopes
 

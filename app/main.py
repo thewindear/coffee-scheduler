@@ -1,6 +1,7 @@
+import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from prometheus_fastapi_instrumentator import Instrumentator
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -9,11 +10,12 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.api.deps import require_metrics
 from app.api.v1.cron_jobs import router as cron_router
 from app.api.v1.deliveries import router as deliveries_router
+from app.api.v1.task_types import router as task_types_router
 from app.api.v1.tasks import router as tasks_router
 from app.api.v1.workers import router as workers_router
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory, init_db
-from app.core.delivery_config import DeliveryRegistry
+from app.core.logging import configure_logging, log_event, request_id_var, sanitize_request_id
 from app.core.metrics import refresh_queue_metrics
 from app.core.redis_client import RedisLuaManager
 from app.services.delivery_dispatcher import DeliveryDispatcher
@@ -22,15 +24,16 @@ from app.services.flusher import AsyncFlusher
 from app.services.kafka_publisher import KafkaCompatPublisher
 from app.services.scheduler_loop import SchedulerEngine
 
+logger = logging.getLogger(__name__)
+
 
 def create_app(
     settings: Settings | None = None,
     redis_client: Redis | None = None,
     db_engine: AsyncEngine | None = None,
-    delivery_registry: DeliveryRegistry | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
-    registry = delivery_registry or DeliveryRegistry(cfg.delivery_config_json)
+    configure_logging(cfg.log_level, cfg.log_format)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -56,18 +59,15 @@ def create_app(
             flusher=flusher,
             session_factory=session_factory,
             settings=cfg,
-            registry=registry,
         )
         delivery_dispatcher = DeliveryDispatcher(
             redis_mgr=redis_mgr,
             dispatcher=dispatcher,
             session_factory=session_factory,
             settings=cfg,
-            registry=registry,
         )
         kafka_publisher = KafkaCompatPublisher(
             session_factory=session_factory,
-            registry=registry,
             batch_size=cfg.delivery_batch_size,
         )
         scheduler = SchedulerEngine(
@@ -87,7 +87,6 @@ def create_app(
         app.state.session_factory = session_factory
         app.state.redis_mgr = redis_mgr
         app.state.flusher = flusher
-        app.state.delivery_registry = registry
         app.state.dispatcher = dispatcher
         app.state.delivery_dispatcher = delivery_dispatcher
         app.state.kafka_publisher = kafka_publisher
@@ -96,10 +95,21 @@ def create_app(
         flusher.start()
         if cfg.embedded_scheduler:
             scheduler.start()
+        log_event(
+            logger,
+            logging.INFO,
+            "service_started",
+            component="api",
+            app_env=cfg.app_env,
+            embedded_scheduler=cfg.embedded_scheduler,
+            log_level=cfg.log_level,
+            log_format=cfg.log_format,
+        )
 
         try:
             yield
         finally:
+            log_event(logger, logging.INFO, "service_stopping", component="api")
             if cfg.embedded_scheduler:
                 await scheduler.stop()
             await flusher.stop()
@@ -107,10 +117,35 @@ def create_app(
                 await r_client.aclose()
             if own_engine:
                 await engine.dispose()
+            log_event(logger, logging.INFO, "service_stopped", component="api")
 
     application = FastAPI(title="Coffee Scheduler", version="0.1.0", lifespan=lifespan)
+
+    @application.middleware("http")
+    async def request_id_middleware(request: Request, call_next):
+        rid = sanitize_request_id(request.headers.get("X-Request-ID"))
+        token = request_id_var.set(rid)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            log_event(
+                logger,
+                logging.ERROR,
+                "unhandled_request_error",
+                exc_info=True,
+                method=request.method,
+                path=request.url.path,
+                error=type(exc).__name__,
+            )
+            raise
+        finally:
+            request_id_var.reset(token)
+        response.headers["X-Request-ID"] = rid
+        return response
+
     application.add_middleware(ProxyHeadersMiddleware, trusted_hosts=cfg.trusted_proxy_ips)
     application.include_router(workers_router)
+    application.include_router(task_types_router)
     application.include_router(tasks_router)
     application.include_router(cron_router)
     application.include_router(deliveries_router)

@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import logging
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -11,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, forbidden, insert_once
 from app.core.config import Settings
-from app.core.delivery_config import DeliveryRegistry
+from app.core.delivery_config import (
+    get_task_type,
+    is_processing_queue,
+    resolve_submission,
+    validate_recipients,
+)
+from app.core.logging import log_event
 from app.core.metrics import TASKS_ACKED, TASKS_NACKED, TASKS_PULLED, TASKS_SUBMITTED
 from app.core.redis_client import RedisLuaManager
 from app.core.subscriptions import lock_subscription_scope, snapshot_recipients
@@ -42,6 +49,84 @@ from app.schemas.tasks import (
     TaskSubmitResponse,
 )
 from app.services.flusher import AsyncFlusher
+
+logger = logging.getLogger(__name__)
+
+TERMINAL_PRUNE_FIELDS: tuple[str, ...] = (
+    "payload",
+    "receipt",
+    "lease_ttl",
+    "max_retries",
+    "priority",
+    "scheduled_at",
+    "retry_count",
+    "pulled_at",
+    "idempotency_key",
+    "business_request_id",
+    "artifacts",
+    "source_task_id",
+    "completion_id",
+    "step",
+    "parent_task_id",
+    "rerun_of_task_id",
+)
+
+
+def build_task_hash_fields(
+    *,
+    queue: str,
+    priority: int,
+    payload_json: str,
+    scheduled_at: int,
+    max_retries: int | None = None,
+    lease_ttl: int | None = None,
+    task_kind: str = "normal",
+    retry_count: int = 0,
+    lease_generation: int = 0,
+    idempotency_key: str | None = None,
+    business_id: str | None = None,
+    task_type: str | None = None,
+    business_request_id: str | None = None,
+    source_task_id: str | None = None,
+    completion_id: str | None = None,
+    recipient_service: str | None = None,
+    step: str | None = None,
+    parent_task_id: str | None = None,
+    rerun_of_task_id: str | None = None,
+    artifacts_json: str | None = None,
+) -> dict[str, str]:
+    fields: dict[str, str] = {
+        "queue": queue,
+        "priority": str(priority),
+        "payload": payload_json,
+        "scheduled_at": str(scheduled_at),
+    }
+    if max_retries is not None:
+        fields["max_retries"] = str(max_retries)
+    if lease_ttl is not None:
+        fields["lease_ttl"] = str(lease_ttl)
+    if task_kind != "normal":
+        fields["task_kind"] = task_kind
+    if retry_count:
+        fields["retry_count"] = str(retry_count)
+    if lease_generation:
+        fields["lease_generation"] = str(lease_generation)
+    for key, value in (
+        ("idempotency_key", idempotency_key),
+        ("business_id", business_id),
+        ("task_type", task_type),
+        ("business_request_id", business_request_id),
+        ("source_task_id", source_task_id),
+        ("completion_id", completion_id),
+        ("recipient_service", recipient_service),
+        ("step", step),
+        ("parent_task_id", parent_task_id),
+        ("rerun_of_task_id", rerun_of_task_id),
+        ("artifacts", artifacts_json),
+    ):
+        if value:
+            fields[key] = value
+    return fields
 
 
 def _now_ms() -> int:
@@ -120,14 +205,12 @@ class TaskDispatcher:
         flusher: AsyncFlusher,
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
-        registry: DeliveryRegistry | None = None,
     ) -> None:
         self.redis_mgr = redis_mgr
         self.redis = redis_mgr.redis
         self.flusher = flusher
         self.session_factory = session_factory
         self.settings = settings
-        self.registry = registry or DeliveryRegistry()
 
     async def _enqueue_task(
         self,
@@ -176,14 +259,14 @@ class TaskDispatcher:
     ) -> tuple[str, str | None, str]:
         business_id = req.business_id or (identity.business_id if use_home_business else None)
         if req.task_type is not None:
-            cfg = self.registry.resolve_submission(identity, business_id, req.task_type)
-            self.registry.validate_recipients(cfg, req.recipient_services)
+            cfg = await resolve_submission(session, identity, business_id, req.task_type)
+            validate_recipients(cfg, req.recipient_services)
             queue, kind = cfg.queue, "source" if cfg.delivery_enabled else "normal"
         else:
             assert req.queue is not None
             queue, kind = req.queue, "normal"
             identity.require("submit", business_id, queue)
-        if self.registry.is_processing_queue(queue) or await session.get(SubscriptionQueue, queue):
+        if await is_processing_queue(session, queue) or await session.get(SubscriptionQueue, queue):
             raise forbidden()
         return queue, business_id, kind
 
@@ -212,23 +295,19 @@ class TaskDispatcher:
         if cron_occurrence is not None:
             scope_key = f"cron_occurrence:{cron_occurrence[0]}:{cron_occurrence[1]}"
 
-        fields = {
-            "task_id": task_id,
-            "queue": queue,
-            "priority": str(req.priority),
-            "idempotency_key": req.idempotency_key or "",
-            "payload": json.dumps(req.payload, separators=(",", ":"), ensure_ascii=False),
-            "retry_count": "0",
-            "max_retries": str(req.max_retries),
-            "lease_ttl": str(req.lease_seconds),
-            "scheduled_at": str(scheduled),
-            "created_at_ms": str(now_ms),
-            "task_kind": kind,
-            "lease_generation": "0",
-            "business_id": business_id or "",
-            "task_type": req.task_type or "",
-            "business_request_id": req.business_request_id or "",
-        }
+        fields = build_task_hash_fields(
+            queue=queue,
+            priority=req.priority,
+            payload_json=json.dumps(req.payload, separators=(",", ":"), ensure_ascii=False),
+            scheduled_at=scheduled,
+            max_retries=req.max_retries,
+            lease_ttl=req.lease_seconds,
+            task_kind=kind,
+            idempotency_key=req.idempotency_key,
+            business_id=business_id,
+            task_type=req.task_type,
+            business_request_id=req.business_request_id,
+        )
         row_fields = {
             "task_id": task_id,
             "queue": queue,
@@ -264,6 +343,19 @@ class TaskDispatcher:
                     )
                     if submission.task_id != task_id:
                         original = await self._find_task_record(session, submission.task_id)
+                        log_event(
+                            logger,
+                            logging.DEBUG,
+                            "task_submitted",
+                            task_id=original.task_id,
+                            queue=original.queue,
+                            task_kind=kind,
+                            task_type=req.task_type,
+                            business_id=business_id,
+                            service_name=identity.service_name,
+                            status=original.status,
+                            deduplicated=True,
+                        )
                         return TaskSubmitResponse(
                             task_id=original.task_id,
                             queue=original.queue,
@@ -292,6 +384,19 @@ class TaskDispatcher:
                 await self.flusher.enqueue(row_fields)
         if created:
             TASKS_SUBMITTED.labels(queue=queue).inc()
+        log_event(
+            logger,
+            logging.DEBUG,
+            "task_submitted",
+            task_id=task_id,
+            queue=queue,
+            task_kind=kind,
+            task_type=req.task_type,
+            business_id=business_id,
+            service_name=identity.service_name,
+            status=initial_status,
+            deduplicated=not created,
+        )
         return TaskSubmitResponse(
             task_id=task_id,
             queue=queue,
@@ -307,10 +412,18 @@ class TaskDispatcher:
     ) -> list[TaskSubmitResponse]:
         async with self.session_factory() as session:
             routes = [await self.submission_route(item, identity, session) for item in items]
-        return [
+        responses = [
             await self.submit_task(item, identity=identity, route=route)
             for item, route in zip(items, routes, strict=True)
         ]
+        log_event(
+            logger,
+            logging.DEBUG,
+            "task_batch_submitted",
+            count=len(responses),
+            service_name=identity.service_name,
+        )
+        return responses
 
     def _worker_activity_json(
         self, req, identity: Identity, scopes, now_ms: int, ip: str | None
@@ -463,6 +576,16 @@ class TaskDispatcher:
             )
         if tasks:
             TASKS_PULLED.labels(queue=req.queue).inc(len(tasks))
+            log_event(
+                logger,
+                logging.DEBUG,
+                "task_pulled",
+                queue=req.queue,
+                worker_id=req.worker_id,
+                worker_service=identity.service_name,
+                count=len(tasks),
+                task_ids=[t.task_id for t in tasks],
+            )
         return tasks
 
     async def _authorize_receipt(self, task_id: str, req, identity: Identity) -> tuple[dict, str]:
@@ -503,10 +626,41 @@ class TaskDispatcher:
         ]
 
     @staticmethod
-    def _check_lease_result(value: int) -> None:
+    def _check_lease_result(
+        value: int,
+        *,
+        action: str,
+        task_id: str,
+        req: Any,
+        identity: Identity,
+    ) -> None:
         if value == -1:
+            log_event(
+                logger,
+                logging.WARNING,
+                "lease_rejected",
+                action=action,
+                task_id=task_id,
+                queue=req.queue,
+                worker_id=req.worker_id,
+                worker_service=identity.service_name,
+                lease_generation=req.lease_generation,
+                reason="worker_mismatch",
+            )
             raise forbidden()
         if value == 0:
+            log_event(
+                logger,
+                logging.WARNING,
+                "lease_rejected",
+                action=action,
+                task_id=task_id,
+                queue=req.queue,
+                worker_id=req.worker_id,
+                worker_service=identity.service_name,
+                lease_generation=req.lease_generation,
+                reason="lease_expired_or_missing",
+            )
             raise HTTPException(409, "Task has no active lease for this execution")
 
     async def heartbeat(
@@ -537,7 +691,17 @@ class TaskDispatcher:
                 ],
             )
         )
-        self._check_lease_result(value)
+        self._check_lease_result(value, action="heartbeat", task_id=task_id, req=req, identity=identity)
+        log_event(
+            logger,
+            logging.DEBUG,
+            "task_heartbeat",
+            task_id=task_id,
+            queue=req.queue,
+            worker_id=req.worker_id,
+            worker_service=identity.service_name,
+            lease_generation=req.lease_generation,
+        )
         return TaskHeartbeatResponse(
             task_id=task_id, lease_expire_at_ms=value, lease_generation=req.lease_generation
         )
@@ -585,7 +749,6 @@ class TaskDispatcher:
         args = self._lease_args(task_id, req, identity, now_ms)
         ack_args = [
             self.settings.task_hash_ttl_seconds,
-            json.dumps(receipt, ensure_ascii=False, separators=(",", ":")),
             receipt_hash,
         ]
 
@@ -594,7 +757,9 @@ class TaskDispatcher:
                 result = int(
                     await self.redis_mgr.get_script("ack")(keys=keys, args=[*args, *ack_args, "0"])
                 )
-                self._check_lease_result(result)
+                self._check_lease_result(
+                    result, action="ack", task_id=task_id, req=req, identity=identity
+                )
                 if result == 1:
                     await self._enqueue_terminal_flush(
                         task_id, snapshot, "SUCCEEDED", receipt, req.worker_id, now_ms
@@ -605,6 +770,18 @@ class TaskDispatcher:
                     row = await self._find_task_record(session, task_id)
                     self._require_same_ack(row, req, identity, receipt_hash)
                 result = 2
+            log_event(
+                logger,
+                logging.DEBUG,
+                "task_acked",
+                task_id=task_id,
+                queue=req.queue,
+                task_kind=kind,
+                worker_id=req.worker_id,
+                worker_service=identity.service_name,
+                lease_generation=req.lease_generation,
+                replayed=result == 2,
+            )
             return TaskAckResponse(
                 task_id=task_id,
                 status="SUCCEEDED",
@@ -649,6 +826,18 @@ class TaskDispatcher:
                     or row.worker_id != req.worker_id
                     or row.lease_generation != req.lease_generation
                 ):
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "lease_rejected",
+                        action="ack",
+                        task_id=task_id,
+                        queue=req.queue,
+                        worker_id=req.worker_id,
+                        worker_service=identity.service_name,
+                        lease_generation=req.lease_generation,
+                        reason="db_lease_mismatch",
+                    )
                     raise HTTPException(409, "Task has no active lease for this execution")
                 if kind == "source":
                     await lock_subscription_scope(session, row.business_id, row.task_type)
@@ -657,7 +846,9 @@ class TaskDispatcher:
                     keys=keys,
                     args=self._lease_args(task_id, req, identity, now_ms),
                 )
-                self._check_lease_result(int(active))
+                self._check_lease_result(
+                    int(active), action="ack", task_id=task_id, req=req, identity=identity
+                )
                 row.status = "SUCCEEDED"
                 row.finished_at = now_ms
                 row.receipt = receipt
@@ -675,6 +866,32 @@ class TaskDispatcher:
         )
         if not replayed:
             TASKS_ACKED.labels(queue=req.queue).inc()
+            if kind == "source":
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "source_task_completed",
+                    source_task_id=task_id,
+                    completion_id=completion_id,
+                    business_id=row.business_id,
+                    task_type=row.task_type,
+                    dispatch_count=dispatch_count,
+                    worker_service=identity.service_name,
+                )
+        log_event(
+            logger,
+            logging.DEBUG,
+            "task_acked",
+            task_id=task_id,
+            queue=req.queue,
+            task_kind=kind,
+            worker_id=req.worker_id,
+            worker_service=identity.service_name,
+            lease_generation=req.lease_generation,
+            replayed=replayed,
+            completion_id=completion_id,
+            dispatch_count=dispatch_count,
+        )
         return TaskAckResponse(
             task_id=task_id,
             status="SUCCEEDED",
@@ -706,6 +923,16 @@ class TaskDispatcher:
             )
             != receipt_hash
         ):
+            log_event(
+                logger,
+                logging.WARNING,
+                "receipt_conflict",
+                task_id=row.task_id,
+                queue=req.queue,
+                worker_id=req.worker_id,
+                worker_service=identity.service_name,
+                lease_generation=req.lease_generation,
+            )
             raise HTTPException(409, "ACK conflicts with the accepted result")
 
     async def _complete_source(
@@ -717,9 +944,9 @@ class TaskDispatcher:
             legacy = row.payload.get("_requested_recipients")
             requested = legacy if isinstance(legacy, list) else None
         recipients = await snapshot_recipients(
-            session, self.registry, row.business_id, row.task_type, requested
+            session, row.business_id, row.task_type, requested
         )
-        cfg = self.registry.get_task_type(row.business_id, row.task_type)
+        cfg = await get_task_type(session, row.business_id, row.task_type)
         retention = cfg.artifact_retention_seconds if cfg else None
         row.completion_id = completion_id
         session.add(
@@ -796,8 +1023,32 @@ class TaskDispatcher:
             )
             outcome, retry_count, timestamp = _decode(result[0]), int(result[1]), int(result[2])
             if outcome == "FORBIDDEN":
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "lease_rejected",
+                    action="nack",
+                    task_id=task_id,
+                    queue=req.queue,
+                    worker_id=req.worker_id,
+                    worker_service=identity.service_name,
+                    lease_generation=req.lease_generation,
+                    reason="worker_mismatch",
+                )
                 raise forbidden()
             if outcome == "IGNORED":
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "lease_rejected",
+                    action="nack",
+                    task_id=task_id,
+                    queue=req.queue,
+                    worker_id=req.worker_id,
+                    worker_service=identity.service_name,
+                    lease_generation=req.lease_generation,
+                    reason="lease_expired_or_missing",
+                )
                 raise HTTPException(409, "Task has no active lease for this execution")
             return outcome, retry_count, timestamp
 
@@ -809,6 +1060,18 @@ class TaskDispatcher:
                     or row.status != "RUNNING"
                     or row.lease_generation != req.lease_generation
                 ):
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "lease_rejected",
+                        action="nack",
+                        task_id=task_id,
+                        queue=req.queue,
+                        worker_id=req.worker_id,
+                        worker_service=identity.service_name,
+                        lease_generation=req.lease_generation,
+                        reason="db_lease_mismatch",
+                    )
                     raise HTTPException(409, "Task has no active lease for this execution")
                 outcome, retry_count, timestamp = await transition()
                 row.retry_count = retry_count
@@ -826,6 +1089,33 @@ class TaskDispatcher:
                     task_id, snapshot, "DEAD", receipt, req.worker_id, timestamp, retry_count
                 )
         TASKS_NACKED.labels(queue=req.queue, outcome=outcome).inc()
+        log_event(
+            logger,
+            logging.WARNING,
+            "task_nacked",
+            task_id=task_id,
+            queue=req.queue,
+            task_kind=kind,
+            worker_id=req.worker_id,
+            worker_service=identity.service_name,
+            lease_generation=req.lease_generation,
+            outcome=outcome,
+            retry_count=retry_count,
+            error_code=req.error_code,
+            retryable=req.retryable,
+        )
+        if outcome == "DEAD":
+            log_event(
+                logger,
+                logging.INFO,
+                "task_dead",
+                task_id=task_id,
+                queue=req.queue,
+                task_kind=kind,
+                worker_id=req.worker_id,
+                retry_count=retry_count,
+                reason="nack",
+            )
         return TaskNackResponse(
             task_id=task_id,
             outcome=outcome,
@@ -909,15 +1199,36 @@ class TaskDispatcher:
         if raw:
             d = {_decode(k): _decode(v) for k, v in raw.items()}
             task_kind = _task_kind(d.get("task_kind", "normal"))
-            if task_kind in ("source", "processing"):
+            redis_status = d["status"]
+            redis_gen = int(d.get("lease_generation", 0))
+            db_row = None
+            if redis_status in ("SUCCEEDED", "DEAD") or task_kind in ("source", "processing"):
                 async with self.session_factory() as session:
                     db_row = await self._find_task_record(session, task_id)
-                    if db_row is not None and (
+                if db_row is not None and (
+                    (
                         db_row.status in ("SUCCEEDED", "DEAD")
-                        or db_row.lease_generation > int(d.get("lease_generation", 0))
-                    ):
-                        return self._row_to_detail(db_row)
+                        and db_row.lease_generation >= redis_gen
+                    )
+                    or db_row.lease_generation > redis_gen
+                ):
+                    return self._row_to_detail(db_row)
             created_ms = int(d.get("created_at_ms") or extract_uuid7_timestamp_ms(task_id) or 0)
+            if db_row is not None and redis_status in ("SUCCEEDED", "DEAD"):
+                detail = self._row_to_detail(db_row)
+                return detail.model_copy(
+                    update={
+                        "status": redis_status,
+                        "worker_id": d.get("worker_id") or detail.worker_id,
+                        "finished_at_ms": (
+                            int(d["finished_at"])
+                            if d.get("finished_at")
+                            else detail.finished_at_ms
+                        ),
+                        "lease_generation": max(redis_gen, detail.lease_generation),
+                        "source": "redis",
+                    }
+                )
             return TaskDetailResponse(
                 task_id=task_id,
                 queue=d["queue"],
@@ -1120,37 +1431,30 @@ class TaskDispatcher:
             row = await self._find_task_record(session, task_id, lock=True)
             if row is not None and detail.task_kind != "normal" and row.status != "DEAD":
                 raise HTTPException(409, f"Cannot retry task in status {row.status}")
-            fields = {
-                "task_id": task_id,
-                "queue": detail.queue,
-                "priority": str(priority),
-                "payload": json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
-                "retry_count": "0",
-                "scheduled_at": str(scheduled_at),
-                "created_at_ms": str(created_ms),
-                "business_id": detail.business_id or "",
-                "business_request_id": detail.business_request_id or "",
-                "task_type": detail.task_type or "",
-                "task_kind": detail.task_kind,
-                "lease_generation": str(detail.lease_generation + 1),
-            }
-            if row and row.lease_seconds is not None:
-                fields["lease_ttl"] = str(row.lease_seconds)
-            if row and row.max_retries is not None:
-                fields["max_retries"] = str(row.max_retries)
-            for key in (
-                "source_task_id",
-                "completion_id",
-                "step",
-                "recipient_service",
-                "parent_task_id",
-                "rerun_of_task_id",
-            ):
-                value = getattr(detail, key)
-                if value:
-                    fields[key] = value
-            if detail.task_kind == "processing":
-                fields["artifacts"] = json.dumps(detail.payload.get("artifacts", []))
+            fields = build_task_hash_fields(
+                queue=detail.queue,
+                priority=priority,
+                payload_json=json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
+                scheduled_at=scheduled_at,
+                max_retries=row.max_retries if row and row.max_retries is not None else None,
+                lease_ttl=row.lease_seconds if row and row.lease_seconds is not None else None,
+                task_kind=detail.task_kind,
+                lease_generation=detail.lease_generation + 1,
+                business_id=detail.business_id,
+                task_type=detail.task_type,
+                business_request_id=detail.business_request_id,
+                source_task_id=detail.source_task_id,
+                completion_id=detail.completion_id,
+                step=detail.step,
+                recipient_service=detail.recipient_service,
+                parent_task_id=detail.parent_task_id,
+                rerun_of_task_id=detail.rerun_of_task_id,
+                artifacts_json=(
+                    json.dumps(detail.payload.get("artifacts", []))
+                    if detail.task_kind == "processing"
+                    else None
+                ),
+            )
             _, new_status, enqueued = await self._enqueue_task(
                 task_id,
                 detail.queue,
@@ -1192,6 +1496,18 @@ class TaskDispatcher:
                         task_kind=detail.task_kind,
                     )
                 )
+        log_event(
+            logger,
+            logging.INFO,
+            "task_retried",
+            task_id=task_id,
+            queue=detail.queue,
+            task_kind=detail.task_kind,
+            task_type=detail.task_type,
+            business_id=detail.business_id,
+            status=new_status,
+            lease_generation=detail.lease_generation + 1,
+        )
         return TaskSubmitResponse(
             task_id=task_id,
             queue=detail.queue,

@@ -56,27 +56,32 @@ async def access_app(tmp_path):
         default_max_retries=1,
         trusted_proxy_ips=["10.10.0.0/24"],
         redis_key_prefix=schema,
-        delivery_config_json=json.dumps(
-            {
-                "task_types": [
-                    {
-                        "task_type": DOC_TYPE,
-                        "business_id": BUSINESS,
-                        "queue": SOURCE,
-                        "shared_grants": [
-                            {"recipient_service": "archive", "step": "archive", "queue": ARCHIVE},
-                        ],
-                    },
-                    {"task_type": DOC_TYPE, "business_id": "other", "queue": SOURCE},
-                ]
-            }
-        ),
     )
     redis = Redis.from_url(redis_url) if redis_url else fakeredis.aioredis.FakeRedis()
     engine = create_async_engine(dsn)
     app = create_app(settings=settings, db_engine=engine, redis_client=redis)
     try:
         async with app.router.lifespan_context(app):
+            from app.core.delivery_config import RecipientRule, TaskTypeConfig, upsert_task_type
+
+            async with app.state.session_factory.begin() as session:
+                await upsert_task_type(
+                    session,
+                    TaskTypeConfig(
+                        task_type=DOC_TYPE,
+                        business_id=BUSINESS,
+                        queue=SOURCE,
+                        shared_grants=[
+                            RecipientRule(
+                                recipient_service="archive", step="archive", queue=ARCHIVE
+                            )
+                        ],
+                    ),
+                )
+                await upsert_task_type(
+                    session,
+                    TaskTypeConfig(task_type=DOC_TYPE, business_id="other", queue=SOURCE),
+                )
             yield app
     finally:
         if redis_url:
@@ -93,7 +98,7 @@ async def access_app(tmp_path):
 
 async def admin(app, *args):
     async with app.state.session_factory.begin() as session:
-        return await execute(session, parser().parse_args(args), app.state.delivery_registry)
+        return await execute(session, parser().parse_args(args))
 
 
 async def identity(app, service, business=None, *, administrator=False):
@@ -497,7 +502,6 @@ async def test_ack_snapshot_serializes_with_open_and_disable(access_app, monkeyp
                 parser().parse_args(
                     ["open-subscription", BUSINESS, DOC_TYPE, "archive", "archive", ARCHIVE]
                 ),
-                app.state.delivery_registry,
             )
             blocked_ack = asyncio.create_task(source.ack(task, "serial", summary={"pages": 1}))
             await asyncio.sleep(0.05)

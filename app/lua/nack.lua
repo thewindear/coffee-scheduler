@@ -20,7 +20,12 @@ if retryable == "1" and retry_count < max_retries then
     redis.call("ZADD", KEYS[3], next_run_at, task_id)
     return {"RETRY", next_retry, next_run_at}
 else
-    redis.call("HSET", KEYS[2], "status", "DEAD", "finished_at", now_ms, "receipt", receipt_json, "worker_id", worker_id)
+    redis.call("HSET", KEYS[2], "status", "DEAD", "finished_at", now_ms, "worker_id", worker_id)
+    redis.call("HDEL", KEYS[2],
+        "payload", "receipt", "lease_ttl", "max_retries", "priority", "scheduled_at",
+        "retry_count", "pulled_at", "idempotency_key", "business_request_id",
+        "artifacts", "source_task_id", "completion_id", "step", "parent_task_id", "rerun_of_task_id"
+    )
     redis.call("RPUSH", KEYS[4], task_id)
     redis.call("EXPIRE", KEYS[2], hash_ttl_sec)
     return {"DEAD", retry_count, now_ms}

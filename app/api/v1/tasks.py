@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
@@ -8,6 +9,7 @@ from starlette.types import Message
 
 from app.api.deps import AuthenticatedRoute, bearer, client_ip, get_dispatcher, get_identity
 from app.core.access import Identity
+from app.core.logging import log_event
 from app.schemas.tasks import (
     DlqBatchRetryRequest,
     QueueStatsResponse,
@@ -41,6 +43,14 @@ class ReceiptRoute(APIRoute):
             body = bytearray()
             async for chunk in request.stream():
                 if len(body) + len(chunk) > limit:
+                    log_event(
+                        logging.getLogger(__name__),
+                        logging.WARNING,
+                        "receipt_too_large",
+                        service_name=request.state.identity.service_name,
+                        path=request.url.path,
+                        max_receipt_bytes=limit,
+                    )
                     raise HTTPException(
                         status_code=413,
                         detail=f"Receipt exceeds {limit} bytes. Store large data externally and pass artifact references.",

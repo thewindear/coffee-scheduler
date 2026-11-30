@@ -9,29 +9,15 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.access import Grant
 from app.core.delivery_config import (
-    DeliveryRegistry,
     RecipientRule,
     TaskTypeConfig,
+    get_task_type,
+    upsert_task_type,
 )
 from app.core.subscriptions import open_subscription, set_subscription_enabled
 from app.main import create_app
 from app.models.tables import DeliveryDispatch, TaskCompletion
 from tests.conftest import seed_service
-
-
-def _build_registry() -> DeliveryRegistry:
-    reg = DeliveryRegistry()
-    reg.register_task_type(
-        TaskTypeConfig(
-            task_type="product_link",
-            business_id="biz-goods",
-            queue="collect.goods",
-            delivery_enabled=True,
-            artifact_retention_seconds=3600,
-            e2e_timeout_seconds=60,
-        )
-    )
-    return reg
 
 
 @pytest.fixture
@@ -41,16 +27,26 @@ def credentials():
 
 @pytest.fixture
 async def delivery_bundle(credentials, test_settings):
-    registry = _build_registry()
     fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
     engine = create_async_engine(test_settings.mysql_dsn)
     app = create_app(
         settings=test_settings,
         redis_client=fake_redis,
         db_engine=engine,
-        delivery_registry=registry,
     )
     async with app.router.lifespan_context(app):
+        async with app.state.session_factory.begin() as session:
+            await upsert_task_type(
+                session,
+                TaskTypeConfig(
+                    task_type="product_link",
+                    business_id="biz-goods",
+                    queue="collect.goods",
+                    delivery_enabled=True,
+                    artifact_retention_seconds=3600,
+                    e2e_timeout_seconds=60,
+                ),
+            )
         services = [
             (
                 "tok-biz-goods",
@@ -96,14 +92,14 @@ async def delivery_bundle(credentials, test_settings):
             )
         async with app.state.session_factory.begin() as session:
             await open_subscription(
-                session, registry, "biz-goods", "product_link", "product-etl", "etl", "proc.etl"
+                session, "biz-goods", "product_link", "product-etl", "etl", "proc.etl"
             )
             await open_subscription(
-                session, registry, "biz-goods", "product_link", "quality-check", "qc", "proc.qc"
+                session, "biz-goods", "product_link", "quality-check", "qc", "proc.qc"
             )
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield app, client, fake_redis, engine, registry
+            yield app, client, fake_redis, engine, None
     await fake_redis.aclose()
     await engine.dispose()
 
@@ -581,7 +577,7 @@ async def test_4_3_rerun_idempotency_expiry_rerun_source_and_backlog(delivery_bu
 
 
 async def test_4_4_kafka_migration_cutover_and_rollback(delivery_bundle, credentials):
-    app, client, _, _, registry = delivery_bundle
+    app, client, _, _, _ = delivery_bundle
 
     async with app.state.session_factory.begin() as session:
         for service, step in [("product-etl", "etl"), ("quality-check", "qc")]:
@@ -591,43 +587,47 @@ async def test_4_4_kafka_migration_cutover_and_rollback(delivery_bundle, credent
 
     # Validate handoff guard: enabling kafka without kafka_handoff_confirmed raises ValueError
     with pytest.raises(ValueError, match="confirmed handoff"):
-        registry.register_task_type(
+        async with app.state.session_factory.begin() as session:
+            await upsert_task_type(
+                session,
+                TaskTypeConfig(
+                    task_type="bad_kafka",
+                    business_id="biz-goods",
+                    queue="collect.goods",
+                    default_services=[
+                        RecipientRule(
+                            recipient_service="legacy-svc",
+                            step="ingest",
+                            queue="proc.legacy",
+                            delivery_mode="kafka",
+                            kafka_topic="topic.legacy",
+                            kafka_handoff_confirmed=False,
+                        )
+                    ],
+                ),
+            )
+
+    # Configure product_link with legacy-svc on Kafka (handoff confirmed)
+    async with app.state.session_factory.begin() as session:
+        await upsert_task_type(
+            session,
             TaskTypeConfig(
-                task_type="bad_kafka",
+                task_type="product_link",
                 business_id="biz-goods",
                 queue="collect.goods",
+                delivery_enabled=True,
                 default_services=[
                     RecipientRule(
                         recipient_service="legacy-svc",
                         step="ingest",
                         queue="proc.legacy",
                         delivery_mode="kafka",
-                        kafka_topic="topic.legacy",
-                        kafka_handoff_confirmed=False,
+                        kafka_topic="topic.goods.legacy",
+                        kafka_handoff_confirmed=True,
                     )
                 ],
-            )
+            ),
         )
-
-    # Configure product_link with legacy-svc on Kafka (handoff confirmed)
-    registry.register_task_type(
-        TaskTypeConfig(
-            task_type="product_link",
-            business_id="biz-goods",
-            queue="collect.goods",
-            delivery_enabled=True,
-            default_services=[
-                RecipientRule(
-                    recipient_service="legacy-svc",
-                    step="ingest",
-                    queue="proc.legacy",
-                    delivery_mode="kafka",
-                    kafka_topic="topic.goods.legacy",
-                    kafka_handoff_confirmed=True,
-                )
-            ],
-        )
-    )
 
     async def _submit_and_collect(idx: int) -> str:
         tid = (
@@ -670,7 +670,7 @@ async def test_4_4_kafka_migration_cutover_and_rollback(delivery_bundle, credent
     t_old_backlog = await _submit_and_collect(2)
     async with app.state.session_factory.begin() as session:
         await open_subscription(
-            session, registry, "biz-goods", "product_link", "legacy-svc", "ingest", "proc.legacy"
+            session, "biz-goods", "product_link", "legacy-svc", "ingest", "proc.legacy"
         )
     t_http = await _submit_and_collect(3)
 
@@ -679,9 +679,10 @@ async def test_4_4_kafka_migration_cutover_and_rollback(delivery_bundle, credent
         await set_subscription_enabled(
             session, "biz-goods", "product_link", "legacy-svc", "ingest", enabled=False
         )
-    cfg = registry.get_task_type("biz-goods", "product_link")
-    rule = cfg.default_services[0].model_copy(update={"step": "ingest-v2"})
-    registry.register_task_type(cfg.model_copy(update={"default_services": [rule]}))
+        cfg = await get_task_type(session, "biz-goods", "product_link")
+        assert cfg is not None
+        rule = cfg.default_services[0].model_copy(update={"step": "ingest-v2"})
+        await upsert_task_type(session, cfg.model_copy(update={"default_services": [rule]}))
     t_rollback = await _submit_and_collect(4)
 
     # Run both dispatchers: t_old_backlog & t_rollback go to Kafka; t_http goes to HTTP!

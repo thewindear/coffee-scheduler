@@ -1,11 +1,12 @@
 import asyncio
+import logging
 import signal
 
 from redis.asyncio import Redis
 
 from app.core.config import get_settings
 from app.core.db import create_db_engine, create_session_factory, init_db
-from app.core.delivery_config import DeliveryRegistry
+from app.core.logging import configure_logging, log_event
 from app.core.redis_client import RedisLuaManager
 from app.services.delivery_dispatcher import DeliveryDispatcher
 from app.services.dispatcher import TaskDispatcher
@@ -13,10 +14,12 @@ from app.services.flusher import AsyncFlusher
 from app.services.kafka_publisher import KafkaCompatPublisher
 from app.services.scheduler_loop import SchedulerEngine
 
+logger = logging.getLogger(__name__)
+
 
 async def run_worker_scheduler() -> None:
     cfg = get_settings()
-    registry = DeliveryRegistry(cfg.delivery_config_json)
+    configure_logging(cfg.log_level, cfg.log_format)
     r_client = Redis.from_url(cfg.redis_url, decode_responses=False)
     engine = create_db_engine(cfg)
     await init_db(engine, days_ahead=cfg.partition_precreate_days)
@@ -36,18 +39,15 @@ async def run_worker_scheduler() -> None:
         flusher=flusher,
         session_factory=session_factory,
         settings=cfg,
-        registry=registry,
     )
     delivery_dispatcher = DeliveryDispatcher(
         redis_mgr=redis_mgr,
         dispatcher=dispatcher,
         session_factory=session_factory,
         settings=cfg,
-        registry=registry,
     )
     kafka_publisher = KafkaCompatPublisher(
         session_factory=session_factory,
-        registry=registry,
         batch_size=cfg.delivery_batch_size,
     )
     scheduler = SchedulerEngine(
@@ -68,13 +68,24 @@ async def run_worker_scheduler() -> None:
 
     flusher.start()
     scheduler.start()
+    log_event(
+        logger,
+        logging.INFO,
+        "service_started",
+        component="worker_scheduler",
+        app_env=cfg.app_env,
+        log_level=cfg.log_level,
+        log_format=cfg.log_format,
+    )
     try:
         await stop_event.wait()
     finally:
+        log_event(logger, logging.INFO, "service_stopping", component="worker_scheduler")
         await scheduler.stop()
         await flusher.stop()
         await r_client.aclose()
         await engine.dispose()
+        log_event(logger, logging.INFO, "service_stopped", component="worker_scheduler")
 
 
 if __name__ == "__main__":
