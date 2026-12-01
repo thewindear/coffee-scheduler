@@ -18,6 +18,7 @@
 | **动态任务类型与结果派发** | MySQL 持久化 `task_type_configs` 与 `result_subscriptions`，通过 Admin API / CLI 动态增删改，无需重启 |
 | **分级结构化日志** | 支持 `text` / `json` 格式与 `X-Request-ID` 请求追踪，严格不输出 token、`payload` 与 `receipt` |
 | **Prometheus 指标** | 内建 `/metrics` 端点，开箱即用 |
+| **后台管理 UI** | 内置 `web/` 控制台（React 19 + TS + shadcn/ui + TanStack），支持总览、任务/投递排查、DLQ、队列/Worker 监控、Cron 预览与动态配置，支持单容器 `/` 托管与中英/时区/主题切换 |
 
 ## 🏗️ 架构概览
 
@@ -92,9 +93,28 @@ REQUIRE_HTTPS=false uvicorn app.main:app --no-proxy-headers --reload --host 127.
 ```
 
 服务启动后访问：
+- **后台管理 UI**：http://localhost:8000 （需已构建 `web/dist`；前端热更新开发模式访问 http://localhost:5173）
 - **API 文档**：http://localhost:8000/docs
 - **健康检查**：http://localhost:8000/health
 - **Prometheus 指标**：http://localhost:8000/metrics
+
+## 🖥️ 后台管理 UI
+
+`web/` 目录提供基于 `React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + shadcn/ui + TanStack Router/Query/Table + Axios` 的可视化管理后台：
+
+- **Token 登录与权限隔离**：使用 `python -m app.admin issue <service>` 签发的 Bearer Token 登录（调 `GET /api/v1/auth/me` 校验），支持管理员与受限业务服务 Token，按权限动态显隐菜单与操作按钮。
+- **核心模块**：总览 Dashboard、任务中心（多维筛选、游标分页、手动提交与 4 标签详情/回执/产物/投递抽屉）、死信队列（勾选批量重跑）、队列与 Worker 监控、Cron 定时任务（实时语义与未来 5 次触发预览）、动态任务类型配置与结果订阅管理。
+- **体验特性**：支持中/英双语切换、本地/UTC 时区切换、浅色/深色主题切换与可配置自动轮询。
+
+```bash
+# 1. 前端开发模式（推荐 Node 20/22，自动代理 /api、/health、/metrics 到 127.0.0.1:8000）
+cd web
+npm install
+npm run dev
+
+# 2. 生产构建（构建产物输出至 web/dist，由 FastAPI 根路径 / 自动托管；Dockerfile 已集成多阶段构建）
+npm run typecheck && npm run build
+```
 
 ## 服务接入与授权
 
@@ -155,7 +175,7 @@ python -m app.admin open-subscription editorial document.inspect archive archive
 | `POST` | `/api/v1/tasks/{task_id}/ack` | 任务完成确认 |
 | `POST` | `/api/v1/tasks/{task_id}/nack` | 任务失败上报 |
 | `GET`  | `/api/v1/tasks/{task_id}` | 查询任务详情 |
-| `GET`  | `/api/v1/tasks` | 任务列表（分页、筛选） |
+| `GET`  | `/api/v1/tasks` | 任务列表（游标分页，支持 `queue` / `status` / `worker_id` / `business_id` / `task_type` / 时间范围筛选） |
 | `POST` | `/api/v1/tasks/{task_id}/retry` | 手动重试单个任务 |
 | `GET` | `/api/v1/tasks/{task_id}/deliveries` | 查询源任务的投递链路 |
 | `GET` | `/api/v1/tasks/{task_id}/artifacts` | 查询源任务的产物引用 |
@@ -173,10 +193,20 @@ python -m app.admin open-subscription editorial document.inspect archive archive
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
+| `GET` | `/api/v1/queues` | 汇总授权范围内的队列实时水位统计 |
 | `GET` | `/api/v1/queues/{queue}/stats` | 队列实时水位统计 |
 | `GET` | `/api/v1/deliveries/stats` | 结果投递和处理统计 |
 | `GET` | `/api/v1/deliveries/backlog` | 源任务、待派发和处理任务积压 |
 | `GET` | `/api/v1/admin/workers` | 按服务和队列查询近期活跃 Worker |
+
+### 身份自省与结果订阅管理
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/api/v1/auth/me` | 查询当前 Bearer Token 对应服务身份与授权列表 |
+| `GET` | `/api/v1/admin/subscriptions` | 列出结果订阅（管理员，支持 `business_id` / `task_type` 筛选） |
+| `POST` | `/api/v1/admin/subscriptions` | 开通下游 HTTP 结果订阅（管理员） |
+| `PATCH` | `/api/v1/admin/subscriptions/{business_id}/{task_type}/{recipient_service}/{step}` | 启用或停用结果订阅（管理员） |
 
 ### 动态任务类型配置（管理员）
 
@@ -374,6 +404,7 @@ python -m scripts.bench_local --tasks 5000 --producers 16 --workers 16
 | `TRUSTED_PROXY_IPS` | `[]` | 受信任反向代理 IP / CIDR 列表 |
 | `LOG_LEVEL` | `INFO` | 日志级别（`DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`） |
 | `LOG_FORMAT` | `text` | 日志格式（`text` 或 `json`） |
+| `WEB_DIST_DIR` | `web/dist` | 前端构建产物目录（存在 `index.html` 时自动挂载于 `/` 并提供 SPA fallback） |
 
 ### Redis
 
@@ -479,11 +510,13 @@ coffee-scheduler/
 │   ├── api/
 │   │   ├── deps.py                  # FastAPI 依赖注入 & Bearer 鉴权
 │   │   └── v1/
-│   │       ├── tasks.py             # 任务 API 路由
+│   │       ├── auth.py              # 身份与权限自省路由（/auth/me）
+│   │       ├── tasks.py             # 任务与队列监控 API 路由
 │   │       ├── deliveries.py        # 结果派发与统计路由
 │   │       ├── cron_jobs.py         # Cron 规则 API 路由
 │   │       ├── workers.py           # 管理员 Worker 查询路由
-│   │       └── task_types.py        # 管理员动态任务类型配置路由
+│   │       ├── task_types.py        # 管理员动态任务类型配置路由
+│   │       └── subscriptions.py     # 管理员结果订阅路由
 │   ├── core/
 │   │   ├── access.py                # 服务身份、凭证摘要与操作授权
 │   │   ├── config.py                # Pydantic Settings 配置
@@ -528,7 +561,11 @@ coffee-scheduler/
 │   ├── test_worker_access.py        # 鉴权、订阅与并发测试
 │   ├── test_worker_sdk.py           # Python Worker SDK 测试
 │   ├── test_logging.py              # 分级结构化日志与脱敏测试
-│   └── test_schema_comments.py      # 表/字段注释与迁移兼容性测试
+│   ├── test_schema_comments.py      # 表/字段注释与迁移兼容性测试
+│   ├── test_admin_ui_apis.py        # 后台 UI 配套查询/订阅 API 测试
+│   └── test_web_static_serving.py   # 前端静态托管与 SPA fallback 测试
+├── web/                             # 后台管理 UI（React 19 + TS + shadcn/ui + TanStack）
+├── e2e_tests/                       # 后台 UI 与前后端集成验收测试集
 ├── openspec/                        # OpenSpec 规范与变更文档
 ├── docker-compose.yml               # 开发环境 Redis + MySQL
 ├── pyproject.toml                   # 项目元数据 & 依赖

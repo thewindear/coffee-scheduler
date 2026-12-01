@@ -11,6 +11,7 @@
 - **Cron Parsing**: `croniter`
 - **Validation & Config**: `Pydantic v2` + `pydantic-settings`
 - **Observability**: `prometheus-fastapi-instrumentator` + Prometheus 业务指标 + 分级结构化日志（`LOG_LEVEL` / `LOG_FORMAT` + `X-Request-ID`）
+- **Admin Web UI**: `React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + shadcn/ui` + `@tanstack/react-router` + `@tanstack/react-query` + `@tanstack/react-table` + `Axios` + `Zustand` + `i18next` + `Recharts` + `CodeMirror`（由 FastAPI 根路径 `/` 静态托管并集成于多阶段 `Dockerfile`）
 
 ## Architecture Principles
 1. **控制面与数据面解耦**：调度系统仅负责调度控制与轻量回执（状态 + 摘要 + 多态 `artifacts` 引用指针，单条回执 ≤ 16KB）；业务大体积数据由外部消费端自行写入 OSS / Kafka / Redis / 业务库。
