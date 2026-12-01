@@ -1,15 +1,22 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import Depends, FastAPI, Request
-from prometheus_fastapi_instrumentator import Instrumentator
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.routing import APIRoute
+from fastapi.staticfiles import StaticFiles
+from prometheus_fastapi_instrumentator import Instrumentator, metrics
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.routing import Match, get_route_path
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.api.deps import require_metrics
+from app.api.v1.auth import router as auth_router
 from app.api.v1.cron_jobs import router as cron_router
 from app.api.v1.deliveries import router as deliveries_router
+from app.api.v1.subscriptions import router as subscriptions_router
 from app.api.v1.task_types import router as task_types_router
 from app.api.v1.tasks import router as tasks_router
 from app.api.v1.workers import router as workers_router
@@ -25,6 +32,16 @@ from app.services.kafka_publisher import KafkaCompatPublisher
 from app.services.scheduler_loop import SchedulerEngine
 
 logger = logging.getLogger(__name__)
+_DEFAULT_INSTRUMENTATION = metrics.default()
+
+
+class _SpaFallbackRoute(APIRoute):
+    def matches(self, scope):
+        if scope["type"] == "http":
+            route_path = get_route_path(scope)
+            if route_path == "/api" or route_path.startswith("/api/"):
+                return Match.NONE, {}
+        return super().matches(scope)
 
 
 def create_app(
@@ -144,12 +161,14 @@ def create_app(
         return response
 
     application.add_middleware(ProxyHeadersMiddleware, trusted_hosts=cfg.trusted_proxy_ips)
+    application.include_router(auth_router)
     application.include_router(workers_router)
     application.include_router(task_types_router)
+    application.include_router(subscriptions_router)
     application.include_router(tasks_router)
     application.include_router(cron_router)
     application.include_router(deliveries_router)
-    Instrumentator().instrument(application).expose(
+    Instrumentator().add(_DEFAULT_INSTRUMENTATION).instrument(application).expose(
         application,
         endpoint="/metrics",
         dependencies=[Depends(require_metrics), Depends(refresh_queue_metrics)],
@@ -158,6 +177,36 @@ def create_app(
     @application.get("/health", tags=["health"])
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    dist_path = Path(cfg.web_dist_dir)
+    index_file = dist_path / "index.html"
+    if index_file.is_file():
+        dist_root = dist_path.resolve()
+        resolved_index = dist_root / "index.html"
+        assets_dir = dist_root / "assets"
+        if assets_dir.is_dir():
+            application.mount("/assets", StaticFiles(directory=assets_dir), name="web-assets")
+
+        spa_router = APIRouter(route_class=_SpaFallbackRoute)
+
+        @spa_router.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+        async def spa_fallback(full_path: str):
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not Found")
+            if full_path:
+                if "\x00" in full_path:
+                    raise HTTPException(status_code=404, detail="Not Found")
+                try:
+                    candidate = (dist_root / full_path).resolve()
+                    if not candidate.is_relative_to(dist_root):
+                        raise HTTPException(status_code=404, detail="Not Found")
+                    if candidate.is_file():
+                        return FileResponse(candidate)
+                except (ValueError, OSError):
+                    raise HTTPException(status_code=404, detail="Not Found") from None
+            return FileResponse(resolved_index)
+
+        application.include_router(spa_router)
 
     return application
 

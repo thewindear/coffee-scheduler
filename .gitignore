@@ -15,3 +15,5 @@ build/
 .coverage
 htmlcov/
 uv.lock
+node_modules/
+web/dist/

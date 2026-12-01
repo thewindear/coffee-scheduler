@@ -49,6 +49,7 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
     log_format: str = "text"
+    web_dist_dir: str = "web/dist"
 
     @field_validator("log_level")
     @classmethod

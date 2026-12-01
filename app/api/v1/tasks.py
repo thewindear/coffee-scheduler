@@ -148,6 +148,8 @@ async def list_tasks(
     queue: str | None = Query(default=None),
     status: str | None = Query(default=None),
     worker_id: str | None = Query(default=None),
+    business_id: str | None = Query(default=None),
+    task_type: str | None = Query(default=None),
     start_time: datetime | None = Query(default=None),
     end_time: datetime | None = Query(default=None),
     cursor: str | None = Query(default=None),
@@ -160,11 +162,21 @@ async def list_tasks(
         queue=queue,
         status_filter=status,
         worker_id=worker_id,
+        business_id=business_id,
+        task_type=task_type,
         start_time=start_time,
         end_time=end_time,
         cursor=cursor,
         limit=limit,
     )
+
+
+@router.get("/queues", response_model=list[QueueStatsResponse])
+async def list_queues(
+    identity: Identity = Depends(get_identity),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+) -> list[QueueStatsResponse]:
+    return await dispatcher.list_queues_stats(identity)
 
 
 @router.get("/queues/{queue}/stats", response_model=QueueStatsResponse)

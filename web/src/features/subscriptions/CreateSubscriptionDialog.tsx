@@ -1,0 +1,180 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { AlertCircle } from 'lucide-react'
+import { type FormEvent, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { type SubscriptionCreateRequest, createSubscription } from '@/api/subscriptions'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
+
+interface CreateSubscriptionDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}
+
+export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscriptionDialogProps) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+
+  const [businessId, setBusinessId] = useState('')
+  const [taskType, setTaskType] = useState('')
+  const [recipientService, setRecipientService] = useState('')
+  const [step, setStep] = useState('')
+  const [queue, setQueue] = useState('')
+  const [formError, setFormError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    setBusinessId('')
+    setTaskType('')
+    setRecipientService('')
+    setStep('')
+    setQueue('')
+    setFormError(null)
+  }, [open])
+
+  const createMutation = useMutation({
+    mutationFn: (body: SubscriptionCreateRequest) => createSubscription(body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] })
+      toast.success(t('subscriptions.toast.created'))
+      onOpenChange(false)
+    },
+    onError: (err) => {
+      setFormError(extractApiDetail(err, t('errors.unknown')))
+    },
+  })
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    setFormError(null)
+
+    const biz = businessId.trim()
+    const type = taskType.trim()
+    const svc = recipientService.trim()
+    const stp = step.trim()
+    const q = queue.trim()
+
+    if (!biz || !type || !svc || !stp || !q) {
+      setFormError(t('subscriptions.validation.allFieldsRequired'))
+      return
+    }
+
+    if (biz.length > 64 || type.length > 64 || svc.length > 64 || stp.length > 64 || q.length > 64) {
+      setFormError(t('subscriptions.validation.maxLength64'))
+      return
+    }
+
+    if ([biz, type, svc, stp].some((seg) => seg.includes('/') || seg === '.' || seg === '..')) {
+      setFormError(t('subscriptions.validation.noSlashAllowed'))
+      return
+    }
+
+    createMutation.mutate({
+      business_id: biz,
+      task_type: type,
+      recipient_service: svc,
+      step: stp,
+      queue: q,
+    })
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{t('subscriptions.dialog.title')}</DialogTitle>
+          <DialogDescription>{t('subscriptions.dialog.description')}</DialogDescription>
+        </DialogHeader>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="sub-business-id">{t('subscriptions.dialog.businessId')}</Label>
+              <Input
+                id="sub-business-id"
+                value={businessId}
+                onChange={(e) => setBusinessId(e.target.value)}
+                placeholder={t('subscriptions.dialog.businessIdPlaceholder')}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="sub-task-type">{t('subscriptions.dialog.taskType')}</Label>
+              <Input
+                id="sub-task-type"
+                value={taskType}
+                onChange={(e) => setTaskType(e.target.value)}
+                placeholder={t('subscriptions.dialog.taskTypePlaceholder')}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="sub-recipient">{t('subscriptions.dialog.recipientService')}</Label>
+              <Input
+                id="sub-recipient"
+                value={recipientService}
+                onChange={(e) => setRecipientService(e.target.value)}
+                placeholder={t('subscriptions.dialog.recipientServicePlaceholder')}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="sub-step">{t('subscriptions.dialog.step')}</Label>
+              <Input
+                id="sub-step"
+                value={step}
+                onChange={(e) => setStep(e.target.value)}
+                placeholder={t('subscriptions.dialog.stepPlaceholder')}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="sub-queue">{t('subscriptions.dialog.queue')}</Label>
+            <Input
+              id="sub-queue"
+              value={queue}
+              onChange={(e) => setQueue(e.target.value)}
+              placeholder={t('subscriptions.dialog.queuePlaceholder')}
+              className="font-mono"
+            />
+          </div>
+
+          {formError && (
+            <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              disabled={createMutation.isPending}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" disabled={createMutation.isPending}>
+              {createMutation.isPending ? t('common.loading') : t('common.confirm')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

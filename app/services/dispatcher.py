@@ -24,11 +24,14 @@ from app.core.redis_client import RedisLuaManager
 from app.core.subscriptions import lock_subscription_scope, snapshot_recipients
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms, uuid7
 from app.models.tables import (
+    CronJob,
     DeliveryDispatch,
+    ResultSubscription,
     SourceSubmission,
     SubscriptionQueue,
     TaskCompletion,
     TaskRecord,
+    TaskTypeConfigRecord,
 )
 from app.schemas.tasks import (
     ArtifactRef,
@@ -1275,6 +1278,8 @@ class TaskDispatcher:
         queue: str | None = None,
         status_filter: str | None = None,
         worker_id: str | None = None,
+        business_id: str | None = None,
+        task_type: str | None = None,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         cursor: str | None = None,
@@ -1311,6 +1316,10 @@ class TaskDispatcher:
             conditions.append(TaskRecord.status == status_filter)
         if worker_id:
             conditions.append(TaskRecord.worker_id == worker_id)
+        if business_id:
+            conditions.append(TaskRecord.business_id == business_id)
+        if task_type:
+            conditions.append(TaskRecord.task_type == task_type)
         if cursor:
             c_time, c_tid = _decode_cursor(cursor)
             conditions.append(
@@ -1386,6 +1395,21 @@ class TaskDispatcher:
             dlq_count=counts[2],
             worker_count=worker_count,
         )
+
+    async def list_queues_stats(self, identity: Identity) -> list[QueueStatsResponse]:
+        scopes = identity.scopes("monitor")
+        candidates: set[str] = set()
+        async for raw_queue in self.redis.sscan_iter(self.redis_mgr.active_queues_key(), count=100):
+            candidates.add(raw_queue.decode("utf-8") if isinstance(raw_queue, bytes) else raw_queue)
+        async with self.session_factory() as session:
+            for model in (TaskTypeConfigRecord.queue, ResultSubscription.queue, CronJob.queue):
+                rows = (await session.scalars(select(model).distinct())).all()
+                candidates.update(q for q in rows if q)
+        for grant in scopes:
+            if grant.queue:
+                candidates.add(grant.queue)
+        allowed = sorted(q for q in candidates if any(not g.queue or g.queue == q for g in scopes))
+        return [await self.get_queue_stats(q, identity) for q in allowed]
 
     async def list_dlq(
         self, queue: str, limit: int, identity: Identity

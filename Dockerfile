@@ -1,3 +1,15 @@
+# ---------- build web ----------
+FROM node:22-alpine AS web-builder
+
+WORKDIR /web
+
+COPY web/package.json web/package-lock.json* ./
+RUN npm ci || npm install
+
+COPY web/index.html web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json web/vite.config.ts ./
+COPY web/src/ ./src/
+RUN npm run build
+
 # ---------- build ----------
 FROM python:3.12-slim AS builder
 
@@ -28,6 +40,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 COPY --from=builder /app /app
+COPY --from=web-builder /web/dist /app/web/dist
 
 USER scheduler
 
