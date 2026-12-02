@@ -26,6 +26,7 @@ from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms, uu
 from app.models.tables import (
     CronJob,
     DeliveryDispatch,
+    QueueRecord,
     ResultSubscription,
     SourceSubmission,
     SubscriptionQueue,
@@ -285,6 +286,21 @@ class TaskDispatcher:
             async with self.session_factory() as session:
                 route = await self.submission_route(req, identity, session)
         queue, business_id, kind = route
+        queue_cfg = await self._read_queue_config(queue)
+        if "max_retries" in req.model_fields_set:
+            effective_max_retries = req.max_retries
+        elif queue_cfg.get("default_max_retries"):
+            effective_max_retries = int(queue_cfg["default_max_retries"])
+        else:
+            effective_max_retries = self.settings.default_max_retries
+
+        if "lease_seconds" in req.model_fields_set:
+            effective_lease_seconds = req.lease_seconds
+        elif queue_cfg.get("default_lease_seconds"):
+            effective_lease_seconds = int(queue_cfg["default_lease_seconds"])
+        else:
+            effective_lease_seconds = self.settings.default_lease_seconds
+
         now_ms = _now_ms()
         task_id = uuid7(now_ms)
         scheduled = (
@@ -303,8 +319,8 @@ class TaskDispatcher:
             priority=req.priority,
             payload_json=json.dumps(req.payload, separators=(",", ":"), ensure_ascii=False),
             scheduled_at=scheduled,
-            max_retries=req.max_retries,
-            lease_ttl=req.lease_seconds,
+            max_retries=effective_max_retries,
+            lease_ttl=effective_lease_seconds,
             task_kind=kind,
             idempotency_key=req.idempotency_key,
             business_id=business_id,
@@ -331,8 +347,8 @@ class TaskDispatcher:
             "business_request_id": req.business_request_id,
             "task_type": req.task_type,
             "lease_generation": 0,
-            "lease_seconds": req.lease_seconds,
-            "max_retries": req.max_retries,
+            "lease_seconds": effective_lease_seconds,
+            "max_retries": effective_max_retries,
             "requested_recipients": req.recipient_services or [],
         }
         if kind == "source":
@@ -471,6 +487,14 @@ class TaskDispatcher:
             if not scopes:
                 raise forbidden()
         now_ms = _now_ms()
+        queue_cfg = await self._read_queue_config(req.queue)
+        if queue_cfg.get("paused") == "1":
+            await self.redis.set(
+                self.redis_mgr.worker_key(req.queue, identity.service_name, req.worker_id),
+                self._worker_activity_json(req, identity, scopes, now_ms, ip),
+                ex=self.settings.worker_heartbeat_ttl_seconds,
+            )
+            return []
         filters = [[g.business_id, g.task_type] for g in scopes]
         if owner:
             filters = [[owner.business_id, g.task_type] for g in scopes]
@@ -1396,13 +1420,48 @@ class TaskDispatcher:
             worker_count=worker_count,
         )
 
+    async def sync_queue_config(self, row: QueueRecord) -> None:
+        await self.redis.hset(
+            self.redis_mgr.queue_config_key(row.queue),
+            mapping={
+                "paused": "1" if row.paused else "0",
+                "default_max_retries": (
+                    "" if row.default_max_retries is None else str(row.default_max_retries)
+                ),
+                "default_lease_seconds": (
+                    "" if row.default_lease_seconds is None else str(row.default_lease_seconds)
+                ),
+            },
+        )
+
+    async def delete_queue_config(self, queue: str) -> None:
+        pipe = self.redis.pipeline(transaction=False)
+        pipe.delete(self.redis_mgr.queue_config_key(queue))
+        pipe.srem(self.redis_mgr.active_queues_key(), queue)
+        await pipe.execute()
+
+    async def sync_all_queue_configs(self) -> None:
+        async with self.session_factory() as session:
+            rows = (await session.scalars(select(QueueRecord))).all()
+        for row in rows:
+            await self.sync_queue_config(row)
+
+    async def _read_queue_config(self, queue: str) -> dict[str, str]:
+        raw = await self.redis.hgetall(self.redis_mgr.queue_config_key(queue))
+        return {_decode(k): _decode(v) for k, v in raw.items()}
+
     async def list_queues_stats(self, identity: Identity) -> list[QueueStatsResponse]:
         scopes = identity.scopes("monitor")
         candidates: set[str] = set()
         async for raw_queue in self.redis.sscan_iter(self.redis_mgr.active_queues_key(), count=100):
             candidates.add(raw_queue.decode("utf-8") if isinstance(raw_queue, bytes) else raw_queue)
         async with self.session_factory() as session:
-            for model in (TaskTypeConfigRecord.queue, ResultSubscription.queue, CronJob.queue):
+            for model in (
+                QueueRecord.queue,
+                TaskTypeConfigRecord.queue,
+                ResultSubscription.queue,
+                CronJob.queue,
+            ):
                 rows = (await session.scalars(select(model).distinct())).all()
                 candidates.update(q for q in rows if q)
         for grant in scopes:

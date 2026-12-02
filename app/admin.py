@@ -6,7 +6,13 @@ import json
 
 from sqlalchemy import select
 
-from app.core.access import OPERATIONS, Grant, issue_credential, set_grant
+from app.core.access import (
+    OPERATIONS,
+    Grant,
+    issue_credential,
+    set_grant,
+    validate_grant_scope,
+)
 from app.core.config import get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.delivery_config import (
@@ -129,16 +135,12 @@ async def execute(session, args):
         row.revoked = True
         return {"credential_id": row.credential_id, "revoked": True}
     if command in ("grant", "revoke-grant"):
-        if args.operation == "metrics" and (args.business or args.queue or args.task_type):
-            raise ValueError("Metrics access is deployment-wide")
-        if args.task_type and args.operation in {
-            "monitor",
-            "cron_read",
-            "cron_manage",
-            "dlq_read",
-            "dlq_retry",
-        }:
-            raise ValueError("This operation is scoped by business and queue")
+        validate_grant_scope(
+            args.operation,
+            args.business or "",
+            args.queue or "",
+            args.task_type or "",
+        )
         await set_grant(
             session,
             args.service,

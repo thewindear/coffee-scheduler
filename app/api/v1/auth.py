@@ -18,6 +18,7 @@ class AuthMeResponse(BaseModel):
     service_name: str
     business_id: str | None = None
     administrator: bool
+    credential_id: str | None = None
     grants: list[GrantResponse] = Field(default_factory=list)
 
 
@@ -27,6 +28,7 @@ async def get_auth_me(identity: Identity = Depends(get_identity)) -> AuthMeRespo
         service_name=identity.service_name,
         business_id=identity.business_id,
         administrator=identity.administrator,
+        credential_id=identity.credential_id,
         grants=[
             GrantResponse(
                 operation=grant.operation,

@@ -30,7 +30,8 @@
     "workers": "Worker 监控",
     "cronJobs": "Cron 定时任务",
     "taskTypes": "任务类型配置",
-    "subscriptions": "结果订阅管理"
+    "subscriptions": "结果订阅管理",
+    "services": "服务与权限管理"
   },
   "auth": {
     "title": "登录 Coffee Scheduler 控制台",
@@ -150,23 +151,79 @@
     }
   },
   "queues": {
-    "title": "队列监控",
-    "subtitle": "查看当前凭证授权范围内所有队列的实时水位与 Worker 分布",
+    "title": "队列管理与监控",
+    "subtitle": "查看队列实时水位与 Worker 分布，管理员支持队列登记、默认参数覆盖、暂停消费与安全删除",
     "noPermissionTitle": "无权访问队列监控",
     "noPermissionDesc": "当前服务凭证缺少 monitor 操作权限，无法查看队列列表。",
     "searchPlaceholder": "按队列名称搜索...",
     "clearSearch": "清空",
     "refresh": "刷新",
+    "createButton": "新建队列",
     "totalCount": "共 {{count}} 个队列",
     "errorBanner": "加载队列列表失败，请重试。",
     "retry": "重试",
+    "filters": {
+      "all": "全部状态",
+      "registered": "已注册",
+      "unmanaged": "未纳管",
+      "paused": "已暂停"
+    },
+    "badges": {
+      "registered": "已注册",
+      "unmanaged": "未纳管",
+      "paused": "已暂停"
+    },
     "columns": {
       "queue": "队列名称",
+      "status": "状态",
+      "businessId": "所属业务",
+      "defaults": "默认重试 / 租约",
       "ready": "就绪 (Ready)",
       "running": "执行中 (Running)",
       "dlq": "死信 (DLQ)",
       "workers": "在线 Worker",
       "actions": "操作"
+    },
+    "actions": {
+      "register": "纳管",
+      "pause": "暂停",
+      "resume": "恢复"
+    },
+    "form": {
+      "createTitle": "新建队列",
+      "createDesc": "显式注册一个逻辑队列，配置归属业务、默认重试/租约参数与消费开关。",
+      "registerTitle": "纳管活跃队列",
+      "registerDesc": "将存量未注册队列纳入元数据管理，可补充描述、默认参数或暂停消费。",
+      "editTitle": "编辑队列配置",
+      "editDesc": "修改队列元数据、默认参数覆盖或消费暂停状态。",
+      "queueName": "队列名称 (queue)",
+      "queueNamePlaceholder": "例如 crawl.high",
+      "businessId": "所属业务 (business_id)",
+      "businessIdPlaceholder": "留空表示全局",
+      "description": "用途描述",
+      "descriptionPlaceholder": "例如 高优先级爬虫采集队列",
+      "defaultMaxRetries": "默认最大重试次数 (0-20)",
+      "defaultLeaseSeconds": "默认租约时长秒数 (1-86400)",
+      "fallbackPlaceholder": "留空回退全局配置",
+      "paused": "暂停消费",
+      "pausedHint": "开启后允许继续入队，但 Worker 拉取将返回空列表",
+      "saving": "保存中...",
+      "queueRequired": "请输入队列名称",
+      "queueInvalid": "队列名称需为 1-64 个字符，不能包含 '/'，且不能为 '.' 或 '..'",
+      "retriesRange": "默认最大重试次数需为 0 到 20 的整数",
+      "leaseRange": "默认租约时长需为 1 到 86400 的整数"
+    },
+    "deleteDialog": {
+      "title": "确认安全删除队列",
+      "description": "即将删除队列 {{queue}} 的元数据并从活跃队列移除。若存在积压/执行中/死信任务或被配置引用将被拦截。"
+    },
+    "toast": {
+      "created": "已创建队列 {{queue}}",
+      "registered": "已纳管队列 {{queue}}",
+      "updated": "已更新队列 {{queue}}",
+      "paused": "已暂停队列 {{queue}} 消费",
+      "resumed": "已恢复队列 {{queue}} 消费",
+      "deleted": "已删除队列 {{queue}}"
     },
     "viewTasks": "任务列表",
     "viewDlq": "死信队列",
@@ -624,6 +681,98 @@
       "created": "订阅开通成功",
       "toggledOn": "已启用订阅 {{service}} / {{step}}",
       "toggledOff": "已停用订阅 {{service}} / {{step}}"
+    }
+  },
+  "services": {
+    "title": "服务与权限管理",
+    "subtitle": "管理服务身份、Bearer Token 凭证签发与吊销，以及细粒度操作授权",
+    "totalCount": "共 {{count}} 个服务",
+    "createButton": "新建服务账号",
+    "currentAccount": "当前账号",
+    "empty": "暂无符合条件的服务账号",
+    "errorBanner": "加载服务列表失败，请检查网络连接或管理员权限",
+    "noPermissionTitle": "需要管理员权限",
+    "noPermissionDesc": "仅部署级管理员（administrator=true）可查看和管理服务身份、凭证及授权。",
+    "filters": {
+      "searchPlaceholder": "搜索服务名称...",
+      "businessPlaceholder": "按 business_id 筛选...",
+      "roleAll": "全部角色",
+      "apply": "筛选",
+      "reset": "重置"
+    },
+    "columns": {
+      "serviceName": "服务名称",
+      "businessId": "所属业务",
+      "role": "角色",
+      "credentials": "有效 / 总凭证",
+      "grants": "授权数"
+    },
+    "actions": {
+      "manage": "管理",
+      "cannotDeleteSelf": "不能删除当前登录的服务账号"
+    },
+    "form": {
+      "createTitle": "新建服务账号",
+      "createDesc": "创建一个新的服务身份；创建后可立即签发凭证与配置操作授权。",
+      "editTitle": "编辑服务账号",
+      "editDesc": "修改服务所属业务标识或管理员角色。",
+      "serviceName": "服务名称 (service_name)",
+      "serviceNamePlaceholder": "例如 crawler-worker",
+      "businessId": "所属业务 (business_id，留空表示全局)",
+      "businessIdPlaceholder": "例如 ecommerce",
+      "administrator": "部署级管理员权限",
+      "administratorHint": "管理员拥有全部操作与后台管理权限",
+      "selfAdminLocked": "不能降级当前登录账号的管理员权限",
+      "saving": "保存中...",
+      "nameRequired": "请输入服务名称",
+      "nameMaxLen": "服务名称长度不能超过 64 个字符",
+      "businessMaxLen": "business_id 长度不能超过 64 个字符"
+    },
+    "drawer": {
+      "tabCredentials": "凭证管理",
+      "tabGrants": "权限授权",
+      "credentialsHint": "支持多凭证并存与平滑轮换；明文 Token 仅在签发时展示一次。",
+      "issueCredential": "签发 / 轮换凭证",
+      "credentialId": "凭证 ID",
+      "credentialStatus": "状态",
+      "active": "有效",
+      "revoked": "已吊销",
+      "currentSession": "当前会话",
+      "revoke": "吊销",
+      "cannotRevokeCurrent": "不能吊销当前登录会话正在使用的凭证",
+      "noCredentials": "该服务暂无凭证，点击右上角按钮签发",
+      "operation": "操作类型",
+      "scopeBusiness": "业务范围",
+      "scopeQueue": "队列范围",
+      "scopeTaskType": "任务类型",
+      "scopeAnyPlaceholder": "留空表示不限 (*)",
+      "addGrant": "添加授权",
+      "noGrants": "暂无操作授权",
+      "metricsScopeHint": "metrics 权限为部署级全局权限，不可限定业务/队列/任务类型",
+      "noTaskTypeScopeHint": "该操作仅支持按业务与队列维度授权",
+      "scopeBlankHint": "留空字段表示对该维度不限制（通配）"
+    },
+    "tokenDialog": {
+      "title": "新凭证已签发",
+      "description": "请立即复制并妥善保存此 Bearer Token。关闭弹窗后系统将不再展示明文。",
+      "done": "我已保存"
+    },
+    "revokeDialog": {
+      "title": "确认吊销凭证",
+      "description": "吊销后凭证 {{credentialId}} 将立即失效且不可恢复，使用该凭证的服务请求会返回 401。"
+    },
+    "deleteDialog": {
+      "title": "确认删除服务账号",
+      "description": "即将删除服务 {{service}} 并级联清理其全部凭证与授权。若仍被订阅或 Cron 引用将被拦截。"
+    },
+    "toast": {
+      "created": "已创建服务 {{service}}",
+      "updated": "已更新服务 {{service}}",
+      "deleted": "已删除服务 {{service}}",
+      "credentialIssued": "新凭证已签发",
+      "credentialRevoked": "凭证已吊销",
+      "grantAdded": "已添加操作授权",
+      "grantRevoked": "已撤销操作授权"
     }
   }
 }

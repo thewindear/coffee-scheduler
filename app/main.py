@@ -16,6 +16,8 @@ from app.api.deps import require_metrics
 from app.api.v1.auth import router as auth_router
 from app.api.v1.cron_jobs import router as cron_router
 from app.api.v1.deliveries import router as deliveries_router
+from app.api.v1.queues import router as queues_router
+from app.api.v1.services import router as services_router
 from app.api.v1.subscriptions import router as subscriptions_router
 from app.api.v1.task_types import router as task_types_router
 from app.api.v1.tasks import router as tasks_router
@@ -77,6 +79,7 @@ def create_app(
             session_factory=session_factory,
             settings=cfg,
         )
+        await dispatcher.sync_all_queue_configs()
         delivery_dispatcher = DeliveryDispatcher(
             redis_mgr=redis_mgr,
             dispatcher=dispatcher,
@@ -165,6 +168,8 @@ def create_app(
     application.include_router(workers_router)
     application.include_router(task_types_router)
     application.include_router(subscriptions_router)
+    application.include_router(services_router)
+    application.include_router(queues_router)
     application.include_router(tasks_router)
     application.include_router(cron_router)
     application.include_router(deliveries_router)

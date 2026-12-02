@@ -606,3 +606,50 @@ class TaskTypeConfigRecord(Base):
         onupdate=func.now(),
         comment="配置最后更新时间（UTC）",
     )
+
+
+class QueueRecord(Base):
+    __tablename__ = "queues"
+    __table_args__ = (
+        Index("idx_queues_business", "business_id"),
+        {
+            "mysql_charset": "utf8mb4",
+            "mysql_collate": "utf8mb4_0900_bin",
+            "comment": "队列元数据与运行控制表，存储显式注册队列的归属业务、描述、默认参数覆盖及暂停消费状态",
+        },
+    )
+
+    queue: Mapped[str] = mapped_column(
+        ScopeName, primary_key=True, comment="逻辑队列唯一名称"
+    )
+    business_id: Mapped[str | None] = mapped_column(
+        ScopeName, nullable=True, comment="队列归属的业务标识（为空表示全局/未限定）"
+    )
+    description: Mapped[str | None] = mapped_column(
+        String(256), nullable=True, comment="队列用途与说明描述"
+    )
+    default_max_retries: Mapped[int | None] = mapped_column(
+        SmallInteger, nullable=True, comment="队列级默认最大重试次数（为空则回退全局配置）"
+    )
+    default_lease_seconds: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="队列级默认租约时长（秒，为空则回退全局配置）"
+    )
+    paused: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        comment="是否暂停消费（true 暂停拉取但允许入队 / false 正常消费）",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False),
+        nullable=False,
+        server_default=func.now(),
+        comment="记录创建时间（UTC）",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+        comment="记录最后更新时间（UTC）",
+    )

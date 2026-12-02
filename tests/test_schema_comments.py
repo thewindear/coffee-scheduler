@@ -31,6 +31,7 @@ def test_orm_metadata_has_complete_table_and_column_comments() -> None:
         "result_subscriptions",
         "source_submissions",
         "task_type_configs",
+        "queues",
     }
     assert set(Base.metadata.tables) == expected_tables
 

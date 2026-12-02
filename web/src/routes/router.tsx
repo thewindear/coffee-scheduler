@@ -5,6 +5,7 @@ import { CronJobsPage } from '@/features/cron-jobs/CronJobsPage'
 import { DashboardPage } from '@/features/dashboard/DashboardPage'
 import { DlqPage } from '@/features/dlq/DlqPage'
 import { QueuesPage } from '@/features/queues/QueuesPage'
+import { ServicesPage } from '@/features/services/ServicesPage'
 import { SubscriptionsPage } from '@/features/subscriptions/SubscriptionsPage'
 import { TaskTypesPage } from '@/features/task-types/TaskTypesPage'
 import { TasksPage } from '@/features/tasks/TasksPage'
@@ -121,6 +122,12 @@ const subscriptionsRoute = createRoute({
   component: SubscriptionsPage,
 })
 
+const servicesRoute = createRoute({
+  getParentRoute: () => authenticatedLayoutRoute,
+  path: '/admin/services',
+  component: ServicesPage,
+})
+
 const routeTree = rootRoute.addChildren([
   loginRoute,
   authenticatedLayoutRoute.addChildren([
@@ -132,6 +139,7 @@ const routeTree = rootRoute.addChildren([
     cronJobsRoute,
     taskTypesRoute,
     subscriptionsRoute,
+    servicesRoute,
   ]),
 ])
 

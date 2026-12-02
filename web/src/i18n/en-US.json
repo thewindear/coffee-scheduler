@@ -30,7 +30,8 @@
     "workers": "Workers",
     "cronJobs": "Cron Jobs",
     "taskTypes": "Task Types",
-    "subscriptions": "Subscriptions"
+    "subscriptions": "Subscriptions",
+    "services": "Services & Access"
   },
   "auth": {
     "title": "Sign in to Coffee Scheduler",
@@ -150,23 +151,79 @@
     }
   },
   "queues": {
-    "title": "Queues Monitor",
-    "subtitle": "Real-time queue depths and worker counts across authorized queues",
+    "title": "Queues Management",
+    "subtitle": "Monitor real-time queue depths and workers; administrators can register, configure defaults, pause, and safely delete queues",
     "noPermissionTitle": "Monitoring Access Required",
     "noPermissionDesc": "Your current token lacks the monitor operation scope required to view queues.",
     "searchPlaceholder": "Filter by queue name...",
     "clearSearch": "Clear",
     "refresh": "Refresh",
+    "createButton": "New Queue",
     "totalCount": "{{count}} queues",
     "errorBanner": "Failed to load queue statistics. Please try again.",
     "retry": "Retry",
+    "filters": {
+      "all": "All Statuses",
+      "registered": "Registered",
+      "unmanaged": "Unmanaged",
+      "paused": "Paused"
+    },
+    "badges": {
+      "registered": "Registered",
+      "unmanaged": "Unmanaged",
+      "paused": "Paused"
+    },
     "columns": {
       "queue": "Queue",
+      "status": "Status",
+      "businessId": "Business ID",
+      "defaults": "Retries / Lease",
       "ready": "Ready",
       "running": "Running",
       "dlq": "DLQ",
       "workers": "Workers",
       "actions": "Actions"
+    },
+    "actions": {
+      "register": "Register",
+      "pause": "Pause",
+      "resume": "Resume"
+    },
+    "form": {
+      "createTitle": "New Queue",
+      "createDesc": "Register a queue with optional business scope, default retry/lease overrides, and pause control.",
+      "registerTitle": "Register Active Queue",
+      "registerDesc": "Adopt an existing unmanaged queue into metadata management.",
+      "editTitle": "Edit Queue",
+      "editDesc": "Update queue metadata, default overrides, or pause state.",
+      "queueName": "Queue Name",
+      "queueNamePlaceholder": "e.g. crawl.high",
+      "businessId": "Business ID",
+      "businessIdPlaceholder": "Leave blank for global",
+      "description": "Description",
+      "descriptionPlaceholder": "e.g. High-priority crawler queue",
+      "defaultMaxRetries": "Default Max Retries (0-20)",
+      "defaultLeaseSeconds": "Default Lease Seconds (1-86400)",
+      "fallbackPlaceholder": "Leave blank for global default",
+      "paused": "Pause Consumption",
+      "pausedHint": "New tasks can still be enqueued, but worker pulls will return empty",
+      "saving": "Saving...",
+      "queueRequired": "Queue name is required",
+      "queueInvalid": "Queue must be 1-64 chars without '/', '.', or '..'",
+      "retriesRange": "Default max retries must be an integer between 0 and 20",
+      "leaseRange": "Default lease seconds must be an integer between 1 and 86400"
+    },
+    "deleteDialog": {
+      "title": "Delete Queue",
+      "description": "Delete metadata for queue {{queue}} and remove it from active queues. Blocked if tasks remain or configs reference it."
+    },
+    "toast": {
+      "created": "Queue {{queue}} created",
+      "registered": "Queue {{queue}} registered",
+      "updated": "Queue {{queue}} updated",
+      "paused": "Paused consumption on {{queue}}",
+      "resumed": "Resumed consumption on {{queue}}",
+      "deleted": "Queue {{queue}} deleted"
     },
     "viewTasks": "Tasks",
     "viewDlq": "DLQ",
@@ -624,6 +681,98 @@
       "created": "Subscription created",
       "toggledOn": "Enabled subscription {{service}} / {{step}}",
       "toggledOff": "Disabled subscription {{service}} / {{step}}"
+    }
+  },
+  "services": {
+    "title": "Services & Access",
+    "subtitle": "Manage service identities, Bearer token credentials, and operation grants",
+    "totalCount": "{{count}} services",
+    "createButton": "New Service",
+    "currentAccount": "Current Account",
+    "empty": "No matching service identities",
+    "errorBanner": "Failed to load services. Check connectivity or administrator permissions.",
+    "noPermissionTitle": "Administrator Required",
+    "noPermissionDesc": "Only deployment administrators (administrator=true) can manage service identities, credentials, and grants.",
+    "filters": {
+      "searchPlaceholder": "Search service name...",
+      "businessPlaceholder": "Filter by business_id...",
+      "roleAll": "All Roles",
+      "apply": "Filter",
+      "reset": "Reset"
+    },
+    "columns": {
+      "serviceName": "Service Name",
+      "businessId": "Business ID",
+      "role": "Role",
+      "credentials": "Active / Total Creds",
+      "grants": "Grants"
+    },
+    "actions": {
+      "manage": "Manage",
+      "cannotDeleteSelf": "Cannot delete the currently authenticated service"
+    },
+    "form": {
+      "createTitle": "New Service Identity",
+      "createDesc": "Create a service identity; you can then issue credentials and assign grants.",
+      "editTitle": "Edit Service Identity",
+      "editDesc": "Update the service business scope or administrator role.",
+      "serviceName": "Service Name",
+      "serviceNamePlaceholder": "e.g. crawler-worker",
+      "businessId": "Business ID (leave blank for global)",
+      "businessIdPlaceholder": "e.g. ecommerce",
+      "administrator": "Deployment Administrator",
+      "administratorHint": "Administrators have full access across all operations and admin UIs",
+      "selfAdminLocked": "Cannot demote the currently authenticated administrator",
+      "saving": "Saving...",
+      "nameRequired": "Service name is required",
+      "nameMaxLen": "Service name must be at most 64 characters",
+      "businessMaxLen": "business_id must be at most 64 characters"
+    },
+    "drawer": {
+      "tabCredentials": "Credentials",
+      "tabGrants": "Grants",
+      "credentialsHint": "Multiple active credentials are supported for zero-downtime rotation. Plaintext tokens are shown only once.",
+      "issueCredential": "Issue / Rotate Token",
+      "credentialId": "Credential ID",
+      "credentialStatus": "Status",
+      "active": "Active",
+      "revoked": "Revoked",
+      "currentSession": "Current Session",
+      "revoke": "Revoke",
+      "cannotRevokeCurrent": "Cannot revoke the credential currently in use",
+      "noCredentials": "No credentials yet. Click the button above to issue one.",
+      "operation": "Operation",
+      "scopeBusiness": "Business ID",
+      "scopeQueue": "Queue",
+      "scopeTaskType": "Task Type",
+      "scopeAnyPlaceholder": "Blank for any (*)",
+      "addGrant": "Add Grant",
+      "noGrants": "No grants configured",
+      "metricsScopeHint": "Metrics access is deployment-wide and cannot be scoped",
+      "noTaskTypeScopeHint": "This operation is scoped by business and queue only",
+      "scopeBlankHint": "Leave scope fields blank to allow any value"
+    },
+    "tokenDialog": {
+      "title": "Credential Issued",
+      "description": "Copy and store this Bearer token now. It will never be shown again after closing this dialog.",
+      "done": "Done"
+    },
+    "revokeDialog": {
+      "title": "Revoke Credential",
+      "description": "Credential {{credentialId}} will be permanently invalidated and requests using it will receive 401."
+    },
+    "deleteDialog": {
+      "title": "Delete Service Identity",
+      "description": "Delete service {{service}} and cascade-remove all its credentials and grants. Blocked if referenced by subscriptions or cron jobs."
+    },
+    "toast": {
+      "created": "Service {{service}} created",
+      "updated": "Service {{service}} updated",
+      "deleted": "Service {{service}} deleted",
+      "credentialIssued": "New credential issued",
+      "credentialRevoked": "Credential revoked",
+      "grantAdded": "Grant added",
+      "grantRevoked": "Grant revoked"
     }
   }
 }

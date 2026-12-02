@@ -8,7 +8,9 @@ async def test_auth_me_admin_scoped_and_unauthorized(app_bundle):
     # Admin token (default client header)
     admin_resp = await client.get("/api/v1/auth/me")
     assert admin_resp.status_code == 200
-    assert admin_resp.json() == {
+    admin_data = admin_resp.json()
+    assert isinstance(admin_data.pop("credential_id"), str)
+    assert admin_data == {
         "service_name": "test-admin",
         "business_id": None,
         "administrator": True,
@@ -27,7 +29,9 @@ async def test_auth_me_admin_scoped_and_unauthorized(app_bundle):
     )
     biz_resp = await client.get("/api/v1/auth/me", headers=biz_headers)
     assert biz_resp.status_code == 200
-    assert biz_resp.json() == {
+    biz_data = biz_resp.json()
+    assert len(biz_data.pop("credential_id")) == 32
+    assert biz_data == {
         "service_name": "biz-viewer",
         "business_id": "biz-a",
         "administrator": False,

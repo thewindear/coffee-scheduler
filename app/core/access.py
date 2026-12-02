@@ -48,6 +48,7 @@ class Identity:
     business_id: str | None
     administrator: bool
     grants: tuple[Grant, ...]
+    credential_id: str | None = None
 
     def scopes(self, operation: str) -> tuple[Grant, ...]:
         scopes = (
@@ -117,7 +118,11 @@ class Identity:
 
 
 async def load_identity(
-    session: AsyncSession, service: ServiceIdentity, *, lock: bool = False
+    session: AsyncSession,
+    service: ServiceIdentity,
+    *,
+    lock: bool = False,
+    credential_id: str | None = None,
 ) -> Identity:
     stmt = select(ServiceGrant).where(ServiceGrant.service_name == service.name)
     grants = (await session.scalars(stmt.with_for_update() if lock else stmt)).all()
@@ -126,6 +131,7 @@ async def load_identity(
         service.business_id,
         service.administrator,
         tuple(Grant(g.operation, g.business_id, g.queue, g.task_type) for g in grants),
+        credential_id=credential_id,
     )
 
 
@@ -149,7 +155,11 @@ async def authenticate(session: AsyncSession, token: str) -> Identity | None:
     ).one_or_none()
     if row is None or not hmac.compare_digest(row.ServiceCredential.digest, _digest(token)):
         return None
-    return await load_identity(session, row.ServiceIdentity)
+    return await load_identity(
+        session,
+        row.ServiceIdentity,
+        credential_id=row.ServiceCredential.credential_id,
+    )
 
 
 def issue_credential(session: AsyncSession, service_name: str) -> tuple[str, str]:
@@ -170,6 +180,27 @@ async def insert_once(session: AsyncSession, model, key: str, **values) -> None:
     else:
         stmt = sqlite_insert(model).values(**values).on_conflict_do_nothing()
     await session.execute(stmt)
+
+
+def validate_grant_scope(
+    operation: str,
+    business_id: str = "",
+    queue: str = "",
+    task_type: str = "",
+) -> None:
+    """Validate that a grant's operation and scope combination is permitted."""
+    if operation not in OPERATIONS:
+        raise ValueError(f"Unsupported operation: {operation}")
+    if operation == "metrics" and (business_id or queue or task_type):
+        raise ValueError("Metrics access is deployment-wide")
+    if task_type and operation in {
+        "monitor",
+        "cron_read",
+        "cron_manage",
+        "dlq_read",
+        "dlq_retry",
+    }:
+        raise ValueError("This operation is scoped by business and queue")
 
 
 async def set_grant(

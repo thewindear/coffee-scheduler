@@ -18,7 +18,7 @@
 | **动态任务类型与结果派发** | MySQL 持久化 `task_type_configs` 与 `result_subscriptions`，通过 Admin API / CLI 动态增删改，无需重启 |
 | **分级结构化日志** | 支持 `text` / `json` 格式与 `X-Request-ID` 请求追踪，严格不输出 token、`payload` 与 `receipt` |
 | **Prometheus 指标** | 内建 `/metrics` 端点，开箱即用 |
-| **后台管理 UI** | 内置 `web/` 控制台（React 19 + TS + shadcn/ui + TanStack），支持总览、任务/投递排查、DLQ、队列/Worker 监控、Cron 预览与动态配置，支持单容器 `/` 托管与中英/时区/主题切换 |
+| **后台管理 UI** | 内置 `web/` 控制台（React 19 + TS + shadcn/ui + TanStack），支持总览、任务/投递排查、DLQ、队列管理（登记/纳管、默认参数、暂停/恢复消费、安全删除）、Worker 监控、Cron 预览、动态任务类型/订阅配置与服务账号/凭证/授权管理，支持单容器 `/` 托管与中英/时区/主题切换 |
 
 ## 🏗️ 架构概览
 
@@ -102,8 +102,8 @@ REQUIRE_HTTPS=false uvicorn app.main:app --no-proxy-headers --reload --host 127.
 
 `web/` 目录提供基于 `React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + shadcn/ui + TanStack Router/Query/Table + Axios` 的可视化管理后台：
 
-- **Token 登录与权限隔离**：使用 `python -m app.admin issue <service>` 签发的 Bearer Token 登录（调 `GET /api/v1/auth/me` 校验），支持管理员与受限业务服务 Token，按权限动态显隐菜单与操作按钮。
-- **核心模块**：总览 Dashboard、任务中心（多维筛选、游标分页、手动提交与 4 标签详情/回执/产物/投递抽屉）、死信队列（勾选批量重跑）、队列与 Worker 监控、Cron 定时任务（实时语义与未来 5 次触发预览）、动态任务类型配置与结果订阅管理。
+- **Token 登录与权限隔离**：使用 `python -m app.admin issue <service>` 或后台「服务与权限管理」签发的 Bearer Token 登录（调 `GET /api/v1/auth/me` 校验），支持管理员与受限业务服务 Token，按权限动态显隐菜单与操作按钮。
+- **核心模块**：总览 Dashboard、任务中心（多维筛选、游标分页、手动提交与 4 标签详情/回执/产物/投递抽屉）、死信队列（勾选批量重跑）、队列管理与监控（管理员支持新建/纳管、默认重试与租约覆盖、暂停/恢复消费及安全删除；普通监控保持只读水位视图）、Worker 监控、Cron 定时任务（实时语义与未来 5 次触发预览）、动态任务类型配置、结果订阅管理与服务/凭证/权限管理（`/admin/services`，含防自锁与一次性 Token 复制）。
 - **体验特性**：支持中/英双语切换、本地/UTC 时区切换、浅色/深色主题切换与可配置自动轮询。
 
 ```bash
@@ -120,7 +120,7 @@ npm run typecheck && npm run build
 
 业务、管理和指标 HTTP 请求使用 `Authorization: Bearer <token>`。部署时使用 HTTPS，可由受信任的反向代理终止 TLS。用 `TRUSTED_PROXY_IPS` 配置代理的 IP 或 CIDR，例如 `["10.0.0.10","10.0.1.0/24"]`。用 Uvicorn 启动时添加 `--no-proxy-headers`，让服务按此配置校验转发信息。独立的 `/health` 返回最小存活状态。
 
-在可连接 MySQL 的部署环境运行管理员 CLI。`issue` 和 `rotate` 只在签发时显示凭证明文。保存到部署 Secret，切换实例后可用 `revoke-credential <credential_id>` 吊销旧凭证。
+在可连接 MySQL 的部署环境运行管理员 CLI（或通过已登录的管理员后台「服务与权限管理」页面操作）。`issue` 和 `rotate` 只在签发时显示凭证明文。保存到部署 Secret，切换实例后可用 `revoke-credential <credential_id>` 或后台吊销旧凭证。
 
 ```bash
 python -m app.admin create-service submitter
@@ -142,7 +142,7 @@ python -m app.admin issue ops
 | `dlq_read`、`dlq_retry` | 查看和批量重试授权范围内的死信 |
 | `monitor`、`metrics` | 范围内的队列与投递统计，或部署级 Prometheus 指标 |
 | `cron_read`、`cron_manage` | 定时规则的读写。规则归属创建服务，创建、启用和触发还校验目标队列的提交权限 |
-| `create-service --admin` | 全局操作、管理员 Worker 查询与 `/api/v1/admin/task-types` 动态配置管理 |
+| `create-service --admin` | 全局操作、管理员 Worker 查询、`/api/v1/admin/services` 服务与凭证授权、`/api/v1/admin/queues` 队列管理及 `/api/v1/admin/task-types` 动态配置管理 |
 
 动态管理源任务类型（`task_type`）与下游订阅无需重启任何 API 或 Scheduler 进程：
 
@@ -203,10 +203,35 @@ python -m app.admin open-subscription editorial document.inspect archive archive
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `GET` | `/api/v1/auth/me` | 查询当前 Bearer Token 对应服务身份与授权列表 |
+| `GET` | `/api/v1/auth/me` | 查询当前 Bearer Token 对应服务身份、`credential_id` 与授权列表 |
 | `GET` | `/api/v1/admin/subscriptions` | 列出结果订阅（管理员，支持 `business_id` / `task_type` 筛选） |
 | `POST` | `/api/v1/admin/subscriptions` | 开通下游 HTTP 结果订阅（管理员） |
 | `PATCH` | `/api/v1/admin/subscriptions/{business_id}/{task_type}/{recipient_service}/{step}` | 启用或停用结果订阅（管理员） |
+
+### 服务身份、凭证与授权管理（管理员）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/api/v1/admin/services` | 列出服务身份及凭证/授权统计（支持 `business_id` / `administrator` / `search` 筛选） |
+| `POST` | `/api/v1/admin/services` | 创建服务身份 |
+| `GET` | `/api/v1/admin/services/{service_name}` | 查询服务详情（含凭证摘要与授权列表） |
+| `PATCH` | `/api/v1/admin/services/{service_name}` | 更新所属业务或管理员角色（含防自锁与最后管理员保护） |
+| `DELETE` | `/api/v1/admin/services/{service_name}` | 删除服务身份（校验无订阅/Cron 引用并级联清理凭证与授权） |
+| `GET` | `/api/v1/admin/services/{service_name}/credentials` | 查询服务凭证摘要列表 |
+| `POST` | `/api/v1/admin/services/{service_name}/credentials` | 签发或轮换凭证（仅此响应返回一次明文 Token） |
+| `POST` | `/api/v1/admin/services/{service_name}/credentials/{credential_id}/revoke` | 吊销指定凭证（禁止吊销当前会话凭证） |
+| `POST` | `/api/v1/admin/services/{service_name}/grants` | 添加操作授权（含作用域合法性校验） |
+| `POST` | `/api/v1/admin/services/{service_name}/grants/revoke` | 撤销操作授权 |
+
+### 队列元数据与运行控制（管理员）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/api/v1/admin/queues` | 列出已注册队列与未纳管活跃队列（含实时水位、默认参数与暂停状态） |
+| `POST` | `/api/v1/admin/queues` | 新建或一键纳管队列（支持设置 `default_max_retries`、`default_lease_seconds`、`paused`） |
+| `GET` | `/api/v1/admin/queues/{queue}` | 查询已注册队列详情与实时水位 |
+| `PATCH` | `/api/v1/admin/queues/{queue}` | 更新队列元数据、默认参数或暂停/恢复消费状态（同步更新 Redis 缓存） |
+| `DELETE` | `/api/v1/admin/queues/{queue}` | 安全删除队列（存在任务积压或配置引用时返回 409） |
 
 ### 动态任务类型配置（管理员）
 
@@ -516,7 +541,9 @@ coffee-scheduler/
 │   │       ├── cron_jobs.py         # Cron 规则 API 路由
 │   │       ├── workers.py           # 管理员 Worker 查询路由
 │   │       ├── task_types.py        # 管理员动态任务类型配置路由
-│   │       └── subscriptions.py     # 管理员结果订阅路由
+│   │       ├── subscriptions.py     # 管理员结果订阅路由
+│   │       ├── services.py          # 管理员服务身份、凭证与授权路由
+│   │       └── queues.py            # 管理员队列元数据与运行控制路由
 │   ├── core/
 │   │   ├── access.py                # 服务身份、凭证摘要与操作授权
 │   │   ├── config.py                # Pydantic Settings 配置
@@ -563,6 +590,8 @@ coffee-scheduler/
 │   ├── test_logging.py              # 分级结构化日志与脱敏测试
 │   ├── test_schema_comments.py      # 表/字段注释与迁移兼容性测试
 │   ├── test_admin_ui_apis.py        # 后台 UI 配套查询/订阅 API 测试
+│   ├── test_service_access_admin.py # 管理员服务身份、凭证与授权 API 测试
+│   ├── test_queue_management.py     # 队列元数据、默认参数、暂停与安全删除测试
 │   └── test_web_static_serving.py   # 前端静态托管与 SPA fallback 测试
 ├── web/                             # 后台管理 UI（React 19 + TS + shadcn/ui + TanStack）
 ├── e2e_tests/                       # 后台 UI 与前后端集成验收测试集
@@ -582,6 +611,7 @@ coffee-scheduler/
 | `cs:ready:{queue}` | ZSET | 就绪优先级队列（score = 优先级复合分值） |
 | `cs:lease:{queue}` | ZSET | 执行中租约（score = 过期时间戳） |
 | `cs:dlq:{queue}` | List | 死信队列 |
+| `cs:queue_cfg:{queue}` | Hash | 队列运行时配置缓存（`paused`、`default_max_retries`、`default_lease_seconds`），由启动同步与写操作更新 |
 
 ## 📄 License
 

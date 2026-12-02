@@ -1,45 +1,316 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { AlertTriangle, ArrowRight, RefreshCw, Search, ShieldAlert, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { type QueueStatsResponse, fetchQueues } from '@/api/queues'
+import { toast } from 'sonner'
+import {
+  type AdminQueueResponse,
+  type QueueStatsResponse,
+  deleteQueue,
+  fetchQueues,
+  listAdminQueues,
+  updateQueue,
+} from '@/api/queues'
 import { DataTable } from '@/components/common/DataTable'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { hasPermission } from '@/lib/permissions'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
+import { hasPermission, isAdmin } from '@/lib/permissions'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { useUiStore } from '@/stores/uiStore'
+import { QueueFormDialog, type QueueFormMode } from './QueueFormDialog'
+
+type AdminStatusFilter = 'all' | 'registered' | 'unmanaged' | 'paused'
 
 export function QueuesPage() {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const identity = useAuthStore((s) => s.identity)
   const pollInterval = useUiStore((s) => s.pollInterval)
 
+  const admin = isAdmin(identity)
   const canMonitor = hasPermission(identity, 'monitor')
   const refetchInterval = pollInterval > 0 ? pollInterval : false
 
   const [searchText, setSearchText] = useState('')
+  const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>('all')
+  const [formOpen, setFormOpen] = useState(false)
+  const [formMode, setFormMode] = useState<QueueFormMode>('create')
+  const [editingQueue, setEditingQueue] = useState<AdminQueueResponse | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<AdminQueueResponse | null>(null)
 
-  const queuesQuery = useQuery({
-    queryKey: ['queues'],
-    queryFn: fetchQueues,
-    enabled: canMonitor,
+  const adminQueuesQuery = useQuery({
+    queryKey: ['admin-queues'],
+    queryFn: () => listAdminQueues(),
+    enabled: admin,
     refetchInterval,
   })
 
-  const filteredQueues = useMemo(() => {
+  const monitorQueuesQuery = useQuery({
+    queryKey: ['queues'],
+    queryFn: fetchQueues,
+    enabled: !admin && canMonitor,
+    refetchInterval,
+  })
+
+  const togglePauseMutation = useMutation({
+    mutationFn: ({ queue, paused }: { queue: string; paused: boolean }) =>
+      updateQueue(queue, { paused }),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['queues'] })
+      toast.success(
+        updated.paused
+          ? t('queues.toast.paused', { queue: updated.queue })
+          : t('queues.toast.resumed', { queue: updated.queue }),
+      )
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('errors.unknown')))
+    },
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (queue: string) => deleteQueue(queue),
+    onSuccess: (_, queue) => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['queues'] })
+      setDeleteTarget(null)
+      toast.success(t('queues.toast.deleted', { queue }))
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('errors.unknown')))
+    },
+  })
+
+  const filteredAdminQueues = useMemo(() => {
     const query = searchText.trim().toLowerCase()
-    const list = queuesQuery.data ?? []
+    const list = adminQueuesQuery.data ?? []
+    return list.filter((item) => {
+      if (query && !item.queue.toLowerCase().includes(query)) return false
+      if (statusFilter === 'registered' && !item.registered) return false
+      if (statusFilter === 'unmanaged' && item.registered) return false
+      if (statusFilter === 'paused' && !item.paused) return false
+      return true
+    })
+  }, [adminQueuesQuery.data, searchText, statusFilter])
+
+  const filteredMonitorQueues = useMemo(() => {
+    const query = searchText.trim().toLowerCase()
+    const list = monitorQueuesQuery.data ?? []
     if (!query) return list
     return list.filter((item) => item.queue.toLowerCase().includes(query))
-  }, [queuesQuery.data, searchText])
+  }, [monitorQueuesQuery.data, searchText])
 
-  const columns = useMemo<ColumnDef<QueueStatsResponse>[]>(
+  const adminColumns = useMemo<ColumnDef<AdminQueueResponse>[]>(
+    () => [
+      {
+        accessorKey: 'queue',
+        header: () => t('queues.columns.queue'),
+        cell: ({ row }) => (
+          <div>
+            <div className="font-mono text-xs font-medium">{row.original.queue}</div>
+            {row.original.description && (
+              <div className="max-w-xs truncate text-[11px] text-muted-foreground">
+                {row.original.description}
+              </div>
+            )}
+          </div>
+        ),
+      },
+      {
+        id: 'status',
+        header: () => t('queues.columns.status'),
+        cell: ({ row }) => (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {row.original.registered ? (
+              <Badge variant="secondary">{t('queues.badges.registered')}</Badge>
+            ) : (
+              <Badge variant="outline">{t('queues.badges.unmanaged')}</Badge>
+            )}
+            {row.original.paused && (
+              <Badge variant="destructive">{t('queues.badges.paused')}</Badge>
+            )}
+          </div>
+        ),
+      },
+      {
+        accessorKey: 'business_id',
+        header: () => t('queues.columns.businessId'),
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.business_id || t('auth.globalScope')}
+          </span>
+        ),
+      },
+      {
+        id: 'defaults',
+        header: () => t('queues.columns.defaults'),
+        cell: ({ row }) => {
+          const retries = row.original.default_max_retries
+          const lease = row.original.default_lease_seconds
+          if (retries === null && lease === null) {
+            return <span className="text-xs text-muted-foreground">-</span>
+          }
+          return (
+            <span className="font-mono text-xs text-muted-foreground">
+              {retries ?? '-'} / {lease !== null ? `${lease}s` : '-'}
+            </span>
+          )
+        },
+      },
+      {
+        accessorKey: 'ready_count',
+        header: () => t('queues.columns.ready'),
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums">{row.original.ready_count}</span>
+        ),
+      },
+      {
+        accessorKey: 'running_count',
+        header: () => t('queues.columns.running'),
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums">{row.original.running_count}</span>
+        ),
+      },
+      {
+        accessorKey: 'dlq_count',
+        header: () => t('queues.columns.dlq'),
+        cell: ({ row }) =>
+          row.original.dlq_count > 0 ? (
+            <Badge variant="destructive" className="font-mono tabular-nums">
+              {row.original.dlq_count}
+            </Badge>
+          ) : (
+            <span className="font-mono text-muted-foreground tabular-nums">0</span>
+          ),
+      },
+      {
+        accessorKey: 'worker_count',
+        header: () => t('queues.columns.workers'),
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums">{row.original.worker_count}</span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: () => t('queues.columns.actions'),
+        cell: ({ row }) => {
+          const item = row.original
+          return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {item.registered ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    disabled={togglePauseMutation.isPending}
+                    onClick={() =>
+                      togglePauseMutation.mutate({ queue: item.queue, paused: !item.paused })
+                    }
+                    title={item.paused ? t('queues.actions.resume') : t('queues.actions.pause')}
+                  >
+                    {item.paused ? (
+                      <Play className="h-3 w-3" />
+                    ) : (
+                      <Pause className="h-3 w-3" />
+                    )}
+                    <span>{item.paused ? t('queues.actions.resume') : t('queues.actions.pause')}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => {
+                      setFormMode('edit')
+                      setEditingQueue(item)
+                      setFormOpen(true)
+                    }}
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                    onClick={() => setDeleteTarget(item)}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => {
+                    setFormMode('register')
+                    setEditingQueue(item)
+                    setFormOpen(true)
+                  }}
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{t('queues.actions.register')}</span>
+                </Button>
+              )}
+              <Button asChild variant="outline" size="sm" className="h-7 px-2 text-xs">
+                <Link to="/tasks" search={{ queue: item.queue }}>
+                  <span>{t('queues.viewTasks')}</span>
+                  <ArrowRight className="h-3 w-3" />
+                </Link>
+              </Button>
+              <Button asChild variant="outline" size="sm" className="h-7 px-2 text-xs">
+                <Link to="/dlq" search={{ queue: item.queue }}>
+                  <span>{t('queues.viewDlq')}</span>
+                  <ArrowRight className="h-3 w-3" />
+                </Link>
+              </Button>
+            </div>
+          )
+        },
+      },
+    ],
+    [t, togglePauseMutation],
+  )
+
+  const monitorColumns = useMemo<ColumnDef<QueueStatsResponse>[]>(
     () => [
       {
         accessorKey: 'queue',
@@ -119,6 +390,9 @@ export function QueuesPage() {
     )
   }
 
+  const activeQuery = admin ? adminQueuesQuery : monitorQueuesQuery
+  const totalCount = admin ? filteredAdminQueues.length : filteredMonitorQueues.length
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -128,22 +402,36 @@ export function QueuesPage() {
         </div>
         <div className="flex items-center gap-2">
           <Badge variant="secondary" className="font-mono text-xs">
-            {t('queues.totalCount', { count: filteredQueues.length })}
+            {t('queues.totalCount', { count: totalCount })}
           </Badge>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void queuesQuery.refetch()}
-            disabled={queuesQuery.isFetching}
+            onClick={() => void activeQuery.refetch()}
+            disabled={activeQuery.isFetching}
           >
-            <RefreshCw className={cn('h-4 w-4', queuesQuery.isFetching && 'animate-spin')} />
+            <RefreshCw className={cn('h-4 w-4', activeQuery.isFetching && 'animate-spin')} />
             <span>{t('queues.refresh')}</span>
           </Button>
+          {admin && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setFormMode('create')
+                setEditingQueue(null)
+                setFormOpen(true)
+              }}
+            >
+              <Plus className="h-4 w-4" />
+              <span>{t('queues.createButton')}</span>
+            </Button>
+          )}
         </div>
       </div>
 
-      {queuesQuery.isError && (
+      {activeQuery.isError && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -153,14 +441,14 @@ export function QueuesPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void queuesQuery.refetch()}
+            onClick={() => void activeQuery.refetch()}
           >
             {t('queues.retry')}
           </Button>
         </div>
       )}
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full max-w-sm">
           <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
           <Input
@@ -170,21 +458,98 @@ export function QueuesPage() {
             className="pl-9 font-mono text-sm"
           />
         </div>
-        {searchText && (
-          <Button type="button" variant="ghost" size="sm" onClick={() => setSearchText('')}>
+        {admin && (
+          <Select
+            value={statusFilter}
+            onValueChange={(value) => setStatusFilter(value as AdminStatusFilter)}
+          >
+            <SelectTrigger className="w-40 text-sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t('queues.filters.all')}</SelectItem>
+              <SelectItem value="registered">{t('queues.filters.registered')}</SelectItem>
+              <SelectItem value="unmanaged">{t('queues.filters.unmanaged')}</SelectItem>
+              <SelectItem value="paused">{t('queues.filters.paused')}</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
+        {(searchText || (admin && statusFilter !== 'all')) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSearchText('')
+              setStatusFilter('all')
+            }}
+          >
             <X className="h-4 w-4" />
             <span>{t('queues.clearSearch')}</span>
           </Button>
         )}
       </div>
 
-      <DataTable
-        columns={columns}
-        data={filteredQueues}
-        isLoading={queuesQuery.isLoading}
-        emptyText={t('queues.empty')}
-        getRowId={(row) => row.queue}
-      />
+      {admin ? (
+        <DataTable
+          columns={adminColumns}
+          data={filteredAdminQueues}
+          isLoading={adminQueuesQuery.isLoading}
+          emptyText={t('queues.empty')}
+          getRowId={(row) => row.queue}
+        />
+      ) : (
+        <DataTable
+          columns={monitorColumns}
+          data={filteredMonitorQueues}
+          isLoading={monitorQueuesQuery.isLoading}
+          emptyText={t('queues.empty')}
+          getRowId={(row) => row.queue}
+        />
+      )}
+
+      {admin && (
+        <>
+          <QueueFormDialog
+            open={formOpen}
+            onOpenChange={setFormOpen}
+            mode={formMode}
+            initialQueue={editingQueue}
+          />
+
+          <Dialog
+            open={Boolean(deleteTarget)}
+            onOpenChange={(open) => !open && setDeleteTarget(null)}
+          >
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>{t('queues.deleteDialog.title')}</DialogTitle>
+                <DialogDescription>
+                  {t('queues.deleteDialog.description', { queue: deleteTarget?.queue ?? '' })}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={deleteMutation.isPending}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={deleteMutation.isPending || !deleteTarget}
+                  onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.queue)}
+                >
+                  {t('common.delete')}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
     </div>
   )
 }

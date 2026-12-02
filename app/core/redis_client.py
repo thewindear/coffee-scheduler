@@ -49,6 +49,9 @@ class RedisLuaManager:
     def active_queues_key(self) -> str:
         return f"{self.prefix}:queues"
 
+    def queue_config_key(self, queue: str) -> str:
+        return f"{self.prefix}:queue_cfg:{queue}"
+
     async def preload_scripts(self) -> None:
         async with self.redis.pipeline(transaction=False) as pipe:
             for path in sorted(LUA_DIR.glob("[!_]*.lua")):

@@ -15,7 +15,7 @@
 
 ## Architecture Principles
 1. **控制面与数据面解耦**：调度系统仅负责调度控制与轻量回执（状态 + 摘要 + 多态 `artifacts` 引用指针，单条回执 ≤ 16KB）；业务大体积数据由外部消费端自行写入 OSS / Kafka / Redis / 业务库。
-2. **Redis 热路径 + MySQL 异步批量落库**：任务提交、延迟搬运、拉取抢占、租约回收全部在 Redis 中通过 Lua 脚本原子完成，不让 MySQL 承担高频行锁与轮询；任务进入终态后清理 `payload`/`receipt` 等大字段仅保留极简存根（默认 TTL 300s），完整详情回源 MySQL；MySQL 负责任务类型配置（`task_type_configs`）、订阅/授权、Cron 规则存储与任务关键状态/终态的异步批量刷盘（按天分表）。
+2. **Redis 热路径 + MySQL 异步批量落库**：任务提交、延迟搬运、拉取抢占、租约回收全部在 Redis 中通过 Lua 脚本原子完成，不让 MySQL 承担高频行锁与轮询；任务进入终态后清理 `payload`/`receipt` 等大字段仅保留极简存根（默认 TTL 300s），完整详情回源 MySQL；MySQL 负责队列元数据（`queues`）、任务类型配置（`task_type_configs`）、订阅/授权、Cron 规则存储与任务关键状态/终态的异步批量刷盘（按天分表），其中队列运行时配置同步缓存至 Redis（`cs:queue_cfg:{queue}`）以保证热路径零 MySQL 查询。
 3. **模块化可分可合**：API 网关无状态水平扩展；Scheduler 调度引擎支持单进程内嵌启动（开发期），也支持独立进程多实例部署（生产期通过 Redis 分布式锁选主或分片多活）。
 4. **队列隔离与至少一次语义**：按 `queue`（topic）隔离拉取，基于租约超时（Lease）+ 心跳续租 + 指数退避重试 + 死信队列（DLQ）保障任务不丢。
 

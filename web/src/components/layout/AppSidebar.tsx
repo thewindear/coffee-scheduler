@@ -10,6 +10,7 @@ import {
   ListChecks,
   OctagonAlert,
   Settings2,
+  Users,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -46,6 +47,12 @@ const NAV_GROUPS: Array<{ titleKey: string; items: NavItem[] }> = [
         to: '/admin/subscriptions',
         labelKey: 'nav.subscriptions',
         icon: BellRing,
+        adminOnly: true,
+      },
+      {
+        to: '/admin/services',
+        labelKey: 'nav.services',
+        icon: Users,
         adminOnly: true,
       },
     ],

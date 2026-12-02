@@ -8,6 +8,41 @@ export interface QueueStatsResponse {
   worker_count: number
 }
 
+export interface AdminQueueResponse extends QueueStatsResponse {
+  registered: boolean
+  business_id: string | null
+  description: string | null
+  default_max_retries: number | null
+  default_lease_seconds: number | null
+  paused: boolean
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface AdminQueueListParams {
+  business_id?: string
+  registered?: boolean
+  paused?: boolean
+  search?: string
+}
+
+export interface QueueCreateRequest {
+  queue: string
+  business_id?: string | null
+  description?: string | null
+  default_max_retries?: number | null
+  default_lease_seconds?: number | null
+  paused?: boolean
+}
+
+export interface QueueUpdateRequest {
+  business_id?: string | null
+  description?: string | null
+  default_max_retries?: number | null
+  default_lease_seconds?: number | null
+  paused?: boolean
+}
+
 export async function fetchQueues(): Promise<QueueStatsResponse[]> {
   const response = await apiClient.get<QueueStatsResponse[]>('/api/v1/queues')
   return response.data
@@ -18,4 +53,33 @@ export async function fetchQueueStats(queue: string): Promise<QueueStatsResponse
     `/api/v1/queues/${encodeURIComponent(queue)}/stats`,
   )
   return response.data
+}
+
+export async function listAdminQueues(
+  params?: AdminQueueListParams,
+): Promise<AdminQueueResponse[]> {
+  const response = await apiClient.get<AdminQueueResponse[]>('/api/v1/admin/queues', {
+    params,
+  })
+  return response.data
+}
+
+export async function createQueue(body: QueueCreateRequest): Promise<AdminQueueResponse> {
+  const response = await apiClient.post<AdminQueueResponse>('/api/v1/admin/queues', body)
+  return response.data
+}
+
+export async function updateQueue(
+  queue: string,
+  body: QueueUpdateRequest,
+): Promise<AdminQueueResponse> {
+  const response = await apiClient.patch<AdminQueueResponse>(
+    `/api/v1/admin/queues/${encodeURIComponent(queue)}`,
+    body,
+  )
+  return response.data
+}
+
+export async function deleteQueue(queue: string): Promise<void> {
+  await apiClient.delete(`/api/v1/admin/queues/${encodeURIComponent(queue)}`)
 }

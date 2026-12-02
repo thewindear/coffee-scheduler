@@ -11,6 +11,7 @@ export interface AuthMeResponse {
   service_name: string
   business_id: string | null
   administrator: boolean
+  credential_id: string | null
   grants: Grant[]
 }
 
