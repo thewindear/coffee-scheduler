@@ -1,0 +1,58 @@
+[简体中文](../zh/06-web-admin-ui.md) | [English](06-web-admin-ui.md)
+
+# 06. Web Admin UI Guide
+
+The `web/` directory provides a built-in management console built with `React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + shadcn/ui + TanStack Router/Query/Table`, served directly at `/` by FastAPI in single-container deployments.
+
+---
+
+## 1. Authentication & RBAC-Aware UI
+
+- Open `http://<host>:<port>/` and sign in with any Bearer Token issued via `python -m app.admin issue <service>` or the **Services & Access** page.
+- The UI calls `GET /api/v1/auth/me` to inspect `administrator` and `grants`, dynamically showing or hiding menus and actions according to your permissions.
+- The top bar includes **English / 简体中文 switcher**, **Local / UTC timezone toggle**, **Light / Dark theme toggle**, and **configurable auto-polling**.
+
+---
+
+## 2. Core Modules
+
+| Route | Module | Capabilities |
+|---|---|---|
+| `/` | **Overview Dashboard** | Queue watermarks, success/failure breakdown, delivery backlog, and active worker summary |
+| `/tasks` | **Task Center** | Filter by `queue`, `status`, `worker_id`, `business_id`, `task_type`, and time range with cursor pagination; submit tasks manually; open the **4-tab drawer** (Details, Receipt, Artifacts, Deliveries) with step & source reruns |
+| `/dlq` | **Dead Letter Queue** | Inspect `DEAD` tasks and trigger batch retries |
+| `/queues` | **Queue Management** | View registered and **unmanaged active queues** (Ready / Running / DLQ / Workers); admins can register/adopt queues, set `default_max_retries` and `default_lease_seconds`, pause/resume consumption, and safely delete (`409` if backlogged or referenced) |
+| `/workers` | **Workers Monitor** | Inspect recently active workers by service and queue, last-seen IP, and heartbeat window |
+| `/cron-jobs` | **Cron Jobs** | Create/edit/toggle Cron rules with **human-readable descriptions** and **next 5 trigger previews** |
+| `/admin/task-types` | **Task Types** | Dynamically configure `business_id + task_type` routing, toggle delivery, and manage `default_services` / `shared_grants` without restarts |
+| `/admin/subscriptions` | **Subscriptions** | Create, disable, and re-enable downstream HTTP result subscriptions |
+| `/admin/services` | **Services & Access** | Manage services, issue/rotate/revoke credentials (one-time copy prompt), and add/remove grants with self-lockout and last-admin protection |
+
+---
+
+## 3. Frontend Development & Production Build
+
+### Development Mode (HMR)
+
+From `web/` (Node.js 20 / 22 recommended; automatically proxies `/api`, `/health`, and `/metrics` to `127.0.0.1:8000`):
+
+```bash
+cd web
+npm install
+npm run dev
+# Open http://localhost:5173
+```
+
+### Production Build (Single-Container Hosting)
+
+```bash
+cd web
+npm run typecheck && npm run build
+```
+
+Outputs to `web/dist/`. When `WEB_DIST_DIR=web/dist` contains `index.html`, FastAPI automatically serves it at `/` with SPA fallback (integrated into the multi-stage `Dockerfile`).
+
+---
+
+- Previous: [05. Python Worker SDK & REST API Guide](./05-sdk-and-api-guide.md)
+- Next: [07. Production Deployment & Operations](./07-deployment-and-operations.md)

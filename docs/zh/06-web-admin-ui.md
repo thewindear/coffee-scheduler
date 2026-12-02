@@ -1,0 +1,58 @@
+[简体中文](06-web-admin-ui.md) | [English](../en/06-web-admin-ui.md)
+
+# 06. Web 管理后台指南
+
+Coffee Scheduler 在 `web/` 目录内置了基于 `React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + shadcn/ui + TanStack Router/Query/Table` 的可视化管理后台，并支持在 FastAPI 单容器中直接通过根路径 `/` 托管。
+
+---
+
+## 1. 登录与权限隔离
+
+- 在浏览器打开 `http://<host>:<port>/`，输入由 `python -m app.admin issue <service>` 或「服务与权限管理」签发的 **Bearer Token** 登录。
+- 前端会调用 `GET /api/v1/auth/me` 获取当前服务的 `administrator` 标志与授权列表，并据此动态显隐侧边栏菜单与操作按钮（受限业务 Token 只看到授权范围内的视图，管理员 Token 可见全部运维与配置页面）。
+- 顶部栏内置 **中文 / English 语言切换**、**本地 / UTC 时区切换**、**浅色 / 深色主题切换** 及 **可配置自动轮询**。
+
+---
+
+## 2. 核心功能模块
+
+| 页面路由 | 模块名称 | 核心能力 |
+|---|---|---|
+| `/` | **总览 Dashboard** | 队列总水位、任务成功/失败分布、投递积压与活跃 Worker 概览 |
+| `/tasks` | **任务中心** | 按 `queue` / `status` / `worker_id` / `business_id` / `task_type` / 时间范围多维筛选与游标分页；支持手动提交任务；点击任务打开 **4 标签抽屉**（详情 Payload、执行回执 Receipt、产物 Artifacts、派发链路 Deliveries），支持单步补跑与源任务重跑 |
+| `/dlq` | **死信队列** | 浏览各队列中的 `DEAD` 任务详情，支持多选或一键批量重跑 |
+| `/queues` | **队列管理与监控** | 查看所有已注册队列与**未纳管活跃队列**的实时水位（Ready / Running / DLQ / Workers）；管理员支持新建或一键纳管队列、配置 `default_max_retries` 与 `default_lease_seconds`、一键暂停/恢复消费、以及安全删除（存在积压或配置引用时返回 `409` 拦截） |
+| `/workers` | **Worker 监控** | 按服务与队列查看近期活跃 Worker 实例、上次心跳 IP 与在线窗口 |
+| `/cron-jobs` | **Cron 定时任务** | 创建/编辑/启停 Cron 规则，支持**实时语义解析**与**未来 5 次触发时间预览** |
+| `/admin/task-types` | **动态任务类型配置** | 动态增删改 `business_id + task_type` 与目标队列映射、开关结果派发、配置 `default_services`（如 Kafka 默认接收方）与 `shared_grants`，无需重启服务 |
+| `/admin/subscriptions` | **结果订阅管理** | 开通下游 HTTP 结果订阅、查看绑定状态，支持一键停用或恢复 |
+| `/admin/services` | **服务与权限管理** | 创建/删除服务、分配 `business_id` 与管理员角色、签发/轮换凭证（一次性明文复制提示）、吊销旧凭证及增删 `Grant` 授权（含防自锁与最后管理员保护） |
+
+---
+
+## 3. 前端开发与生产构建
+
+### 开发模式（支持热更新）
+
+在 `web/` 目录下运行（推荐 Node.js 20 / 22），Vite Dev Server 会自动将 `/api`、`/health`、`/metrics` 代理到 `127.0.0.1:8000`：
+
+```bash
+cd web
+npm install
+npm run dev
+# 访问 http://localhost:5173
+```
+
+### 生产构建（单容器托管）
+
+```bash
+cd web
+npm run typecheck && npm run build
+```
+
+构建产物输出到 `web/dist/`。当后端配置 `WEB_DIST_DIR=web/dist` 且存在 `web/dist/index.html` 时，FastAPI 会自动在根路径 `/` 托管静态页面并提供 SPA Fallback（多阶段 `Dockerfile` 已自动集成该构建步骤）。
+
+---
+
+- 上一章：[05. Python Worker SDK 与 REST API 指南](./05-sdk-and-api-guide.md)
+- 下一章：[07. 生产部署与运维排障](./07-deployment-and-operations.md)

@@ -1,0 +1,104 @@
+[简体中文](07-deployment-and-operations.md) | [English](../en/07-deployment-and-operations.md)
+
+# 07. 生产部署与运维排障
+
+本章介绍 Coffee Scheduler 的生产高可用拓扑、全量配置项、并发压测、可观测性指标以及常见故障排查方法。
+
+---
+
+## 1. 生产部署拓扑（API 与调度引擎分离）
+
+开发模式默认 `EMBEDDED_SCHEDULER=true`（单进程内嵌调度循环）。**生产环境建议将无状态 API 网关与 Scheduler 引擎分离部署**：
+
+```bash
+# 1. API 网关节点（无状态，可多副本水平扩展 + 多 worker）
+EMBEDDED_SCHEDULER=false REQUIRE_HTTPS=true \
+  uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000 --workers 4
+
+# 2. 独立 Scheduler 引擎节点（可部署多副本，通过 Redis 分布式锁自动选主）
+python -m app.worker_scheduler
+```
+
+> [!TIP]
+> 若使用仓库根目录的 `Dockerfile`，镜像已集成 `web/` 多阶段构建与 Python 运行环境，可通过覆盖启动命令分别运行 API 容器与 Scheduler 容器。
+
+---
+
+## 2. 全量环境变量参考
+
+所有配置均支持通过环境变量或 `.env` 文件注入：
+
+### 服务与安全
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `APP_ENV` | `dev` | 运行环境标识 |
+| `HOST` / `PORT` | `0.0.0.0` / `8000` | 监听地址与端口（`uvicorn` CLI 需显式传参） |
+| `EMBEDDED_SCHEDULER` | `true` | 是否在 API 进程内嵌调度循环 |
+| `REQUIRE_HTTPS` | `true` | 是否强制要求 HTTPS（本地调试可设 `false`） |
+| `TRUSTED_PROXY_IPS` | `[]` | 受信任反向代理 IP / CIDR 列表，如 `["10.0.0.10","10.0.1.0/24"]` |
+| `LOG_LEVEL` | `INFO` | 日志级别（`DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`） |
+| `LOG_FORMAT` | `text` | 日志格式（`text` 或 `json`） |
+| `WEB_DIST_DIR` | `web/dist` | 前端构建产物目录 |
+
+### Redis & MySQL
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis 连接地址 |
+| `REDIS_KEY_PREFIX` | `cs` | Redis Key 前缀 |
+| `DELAY_SHARD_COUNT` | `16` | 延迟队列 ZSET 分片数 |
+| `MYSQL_DSN` | `mysql+asyncmy://root:...@127.0.0.1:3306/coffee_scheduler` | MySQL 异步连接串 |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `20` / `20` | 连接池大小与最大溢出连接数 |
+
+### 调度引擎与任务策略
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `PUMP_INTERVAL_MS` / `PUMP_BATCH_SIZE` | `50` / `200` | Delay Pump 扫描间隔与单批搬运上限 |
+| `LEASE_REAP_INTERVAL_MS` | `500` | Lease Reaper 过期租约检查间隔 |
+| `CRON_SCAN_INTERVAL_MS` | `1000` | Cron Scanner 扫描间隔 |
+| `FLUSHER_BATCH_SIZE` / `FLUSHER_FLUSH_INTERVAL_MS` | `500` / `100` | Async Flusher 刷盘批量与间隔 |
+| `DEFAULT_MAX_RETRIES` / `DEFAULT_LEASE_SECONDS` | `3` / `60` | 全局默认最大重试次数与租约时长（可被队列级配置覆盖） |
+| `RETRY_BASE_DELAY_MS` | `1000` | 指数退避基数（毫秒） |
+| `MAX_RECEIPT_BYTES` | `16384` | ACK/NACK 回执最大字节数（16KB） |
+| `TASK_HASH_TTL_SECONDS` | `300` | Redis 终态存根保留时间（秒） |
+| `IDEMPOTENCY_TTL_SECONDS` | `86400` | 幂等键保留时间（秒） |
+| `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Worker 在线心跳统计窗口（秒） |
+| `PARTITION_PRECREATE_DAYS` / `MAX_QUERY_SPAN_DAYS` | `7` / `7` | MySQL 按天分区预创建天数与单次查询最大时间跨度 |
+
+---
+
+## 3. 并发压测（`scripts/bench_local.py`）
+
+```bash
+# 1. 内存模式快速压测（FakeRedis + SQLite）
+python -m scripts.bench_local --tasks 5000 --producers 16 --workers 16
+
+# 2. 真实 Redis + MySQL 模式压测（请使用测试实例）
+python -m scripts.bench_local --real --tasks 5000 --producers 16 --workers 16
+```
+
+压测脚本会自动核对全部任务的提交、拉取、终态、回执以及队列零残留。
+
+---
+
+## 4. 可观测性：Prometheus 与结构化日志
+
+- **Prometheus 指标**：携带具备 `metrics` 权限的 Token 请求 `GET /metrics`，可直接接入 Grafana 监控各队列 Ready/Running/DLQ 水位、Lua 脚本耗时、刷盘延迟与结果派发计数。
+- **结构化日志**：生产推荐配置 `LOG_FORMAT=json`。每条请求均支持并透传 `X-Request-ID` 响应头，且日志系统**严格脱敏，永不输出明文 Token、`payload` 与 `receipt`**。
+
+---
+
+## 5. 常见问题排障（FAQ）
+
+| 现象 / 状态码 | 常见原因 | 排查与解决方法 |
+|---|---|---|
+| `401 Unauthorized` | Token 错误、被吊销，或未携带 `Bearer ` 前缀 | 用管理员 Token 查 `GET /api/v1/admin/services/{name}/credentials` 确认凭证未 `revoked` |
+| `403 Forbidden` | 缺少对应 `operation` 或作用域（`business_id`/`queue`/`task_type`）不匹配；或 HTTP 访问了开启 `REQUIRE_HTTPS=true` 的服务 | 检查授权；若经反代终止 TLS，确认 `TRUSTED_PROXY_IPS` 与 `--no-proxy-headers` 已配置 |
+| `409 Conflict`（ACK 时） | 租约已过期被 Lease Reaper 回收并由其他 Worker 重新领取，`lease_generation` 已递增 | 属于正常防脑裂保护：增大 `lease_seconds` 或开启 SDK `auto_renew=True` |
+| `413 Payload Too Large`（ACK 时） | 回执体超过 `MAX_RECEIPT_BYTES`（默认 16KB） | 将大结果存到 OSS/S3，`artifacts` 只传 URI，`summary` 只保留关键指标 |
+| Worker `pull` 一直返回空 `[]` | 队列处于 `paused=true` 状态，或任务仍在 `DELAYED` 等待到期 | 检查 `GET /api/v1/admin/queues/{queue}` 的 `paused` 状态，必要时 `PATCH` 恢复消费 |
+| 历史任务列表查询报错或跨度受限 | 查询时间跨度超过 `MAX_QUERY_SPAN_DAYS`（默认 7 天） | 缩小 `start_time` / `end_time` 范围，并使用 `next_cursor` 分页拉取 |
+
+---
+
+- 上一章：[06. Web 管理后台指南](./06-web-admin-ui.md)
+- 返回目录：[教程首页](./README.md)

@@ -1,0 +1,100 @@
+[简体中文](../zh/07-deployment-and-operations.md) | [English](07-deployment-and-operations.md)
+
+# 07. Production Deployment & Operations
+
+This chapter covers production high-availability topology, full environment configuration, benchmarking, observability, and troubleshooting.
+
+---
+
+## 1. Production Topology (Decoupled API & Scheduler)
+
+Development mode defaults to `EMBEDDED_SCHEDULER=true`. **In production, run stateless API gateways separately from standalone Scheduler Engine nodes**:
+
+```bash
+# 1. Stateless API Gateways (scale horizontally)
+EMBEDDED_SCHEDULER=false REQUIRE_HTTPS=true \
+  uvicorn app.main:app --no-proxy-headers --host 0.0.0.0 --port 8000 --workers 4
+
+# 2. Standalone Scheduler Engine (multi-replica supported via Redis leader election)
+python -m app.worker_scheduler
+```
+
+> [!TIP]
+> The root `Dockerfile` performs a multi-stage build (including `web/dist`) and can run either the API gateway or `python -m app.worker_scheduler` by overriding the container command.
+
+---
+
+## 2. Environment Variable Reference
+
+### Service & Security
+| Variable | Default | Description |
+|---|---|---|
+| `APP_ENV` | `dev` | Environment name |
+| `HOST` / `PORT` | `0.0.0.0` / `8000` | Listen host and port |
+| `EMBEDDED_SCHEDULER` | `true` | Run scheduler loops inside the API process |
+| `REQUIRE_HTTPS` | `true` | Enforce HTTPS (`false` for local plaintext dev) |
+| `TRUSTED_PROXY_IPS` | `[]` | Trusted reverse proxy IP / CIDR list |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
+| `LOG_FORMAT` | `text` | `text` or `json` |
+| `WEB_DIST_DIR` | `web/dist` | Built frontend directory |
+
+### Redis & MySQL
+| Variable | Default | Description |
+|---|---|---|
+| `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis connection URL |
+| `REDIS_KEY_PREFIX` | `cs` | Key prefix |
+| `DELAY_SHARD_COUNT` | `16` | Delay ZSET shard count |
+| `MYSQL_DSN` | `mysql+asyncmy://root:...@127.0.0.1:3306/coffee_scheduler` | Async MySQL DSN |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `20` / `20` | SQLAlchemy pool size & overflow |
+
+### Scheduler & Task Policy
+| Variable | Default | Description |
+|---|---|---|
+| `PUMP_INTERVAL_MS` / `PUMP_BATCH_SIZE` | `50` / `200` | Delay Pump interval & batch size |
+| `LEASE_REAP_INTERVAL_MS` | `500` | Lease Reaper interval |
+| `CRON_SCAN_INTERVAL_MS` | `1000` | Cron Scanner interval |
+| `FLUSHER_BATCH_SIZE` / `FLUSHER_FLUSH_INTERVAL_MS` | `500` / `100` | Async Flusher batch size & interval |
+| `DEFAULT_MAX_RETRIES` / `DEFAULT_LEASE_SECONDS` | `3` / `60` | Global defaults (overridable per queue) |
+| `RETRY_BASE_DELAY_MS` | `1000` | Exponential backoff base (ms) |
+| `MAX_RECEIPT_BYTES` | `16384` | Maximum ACK/NACK body size (16KB) |
+| `TASK_HASH_TTL_SECONDS` | `300` | Redis terminal tombstone TTL (seconds) |
+| `IDEMPOTENCY_TTL_SECONDS` | `86400` | Idempotency key TTL (seconds) |
+| `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Active worker window (seconds) |
+| `PARTITION_PRECREATE_DAYS` / `MAX_QUERY_SPAN_DAYS` | `7` / `7` | Daily MySQL partition pre-creation & max query span |
+
+---
+
+## 3. Benchmarking (`scripts/bench_local.py`)
+
+```bash
+# In-memory benchmark (FakeRedis + SQLite)
+python -m scripts.bench_local --tasks 5000 --producers 16 --workers 16
+
+# Real Redis + MySQL benchmark (use a test instance)
+python -m scripts.bench_local --real --tasks 5000 --producers 16 --workers 16
+```
+
+---
+
+## 4. Observability: Prometheus & Structured Logging
+
+- **Prometheus**: Query `GET /metrics` with a token granted `metrics` for queue watermarks, Lua latencies, flush timings, and delivery counters.
+- **Structured Logging**: Set `LOG_FORMAT=json` in production. Every request propagates `X-Request-ID`, and logs **strictly redact tokens, `payload`, and `receipt`**.
+
+---
+
+## 5. Troubleshooting FAQ
+
+| Symptom / Status | Likely Cause | Resolution |
+|---|---|---|
+| `401 Unauthorized` | Invalid/revoked token or missing `Bearer ` prefix | Check `/api/v1/admin/services/{name}/credentials` to verify `revoked=false` |
+| `403 Forbidden` | Missing grant or mismatched scope; or plaintext HTTP when `REQUIRE_HTTPS=true` | Check grants; verify `TRUSTED_PROXY_IPS` and `--no-proxy-headers` behind TLS proxies |
+| `409 Conflict` on ACK | Lease expired, reclaimed by Lease Reaper, and `lease_generation` incremented | Increase `lease_seconds` or enable `Worker(..., auto_renew=True)` |
+| `413 Payload Too Large` on ACK | Receipt body exceeds `MAX_RECEIPT_BYTES` (16KB) | Store large outputs in OSS/S3 and pass URIs via `artifacts` |
+| `pull` always returns `[]` | Queue is `paused=true` or tasks are still `DELAYED` | Check `GET /api/v1/admin/queues/{queue}` and resume via `PATCH` |
+| History query rejected for span | Time range exceeds `MAX_QUERY_SPAN_DAYS` (default 7 days) | Narrow `start_time`/`end_time` and paginate with `next_cursor` |
+
+---
+
+- Previous: [06. Web Admin UI Guide](./06-web-admin-ui.md)
+- Index: [Handbook Index](./README.md)
