@@ -25,6 +25,7 @@ from app.api.v1.workers import router as workers_router
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory, init_db
 from app.core.logging import configure_logging, log_event, request_id_var, sanitize_request_id
+from app.core.metadata_cache import MetadataCache
 from app.core.metrics import refresh_queue_metrics
 from app.core.redis_client import RedisLuaManager
 from app.services.delivery_dispatcher import DeliveryDispatcher
@@ -58,7 +59,11 @@ def create_app(
     async def lifespan(app: FastAPI):
         own_redis = redis_client is None
         own_engine = db_engine is None
-        r_client = redis_client or Redis.from_url(cfg.redis_url, decode_responses=False)
+        r_client = redis_client or Redis.from_url(
+            cfg.redis_url,
+            decode_responses=False,
+            max_connections=cfg.redis_max_connections,
+        )
         engine = db_engine or create_db_engine(cfg)
         await init_db(engine, days_ahead=cfg.partition_precreate_days)
 
@@ -67,6 +72,12 @@ def create_app(
             r_client, prefix=cfg.redis_key_prefix, delay_shard_count=cfg.delay_shard_count
         )
         await redis_mgr.preload_scripts()
+        metadata_cache = MetadataCache(
+            redis=r_client,
+            prefix=cfg.redis_key_prefix,
+            ttl_seconds=cfg.metadata_cache_ttl_seconds,
+            max_entries=cfg.metadata_cache_max_entries,
+        )
         flusher = AsyncFlusher(
             engine=engine,
             session_factory=session_factory,
@@ -78,6 +89,7 @@ def create_app(
             flusher=flusher,
             session_factory=session_factory,
             settings=cfg,
+            metadata_cache=metadata_cache,
         )
         await dispatcher.sync_all_queue_configs()
         delivery_dispatcher = DeliveryDispatcher(
@@ -106,12 +118,14 @@ def create_app(
         app.state.engine = engine
         app.state.session_factory = session_factory
         app.state.redis_mgr = redis_mgr
+        app.state.metadata_cache = metadata_cache
         app.state.flusher = flusher
         app.state.dispatcher = dispatcher
         app.state.delivery_dispatcher = delivery_dispatcher
         app.state.kafka_publisher = kafka_publisher
         app.state.scheduler = scheduler
 
+        await metadata_cache.start()
         flusher.start()
         if cfg.embedded_scheduler:
             scheduler.start()
@@ -133,6 +147,7 @@ def create_app(
             if cfg.embedded_scheduler:
                 await scheduler.stop()
             await flusher.stop()
+            await metadata_cache.stop()
             if own_redis:
                 await r_client.aclose()
             if own_engine:

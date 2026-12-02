@@ -51,4 +51,8 @@ async def seed_service(app, name, business=None, grants=(), *, administrator=Fal
         for grant in grants:
             await set_grant(session, name, grant)
         credential_id, token = issue_credential(session, name)
+    cache = getattr(app.state, "metadata_cache", None)
+    if cache is not None:
+        cache.invalidate_service(name)
+        cache.invalidate_credential(credential_id)
     return credential_id, {"Authorization": f"Bearer {token}"}

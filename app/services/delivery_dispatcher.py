@@ -2,22 +2,27 @@ import hashlib
 import json
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, forbidden, insert_once
 from app.core.config import Settings
-from app.core.delivery_config import get_task_type
 from app.core.logging import log_event
 from app.core.metrics import TASKS_SUBMITTED
 from app.core.redis_client import RedisLuaManager
-from app.core.uuidv7 import uuid7
-from app.models.tables import DeliveryDispatch, SourceSubmission, TaskCompletion, TaskRecord
+from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms, uuid7
+from app.models.tables import (
+    DeliveryDispatch,
+    SourceSubmission,
+    TaskCompletion,
+    TaskRecord,
+    TaskTypeConfigRecord,
+)
 from app.schemas.delivery import (
     BacklogSegment,
     CompletionTrace,
@@ -59,70 +64,112 @@ class DeliveryDispatcher:
         self.session_factory = session_factory
         self.settings = settings
 
+    async def _project_tasks_to_redis(
+        self,
+        items: list[tuple[TaskRecord, list[dict[str, Any]] | None]],
+    ) -> list[bool]:
+        """Batch-project persistent source/processing TaskRecords into Redis if not terminal or leased."""
+        if not items:
+            return []
+        results = [False] * len(items)
+        active_indices = [
+            idx
+            for idx, (task_row, _) in enumerate(items)
+            if task_row.status not in ("SUCCEEDED", "DEAD")
+        ]
+        if not active_indices:
+            return results
+
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for idx in active_indices:
+                task_row = items[idx][0]
+                pipe.zscore(self.redis_mgr.lease_key(task_row.queue), task_row.task_id)
+            lease_scores = await pipe.execute()
+
+        now_ms = int(time.time() * 1000)
+        eligible: list[int] = []
+        for idx, lease_score in zip(active_indices, lease_scores, strict=True):
+            if lease_score is not None and float(lease_score) > now_ms:
+                continue
+            eligible.append(idx)
+
+        if not eligible:
+            return results
+
+        enqueue_script = self.redis_mgr.get_script("enqueue")
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for idx in eligible:
+                task_row, artifacts = items[idx]
+                fields = build_task_hash_fields(
+                    queue=task_row.queue,
+                    priority=task_row.priority,
+                    payload_json=json.dumps(
+                        _public_payload(task_row.task_kind, task_row.payload),
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    ),
+                    scheduled_at=task_row.scheduled_at,
+                    max_retries=(
+                        task_row.max_retries
+                        if task_row.max_retries is not None
+                        else self.settings.default_max_retries
+                    ),
+                    lease_ttl=task_row.lease_seconds or self.settings.default_lease_seconds,
+                    task_kind=task_row.task_kind,
+                    retry_count=task_row.retry_count,
+                    lease_generation=task_row.lease_generation,
+                    idempotency_key=task_row.idempotency_key,
+                    business_id=task_row.business_id,
+                    task_type=task_row.task_type,
+                    business_request_id=task_row.business_request_id,
+                    source_task_id=task_row.source_task_id,
+                    completion_id=task_row.completion_id,
+                    recipient_service=task_row.recipient_service,
+                    step=task_row.step,
+                    parent_task_id=task_row.parent_task_id,
+                    rerun_of_task_id=task_row.rerun_of_task_id,
+                    artifacts_json=(
+                        json.dumps(artifacts, separators=(",", ":"), ensure_ascii=False)
+                        if artifacts is not None
+                        else None
+                    ),
+                )
+                keys = [
+                    self.redis_mgr.task_key(task_row.task_id),
+                    self.redis_mgr.ready_key(task_row.queue),
+                    self.redis_mgr.delay_key(self.redis_mgr.delay_shard_for(task_row.task_id)),
+                    self.redis_mgr.active_queues_key(),
+                    self.redis_mgr.dlq_key(task_row.queue),
+                ]
+                args = [
+                    self.redis_mgr.prefix,
+                    task_row.task_id,
+                    task_row.queue,
+                    task_row.priority,
+                    now_ms,
+                    task_row.scheduled_at,
+                    "project",
+                    self.settings.idempotency_ttl_seconds,
+                    *(value for pair in fields.items() for value in pair),
+                ]
+                await enqueue_script(keys=keys, args=args, client=pipe)
+            raw_results = await pipe.execute()
+
+        for idx, res in zip(eligible, raw_results, strict=True):
+            results[idx] = bool(res[2])
+        return results
+
     async def _project_task_to_redis(
         self,
         task_row: TaskRecord,
         artifacts: list[dict[str, Any]] | None = None,
     ) -> bool:
         """Project a persistent source/processing TaskRecord into Redis if not terminal or leased."""
-        if task_row.status in ("SUCCEEDED", "DEAD"):
-            return False
-        lease_score = await self.redis.zscore(
-            self.redis_mgr.lease_key(task_row.queue), task_row.task_id
-        )
-        now_ms = int(time.time() * 1000)
-        if lease_score is not None and float(lease_score) > now_ms:
-            return False
+        return (await self._project_tasks_to_redis([(task_row, artifacts)]))[0]
 
-        fields = build_task_hash_fields(
-            queue=task_row.queue,
-            priority=task_row.priority,
-            payload_json=json.dumps(
-                _public_payload(task_row.task_kind, task_row.payload),
-                separators=(",", ":"),
-                ensure_ascii=False,
-            ),
-            scheduled_at=task_row.scheduled_at,
-            max_retries=(
-                task_row.max_retries
-                if task_row.max_retries is not None
-                else self.settings.default_max_retries
-            ),
-            lease_ttl=task_row.lease_seconds or self.settings.default_lease_seconds,
-            task_kind=task_row.task_kind,
-            retry_count=task_row.retry_count,
-            lease_generation=task_row.lease_generation,
-            idempotency_key=task_row.idempotency_key,
-            business_id=task_row.business_id,
-            task_type=task_row.task_type,
-            business_request_id=task_row.business_request_id,
-            source_task_id=task_row.source_task_id,
-            completion_id=task_row.completion_id,
-            recipient_service=task_row.recipient_service,
-            step=task_row.step,
-            parent_task_id=task_row.parent_task_id,
-            rerun_of_task_id=task_row.rerun_of_task_id,
-            artifacts_json=(
-                json.dumps(artifacts, separators=(",", ":"), ensure_ascii=False)
-                if artifacts is not None
-                else None
-            ),
-        )
-
-        _, _, created = await self.dispatcher._enqueue_task(
-            task_row.task_id,
-            task_row.queue,
-            task_row.priority,
-            now_ms,
-            task_row.scheduled_at,
-            fields,
-            mode="project",
-        )
-        return created
-
-    async def dispatch_once(self) -> int:
-        """Create processing tasks in MySQL for pending HTTP dispatches and project to Redis."""
-        projections = []
+    async def _dispatch_batch(self) -> tuple[int, int]:
+        """Process one batch of pending HTTP dispatches and project to Redis."""
+        projections: list[tuple[TaskRecord, list[dict[str, Any]] | None]] = []
         async with self.session_factory.begin() as session:
             pending = (
                 DeliveryDispatch.status == "PENDING",
@@ -149,18 +196,45 @@ class DeliveryDispatcher:
                 .with_for_update(skip_locked=True)
             )
             pending_rows = (await session.execute(stmt)).scalars().all()
+            if not pending_rows:
+                return 0, 0
 
+            comp_ids = {disp.completion_id for disp in pending_rows}
+            completions_map = {
+                comp.completion_id: comp
+                for comp in (
+                    await session.scalars(
+                        select(TaskCompletion).where(TaskCompletion.completion_id.in_(comp_ids))
+                    )
+                ).all()
+            }
+
+            proc_ids = [disp.processing_task_id for disp in pending_rows if disp.processing_task_id]
+            existing_tasks_map: dict[str, TaskRecord] = {}
+            if proc_ids:
+                task_conds = [TaskRecord.task_id.in_(proc_ids)]
+                ts_list = [extract_uuid7_timestamp_ms(pid) for pid in proc_ids]
+                if all(ts is not None for ts in ts_list):
+                    min_start, _ = day_bounds_utc_naive(min(ts for ts in ts_list if ts is not None))
+                    _, max_end = day_bounds_utc_naive(max(ts for ts in ts_list if ts is not None))
+                    task_conds.extend(
+                        [TaskRecord.created_at >= min_start, TaskRecord.created_at < max_end]
+                    )
+                existing_tasks_map = {
+                    row.task_id: row
+                    for row in (await session.scalars(select(TaskRecord).where(*task_conds))).all()
+                }
+
+            new_tasks: list[TaskRecord] = []
+            now_ms = int(time.time() * 1000)
+            created_at = _ms_to_naive_utc(now_ms)
             for disp in pending_rows:
-                completion = await session.get(TaskCompletion, disp.completion_id)
+                completion = completions_map.get(disp.completion_id)
                 if completion is None:
                     continue
 
-                now_ms = int(time.time() * 1000)
                 proc_task_id = disp.processing_task_id
-                task_row: TaskRecord | None = None
-
-                if proc_task_id:
-                    task_row = await self.dispatcher._find_task_record(session, proc_task_id)
+                task_row = existing_tasks_map.get(proc_task_id) if proc_task_id else None
 
                 if task_row is None:
                     proc_task_id = proc_task_id or uuid7(now_ms)
@@ -188,7 +262,7 @@ class DeliveryDispatcher:
                         scheduled_at=now_ms,
                         pulled_at=None,
                         finished_at=None,
-                        created_at=_ms_to_naive_utc(now_ms),
+                        created_at=created_at,
                         task_kind="processing",
                         business_id=disp.business_id,
                         business_request_id=completion.business_request_id,
@@ -199,59 +273,104 @@ class DeliveryDispatcher:
                         recipient_service=disp.recipient_service,
                         step=disp.step,
                     )
-                    session.add(task_row)
+                    new_tasks.append(task_row)
 
                 disp.processing_task_id = proc_task_id
                 disp.status = "DISPATCHED"
                 projections.append((task_row, completion.artifacts))
-        for task_row, artifacts in projections:
-            await self._project_task_to_redis(task_row, artifacts=artifacts)
-            TASKS_SUBMITTED.labels(queue=task_row.queue).inc()
-            log_event(
-                logger,
-                logging.INFO,
-                "delivery_dispatched",
-                processing_task_id=task_row.task_id,
-                source_task_id=task_row.source_task_id,
-                completion_id=task_row.completion_id,
-                recipient_service=task_row.recipient_service,
-                step=task_row.step,
-                target_queue=task_row.queue,
-                business_id=task_row.business_id,
-            )
-        return len(projections)
+
+            if new_tasks:
+                session.add_all(new_tasks)
+
+        if projections:
+            await self._project_tasks_to_redis(projections)
+            for task_row, _ in projections:
+                TASKS_SUBMITTED.labels(queue=task_row.queue).inc()
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "delivery_dispatched",
+                    processing_task_id=task_row.task_id,
+                    source_task_id=task_row.source_task_id,
+                    completion_id=task_row.completion_id,
+                    recipient_service=task_row.recipient_service,
+                    step=task_row.step,
+                    target_queue=task_row.queue,
+                    business_id=task_row.business_id,
+                )
+        return len(pending_rows), len(projections)
+
+    async def dispatch_once(self) -> int:
+        """Continuously drain pending HTTP dispatches in batches and project to Redis."""
+        total = 0
+        for _ in range(20):
+            fetched, projected = await self._dispatch_batch()
+            total += projected
+            if fetched < self.settings.delivery_batch_size:
+                break
+        return total
+
+    async def _reconcile_chunk(
+        self, chunk: list[TaskRecord], remaining_budget: int
+    ) -> int:
+        if not chunk or remaining_budget <= 0:
+            return 0
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for row in chunk:
+                pipe.hget(self.redis_mgr.task_key(row.task_id), "status")
+                pipe.zscore(self.redis_mgr.ready_key(row.queue), row.task_id)
+            raw = await pipe.execute()
+
+        to_project: list[tuple[TaskRecord, list[dict[str, Any]] | None]] = []
+        for idx, row in enumerate(chunk):
+            status_val = raw[idx * 2]
+            ready_score = raw[idx * 2 + 1]
+            if status_val is not None and (
+                status_val not in (b"READY", "READY") or ready_score is not None
+            ):
+                continue
+            artifacts = row.payload.get("artifacts", []) if row.task_kind == "processing" else None
+            to_project.append((row, artifacts))
+            if len(to_project) >= remaining_budget:
+                break
+
+        if not to_project:
+            return 0
+        results = await self._project_tasks_to_redis(to_project)
+        return sum(1 for ok in results if ok)
 
     async def reconcile_once(self) -> int:
-        """Reconcile persistent READY/DISPATCHED tasks missing from Redis without reviving terminal or leased tasks."""
+        """Reconcile recent persistent READY/DELAYED/RUNNING tasks missing from Redis."""
         repaired = 0
+        chunk_size = self.settings.delivery_batch_size
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+            hours=self.settings.delivery_reconcile_window_hours
+        )
         async with self.session_factory() as session:
             stmt = (
                 select(TaskRecord)
                 .where(
                     TaskRecord.task_kind.in_(["source", "processing"]),
                     TaskRecord.status.in_(["READY", "DELAYED", "RUNNING"]),
+                    TaskRecord.created_at >= cutoff,
                 )
                 .order_by(TaskRecord.created_at, TaskRecord.task_id)
-                .execution_options(yield_per=self.settings.delivery_batch_size)
+                .execution_options(yield_per=chunk_size)
             )
             records = await session.stream_scalars(stmt)
+            chunk: list[TaskRecord] = []
             try:
                 async for row in records:
-                    async with self.redis.pipeline(transaction=False) as pipe:
-                        pipe.hget(self.redis_mgr.task_key(row.task_id), "status")
-                        pipe.zscore(self.redis_mgr.ready_key(row.queue), row.task_id)
-                        status, ready_score = await pipe.execute()
-                    if status is not None and (
-                        status not in (b"READY", "READY") or ready_score is not None
-                    ):
-                        continue
-                    artifacts = (
-                        row.payload.get("artifacts", []) if row.task_kind == "processing" else None
-                    )
-                    if await self._project_task_to_redis(row, artifacts=artifacts):
-                        repaired += 1
-                    if repaired >= self.settings.delivery_batch_size:
-                        break
+                    chunk.append(row)
+                    if len(chunk) >= chunk_size:
+                        repaired += await self._reconcile_chunk(
+                            chunk, chunk_size - repaired
+                        )
+                        chunk.clear()
+                        if repaired >= chunk_size:
+                            break
+                if chunk and repaired < chunk_size:
+                    repaired += await self._reconcile_chunk(chunk, chunk_size - repaired)
             finally:
                 await records.close()
         if repaired:
@@ -704,30 +823,39 @@ class DeliveryDispatcher:
             not grant.business_id or grant.business_id == business_id for grant in scopes
         ):
             raise forbidden()
+        now_utc = datetime.now(UTC).replace(tzinfo=None)
+        eff_end = _naive_utc(end_time) if end_time is not None else now_utc
+        eff_start = (
+            _naive_utc(start_time) if start_time is not None else eff_end - timedelta(hours=24)
+        )
+        if eff_start > eff_end:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="start_time must precede end_time",
+            )
+        if (eff_end - eff_start) > timedelta(days=self.settings.max_query_span_days):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Query time span cannot exceed {self.settings.max_query_span_days} days",
+            )
+
         now_ms = int(time.time() * 1000)
-        start_ms = (
-            int(_naive_utc(start_time).replace(tzinfo=UTC).timestamp() * 1000)
-            if start_time
-            else None
-        )
-        end_ms = (
-            int(_naive_utc(end_time).replace(tzinfo=UTC).timestamp() * 1000) if end_time else None
-        )
+        start_ms = int(eff_start.replace(tzinfo=UTC).timestamp() * 1000)
+        end_ms = int(eff_end.replace(tzinfo=UTC).timestamp() * 1000)
+        proc_day_start = eff_start.replace(hour=0, minute=0, second=0, microsecond=0)
 
         async with self.session_factory() as session:
             comp_conds = [
                 identity.condition(
                     "monitor", business=TaskCompletion.business_id, queue=TaskRecord.queue
-                )
+                ),
+                TaskCompletion.completed_at_ms >= start_ms,
+                TaskCompletion.completed_at_ms <= end_ms,
             ]
             if business_id:
                 comp_conds.append(TaskCompletion.business_id == business_id)
             if queue:
                 comp_conds.append(TaskRecord.queue == queue)
-            if start_ms is not None:
-                comp_conds.append(TaskCompletion.completed_at_ms >= start_ms)
-            if end_ms is not None:
-                comp_conds.append(TaskCompletion.completed_at_ms <= end_ms)
             source_succeeded_count = (
                 await session.scalar(
                     select(func.count(TaskCompletion.completion_id))
@@ -741,7 +869,9 @@ class DeliveryDispatcher:
                     "monitor",
                     business=DeliveryDispatch.business_id,
                     queue=DeliveryDispatch.target_queue,
-                )
+                ),
+                DeliveryDispatch.completed_at_ms >= start_ms,
+                DeliveryDispatch.completed_at_ms <= end_ms,
             ]
             if business_id:
                 disp_conds.append(DeliveryDispatch.business_id == business_id)
@@ -749,83 +879,130 @@ class DeliveryDispatcher:
                 disp_conds.append(DeliveryDispatch.target_queue == queue)
             if recipient_service:
                 disp_conds.append(DeliveryDispatch.recipient_service == recipient_service)
-            if start_ms is not None:
-                disp_conds.append(DeliveryDispatch.completed_at_ms >= start_ms)
-            if end_ms is not None:
-                disp_conds.append(DeliveryDispatch.completed_at_ms <= end_ms)
 
-            dispatches = (
-                (await session.execute(select(DeliveryDispatch).where(*disp_conds))).scalars().all()
+            timeout_ms_expr = (
+                func.coalesce(
+                    TaskTypeConfigRecord.e2e_timeout_seconds,
+                    self.settings.default_e2e_timeout_seconds,
+                )
+                * 1000
             )
-
-            proc_succeeded = 0
-            proc_failed = 0
-            auto_retry = 0
-            manual_rerun = 0
-            kafka_published = 0
-            kafka_failed = 0
-            kafka_unknown = 0
-            e2e_timeout = 0
-
-            for d in dispatches:
-                if d.dispatch_kind == "rerun":
-                    manual_rerun += 1
-                comp = await session.get(TaskCompletion, d.completion_id)
-                ct_cfg = (
-                    await get_task_type(session, d.business_id, comp.task_type) if comp else None
+            is_kafka = DeliveryDispatch.delivery_mode == "kafka"
+            is_http = ~is_kafka
+            e2e_timeout_cond = or_(
+                and_(
+                    is_kafka,
+                    DeliveryDispatch.status != "KAFKA_PUBLISHED",
+                    (now_ms - DeliveryDispatch.completed_at_ms) > timeout_ms_expr,
+                ),
+                and_(
+                    is_http,
+                    TaskRecord.status == "SUCCEEDED",
+                    TaskRecord.finished_at.isnot(None),
+                    (TaskRecord.finished_at - DeliveryDispatch.completed_at_ms) > timeout_ms_expr,
+                ),
+                and_(
+                    is_http,
+                    or_(TaskRecord.task_id.is_(None), TaskRecord.status != "SUCCEEDED"),
+                    (now_ms - DeliveryDispatch.completed_at_ms) > timeout_ms_expr,
+                ),
+            )
+            agg_stmt = (
+                select(
+                    func.coalesce(
+                        func.sum(case((DeliveryDispatch.dispatch_kind == "rerun", 1), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (and_(is_kafka, DeliveryDispatch.status == "KAFKA_PUBLISHED"), 1),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    and_(
+                                        is_kafka,
+                                        DeliveryDispatch.status != "KAFKA_PUBLISHED",
+                                        DeliveryDispatch.last_error.isnot(None),
+                                        DeliveryDispatch.last_error != "",
+                                    ),
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(case((and_(is_http, TaskRecord.status == "SUCCEEDED"), 1), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(case((and_(is_http, TaskRecord.status == "DEAD"), 1), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    and_(is_http, TaskRecord.task_id.isnot(None)),
+                                    func.coalesce(TaskRecord.retry_count, 0),
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(func.sum(case((e2e_timeout_cond, 1), else_=0)), 0),
                 )
-                timeout_s = (
-                    ct_cfg.e2e_timeout_seconds
-                    if ct_cfg and ct_cfg.e2e_timeout_seconds is not None
-                    else self.settings.default_e2e_timeout_seconds
+                .select_from(DeliveryDispatch)
+                .outerjoin(
+                    TaskCompletion, TaskCompletion.completion_id == DeliveryDispatch.completion_id
                 )
-                timeout_ms = timeout_s * 1000
-
-                if d.delivery_mode == "kafka":
-                    if d.status == "KAFKA_PUBLISHED":
-                        kafka_published += 1
-                        kafka_unknown += 1
-                    elif d.last_error:
-                        kafka_failed += 1
-                    if (now_ms - d.completed_at_ms) > timeout_ms and d.status != "KAFKA_PUBLISHED":
-                        e2e_timeout += 1
-                else:
-                    if d.processing_task_id:
-                        p_row = await self.dispatcher._find_task_record(
-                            session, d.processing_task_id
-                        )
-                        if p_row is not None:
-                            auto_retry += p_row.retry_count
-                            if p_row.status == "SUCCEEDED":
-                                proc_succeeded += 1
-                                if (
-                                    p_row.finished_at
-                                    and (p_row.finished_at - d.completed_at_ms) > timeout_ms
-                                ):
-                                    e2e_timeout += 1
-                            elif p_row.status == "DEAD":
-                                proc_failed += 1
-                                if (now_ms - d.completed_at_ms) > timeout_ms:
-                                    e2e_timeout += 1
-                            else:
-                                if (now_ms - d.completed_at_ms) > timeout_ms:
-                                    e2e_timeout += 1
-                    else:
-                        if (now_ms - d.completed_at_ms) > timeout_ms:
-                            e2e_timeout += 1
+                .outerjoin(
+                    TaskTypeConfigRecord,
+                    and_(
+                        TaskTypeConfigRecord.business_id == DeliveryDispatch.business_id,
+                        TaskTypeConfigRecord.task_type == TaskCompletion.task_type,
+                    ),
+                )
+                .outerjoin(
+                    TaskRecord,
+                    and_(
+                        TaskRecord.task_id == DeliveryDispatch.processing_task_id,
+                        TaskRecord.created_at >= proc_day_start,
+                    ),
+                )
+                .where(*disp_conds)
+            )
+            (
+                manual_rerun,
+                kafka_published,
+                kafka_failed,
+                proc_succeeded,
+                proc_failed,
+                auto_retry,
+                e2e_timeout,
+            ) = (await session.execute(agg_stmt)).one()
 
             return DeliveryStatsResponse(
                 business_id=business_id,
                 recipient_service=recipient_service,
                 source_succeeded_count=int(source_succeeded_count),
-                processing_succeeded_count=proc_succeeded,
-                processing_failed_count=proc_failed,
-                auto_retry_count=auto_retry,
-                manual_rerun_count=manual_rerun,
-                kafka_published_count=kafka_published,
-                kafka_failed_count=kafka_failed,
-                kafka_unknown_processing_count=kafka_unknown,
-                e2e_timeout_count=e2e_timeout,
+                processing_succeeded_count=int(proc_succeeded),
+                processing_failed_count=int(proc_failed),
+                auto_retry_count=int(auto_retry),
+                manual_rerun_count=int(manual_rerun),
+                kafka_published_count=int(kafka_published),
+                kafka_failed_count=int(kafka_failed),
+                kafka_unknown_processing_count=int(kafka_published),
+                e2e_timeout_count=int(e2e_timeout),
             )
 
     async def get_backlog(

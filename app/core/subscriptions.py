@@ -1,5 +1,7 @@
+from typing import TYPE_CHECKING
+
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Grant, insert_once, set_grant
 from app.core.delivery_config import (
@@ -14,6 +16,61 @@ from app.models.tables import (
     SubscriptionQueue,
     SubscriptionScope,
 )
+
+if TYPE_CHECKING:
+    from app.core.metadata_cache import MetadataCache
+
+
+async def get_subscription_queue(
+    queue: str,
+    *,
+    cache: "MetadataCache | None" = None,
+    session: AsyncSession | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> tuple[str, str] | None:
+    async def _load() -> tuple[str, str] | None:
+        if session is not None:
+            row = await session.get(SubscriptionQueue, queue)
+            return (row.business_id, row.recipient_service) if row is not None else None
+        assert session_factory is not None
+        async with session_factory() as new_session:
+            row = await new_session.get(SubscriptionQueue, queue)
+            return (row.business_id, row.recipient_service) if row is not None else None
+
+    if cache is not None:
+        return await cache.get_subscription_queue(queue, _load)
+    return await _load()
+
+
+async def get_enabled_subscriptions(
+    business_id: str,
+    task_type: str,
+    *,
+    cache: "MetadataCache | None" = None,
+    session: AsyncSession | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> tuple[RecipientRule, ...]:
+    async def _load() -> tuple[RecipientRule, ...]:
+        stmt = select(ResultSubscription).where(
+            ResultSubscription.business_id == business_id,
+            ResultSubscription.task_type == task_type,
+            ResultSubscription.enabled.is_(True),
+        )
+        if session is not None:
+            rows = (await session.scalars(stmt)).all()
+        else:
+            assert session_factory is not None
+            async with session_factory() as new_session:
+                rows = (await new_session.scalars(stmt)).all()
+        return tuple(
+            RecipientRule(recipient_service=r.recipient_service, step=r.step, queue=r.queue)
+            for r in rows
+        )
+
+    if cache is not None:
+        res = await cache.get_subscriptions(business_id, task_type, _load)
+        return res if res is not None else ()
+    return await _load()
 
 
 async def lock_subscription_scope(session: AsyncSession, business_id: str, task_type: str) -> None:
@@ -97,19 +154,19 @@ async def snapshot_recipients(
     business_id: str,
     task_type: str,
     requested: list[str] | None,
+    *,
+    cache: "MetadataCache | None" = None,
 ) -> list[RecipientRule]:
-    cfg = await get_task_type(session, business_id, task_type)
+    cfg = await get_task_type(session, business_id, task_type, cache=cache)
     rules = {
         (r.recipient_service, r.step): r for r in configured_recipients(cfg, requested)
     }
     rows = (
         await session.scalars(
-            select(ResultSubscription)
-            .where(
+            select(ResultSubscription).where(
                 ResultSubscription.business_id == business_id,
                 ResultSubscription.task_type == task_type,
             )
-            .with_for_update()
         )
     ).all()
     for row in rows:

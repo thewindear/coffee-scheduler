@@ -104,6 +104,7 @@ class TaskRecord(Base):
         Index("idx_business_created", "business_id", "created_at"),
         Index("idx_source_task", "source_task_id"),
         Index("idx_completion", "completion_id"),
+        Index("idx_kind_status_created", "task_kind", "status", "created_at"),
         {
             "mysql_engine": "InnoDB",
             "mysql_charset": "utf8mb4",

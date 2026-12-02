@@ -13,10 +13,12 @@ from app.models.tables import Base
 
 
 def create_db_engine(settings: Settings) -> AsyncEngine:
-    kwargs: dict = {"echo": False, "pool_pre_ping": True}
+    kwargs: dict = {"echo": False, "pool_pre_ping": settings.db_pool_pre_ping}
     if not settings.mysql_dsn.startswith("sqlite"):
         kwargs["pool_size"] = settings.db_pool_size
         kwargs["max_overflow"] = settings.db_max_overflow
+        if settings.db_pool_recycle_seconds > 0:
+            kwargs["pool_recycle"] = settings.db_pool_recycle_seconds
     return create_async_engine(settings.mysql_dsn, **kwargs)
 
 

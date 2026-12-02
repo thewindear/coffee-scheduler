@@ -3,15 +3,19 @@ import hmac
 import logging
 import secrets
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, select, true
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.logging import log_event
 from app.models.tables import ServiceCredential, ServiceGrant, ServiceIdentity
+
+if TYPE_CHECKING:
+    from app.core.metadata_cache import MetadataCache
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +164,45 @@ async def authenticate(session: AsyncSession, token: str) -> Identity | None:
         row.ServiceIdentity,
         credential_id=row.ServiceCredential.credential_id,
     )
+
+
+async def authenticate_cached(
+    session_factory: async_sessionmaker[AsyncSession],
+    token: str,
+    *,
+    cache: "MetadataCache | None" = None,
+) -> Identity | None:
+    credential_id, separator, secret = token.partition(".")
+    if not separator or len(credential_id) != 32 or len(secret) != 43:
+        return None
+
+    async def _load() -> tuple[str, bool, Identity | None] | None:
+        async with session_factory() as session:
+            row = (
+                await session.execute(
+                    select(ServiceCredential, ServiceIdentity)
+                    .join(ServiceIdentity)
+                    .where(ServiceCredential.credential_id == credential_id)
+                )
+            ).one_or_none()
+            if row is None:
+                return None
+            if row.ServiceCredential.revoked:
+                return (row.ServiceCredential.digest, True, None)
+            identity = await load_identity(
+                session,
+                row.ServiceIdentity,
+                credential_id=row.ServiceCredential.credential_id,
+            )
+            return (row.ServiceCredential.digest, False, identity)
+
+    entry = await cache.get_credential(credential_id, _load) if cache is not None else await _load()
+    if entry is None:
+        return None
+    digest, revoked, identity = entry
+    if revoked or identity is None or not hmac.compare_digest(digest, _digest(token)):
+        return None
+    return identity
 
 
 def issue_credential(session: AsyncSession, service_name: str) -> tuple[str, str]:

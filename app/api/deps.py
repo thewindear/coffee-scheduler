@@ -6,8 +6,9 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.access import Identity, authenticate
+from app.core.access import Identity, authenticate_cached
 from app.core.logging import log_event
+from app.core.metadata_cache import MetadataCache
 from app.services.dispatcher import TaskDispatcher
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,10 @@ def get_session_factory(request: Request) -> async_sessionmaker[AsyncSession]:
     return request.app.state.session_factory
 
 
+def get_metadata_cache(request: Request) -> MetadataCache | None:
+    return getattr(request.app.state, "metadata_cache", None)
+
+
 async def get_identity(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
@@ -29,8 +34,12 @@ async def get_identity(
     if getattr(request.state, "identity", None) is not None:
         return request.state.identity
     if credentials:
-        async with request.app.state.session_factory() as session:
-            identity = await authenticate(session, credentials.credentials)
+        cache = get_metadata_cache(request)
+        identity = await authenticate_cached(
+            request.app.state.session_factory,
+            credentials.credentials,
+            cache=cache,
+        )
         if identity is not None:
             if request.app.state.settings.require_https and request.url.scheme != "https":
                 log_event(

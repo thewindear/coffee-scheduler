@@ -3,11 +3,14 @@ import hashlib
 import json
 import logging
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, desc, or_, select, update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, forbidden, insert_once
@@ -21,7 +24,10 @@ from app.core.delivery_config import (
 from app.core.logging import log_event
 from app.core.metrics import TASKS_ACKED, TASKS_NACKED, TASKS_PULLED, TASKS_SUBMITTED
 from app.core.redis_client import RedisLuaManager
-from app.core.subscriptions import lock_subscription_scope, snapshot_recipients
+from app.core.subscriptions import (
+    get_subscription_queue,
+    snapshot_recipients,
+)
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms, uuid7
 from app.models.tables import (
     CronJob,
@@ -29,7 +35,6 @@ from app.models.tables import (
     QueueRecord,
     ResultSubscription,
     SourceSubmission,
-    SubscriptionQueue,
     TaskCompletion,
     TaskRecord,
     TaskTypeConfigRecord,
@@ -53,6 +58,9 @@ from app.schemas.tasks import (
     TaskSubmitResponse,
 )
 from app.services.flusher import AsyncFlusher
+
+if TYPE_CHECKING:
+    from app.core.metadata_cache import MetadataCache
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +208,20 @@ def _compute_receipt_hash(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+@dataclass(slots=True)
+class _PreparedSubmission:
+    req: TaskSubmitRequest
+    queue: str
+    business_id: str | None
+    kind: str
+    task_id: str
+    now_ms: int
+    scheduled: int
+    scope_key: str | None
+    fields: dict[str, str]
+    row_fields: dict[str, Any]
+
+
 class TaskDispatcher:
     """Core service handling task submission, priority pulling, leases, receipts, and queries."""
 
@@ -209,12 +231,14 @@ class TaskDispatcher:
         flusher: AsyncFlusher,
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
+        metadata_cache: "MetadataCache | None" = None,
     ) -> None:
         self.redis_mgr = redis_mgr
         self.redis = redis_mgr.redis
         self.flusher = flusher
         self.session_factory = session_factory
         self.settings = settings
+        self.metadata_cache = metadata_cache
 
     async def _enqueue_task(
         self,
@@ -257,36 +281,95 @@ class TaskDispatcher:
         self,
         req: TaskSubmitRequest,
         identity: Identity,
-        session: AsyncSession,
+        session: AsyncSession | None,
         *,
         use_home_business: bool = True,
     ) -> tuple[str, str | None, str]:
         business_id = req.business_id or (identity.business_id if use_home_business else None)
+        cache = self.metadata_cache if session is None else self.metadata_cache
         if req.task_type is not None:
-            cfg = await resolve_submission(session, identity, business_id, req.task_type)
+            cfg = await resolve_submission(
+                session,
+                identity,
+                business_id,
+                req.task_type,
+                cache=cache,
+                session_factory=self.session_factory,
+            )
             validate_recipients(cfg, req.recipient_services)
             queue, kind = cfg.queue, "source" if cfg.delivery_enabled else "normal"
         else:
             assert req.queue is not None
             queue, kind = req.queue, "normal"
             identity.require("submit", business_id, queue)
-        if await is_processing_queue(session, queue) or await session.get(SubscriptionQueue, queue):
+        if await is_processing_queue(
+            session, queue, cache=cache, session_factory=self.session_factory
+        ) or await get_subscription_queue(
+            queue, cache=cache, session=session, session_factory=self.session_factory
+        ):
             raise forbidden()
         return queue, business_id, kind
 
-    async def submit_task(
+    async def _enqueue_tasks_pipeline(
+        self,
+        specs: list[tuple[str, str, int, int, int, dict[str, str], str | None, str]],
+    ) -> list[tuple[str, str, bool]]:
+        if not specs:
+            return []
+        script = self.redis_mgr.get_script("enqueue")
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for task_id, queue, priority, now_ms, scheduled_at_ms, fields, idemp_key, mode in specs:
+                keys = [
+                    self.redis_mgr.task_key(task_id),
+                    self.redis_mgr.ready_key(queue),
+                    self.redis_mgr.delay_key(self.redis_mgr.delay_shard_for(task_id)),
+                    self.redis_mgr.active_queues_key(),
+                    self.redis_mgr.dlq_key(queue),
+                ]
+                if idemp_key:
+                    keys.append(idemp_key)
+                await script(
+                    keys=keys,
+                    args=[
+                        self.redis_mgr.prefix,
+                        task_id,
+                        queue,
+                        priority,
+                        now_ms,
+                        scheduled_at_ms,
+                        mode,
+                        self.settings.idempotency_ttl_seconds,
+                        *(value for pair in fields.items() for value in pair),
+                    ],
+                    client=pipe,
+                )
+            raw_results = await pipe.execute()
+        return [(_decode(r[0]), _decode(r[1]), bool(r[2])) for r in raw_results]
+
+    async def _read_queue_configs(self, queues: list[str]) -> dict[str, dict[str, str]]:
+        unique_queues = list(dict.fromkeys(queues))
+        if not unique_queues:
+            return {}
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for queue in unique_queues:
+                pipe.hgetall(self.redis_mgr.queue_config_key(queue))
+            raw_list = await pipe.execute()
+        return {
+            queue: {_decode(k): _decode(v) for k, v in raw.items()}
+            for queue, raw in zip(unique_queues, raw_list, strict=True)
+        }
+
+    def _prepare_submission(
         self,
         req: TaskSubmitRequest,
         *,
         identity: Identity,
+        route: tuple[str, str | None, str],
+        queue_cfg: dict[str, str],
+        now_ms: int,
         cron_occurrence: tuple[int, int] | None = None,
-        route: tuple[str, str | None, str] | None = None,
-    ) -> TaskSubmitResponse:
-        if route is None:
-            async with self.session_factory() as session:
-                route = await self.submission_route(req, identity, session)
+    ) -> _PreparedSubmission:
         queue, business_id, kind = route
-        queue_cfg = await self._read_queue_config(queue)
         if "max_retries" in req.model_fields_set:
             effective_max_retries = req.max_retries
         elif queue_cfg.get("default_max_retries"):
@@ -301,7 +384,6 @@ class TaskDispatcher:
         else:
             effective_lease_seconds = self.settings.default_lease_seconds
 
-        now_ms = _now_ms()
         task_id = uuid7(now_ms)
         scheduled = (
             req.run_at_ms if req.run_at_ms is not None else now_ms + req.delay_seconds * 1000
@@ -351,6 +433,51 @@ class TaskDispatcher:
             "max_retries": effective_max_retries,
             "requested_recipients": req.recipient_services or [],
         }
+        return _PreparedSubmission(
+            req=req,
+            queue=queue,
+            business_id=business_id,
+            kind=kind,
+            task_id=task_id,
+            now_ms=now_ms,
+            scheduled=scheduled,
+            scope_key=scope_key,
+            fields=fields,
+            row_fields=row_fields,
+        )
+
+    async def submit_task(
+        self,
+        req: TaskSubmitRequest,
+        *,
+        identity: Identity,
+        cron_occurrence: tuple[int, int] | None = None,
+        route: tuple[str, str | None, str] | None = None,
+    ) -> TaskSubmitResponse:
+        if route is None:
+            if self.metadata_cache is not None and self.metadata_cache.enabled:
+                route = await self.submission_route(req, identity, None)
+            else:
+                async with self.session_factory() as session:
+                    route = await self.submission_route(req, identity, session)
+        queue = route[0]
+        queue_cfg = await self._read_queue_config(queue)
+        prep = self._prepare_submission(
+            req,
+            identity=identity,
+            route=route,
+            queue_cfg=queue_cfg,
+            now_ms=_now_ms(),
+            cron_occurrence=cron_occurrence,
+        )
+        task_id = prep.task_id
+        business_id = prep.business_id
+        kind = prep.kind
+        now_ms = prep.now_ms
+        scheduled = prep.scheduled
+        scope_key = prep.scope_key
+        fields = prep.fields
+        row_fields = prep.row_fields
         if kind == "source":
             async with self.session_factory.begin() as session:
                 if scope_key:
@@ -429,20 +556,198 @@ class TaskDispatcher:
     async def submit_batch(
         self, items: list[TaskSubmitRequest], *, identity: Identity
     ) -> list[TaskSubmitResponse]:
-        async with self.session_factory() as session:
-            routes = [await self.submission_route(item, identity, session) for item in items]
-        responses = [
-            await self.submit_task(item, identity=identity, route=route)
+        if not items:
+            return []
+        if self.metadata_cache is not None and self.metadata_cache.enabled:
+            routes = [await self.submission_route(item, identity, None) for item in items]
+        else:
+            async with self.session_factory() as session:
+                routes = [await self.submission_route(item, identity, session) for item in items]
+
+        queue_cfgs = await self._read_queue_configs([route[0] for route in routes])
+        batch_now_ms = _now_ms()
+        prepared = [
+            self._prepare_submission(
+                item,
+                identity=identity,
+                route=route,
+                queue_cfg=queue_cfgs.get(route[0], {}),
+                now_ms=batch_now_ms,
+            )
             for item, route in zip(items, routes, strict=True)
         ]
+
+        responses: list[TaskSubmitResponse | None] = [None] * len(items)
+        source_indices = [idx for idx, p in enumerate(prepared) if p.kind == "source"]
+        normal_indices = [idx for idx, p in enumerate(prepared) if p.kind != "source"]
+
+        if source_indices:
+            first_by_scope: dict[str, int] = {}
+            intra_dup_of: dict[int, int] = {}
+            unique_source_indices: list[int] = []
+            for idx in source_indices:
+                sk = prepared[idx].scope_key
+                if sk:
+                    if sk in first_by_scope:
+                        intra_dup_of[idx] = first_by_scope[sk]
+                        continue
+                    first_by_scope[sk] = idx
+                unique_source_indices.append(idx)
+
+            created_source_indices: list[int] = []
+            existing_dup_indices: list[int] = []
+            existing_rows_map: dict[str, TaskRecord] = {}
+            scope_to_tid: dict[str, str] = {}
+
+            async with self.session_factory.begin() as session:
+                scoped_sources = [prepared[idx] for idx in unique_source_indices if prepared[idx].scope_key]
+                if scoped_sources:
+                    sub_values = [
+                        {"scope_key": p.scope_key, "task_id": p.task_id} for p in scoped_sources
+                    ]
+                    if session.get_bind().dialect.name == "mysql":
+                        stmt = mysql_insert(SourceSubmission).values(sub_values)
+                        stmt = stmt.on_duplicate_key_update(scope_key=SourceSubmission.scope_key)
+                    else:
+                        stmt = sqlite_insert(SourceSubmission).values(sub_values).on_conflict_do_nothing()
+                    await session.execute(stmt)
+
+                    scope_keys = [p.scope_key for p in scoped_sources if p.scope_key]
+                    sub_stmt = select(SourceSubmission).where(
+                        SourceSubmission.scope_key.in_(scope_keys)
+                    )
+                    if session.get_bind().dialect.name != "sqlite":
+                        sub_stmt = sub_stmt.with_for_update()
+                    sub_rows = (await session.scalars(sub_stmt)).all()
+                    scope_to_tid = {row.scope_key: row.task_id for row in sub_rows}
+
+                dup_task_ids: list[str] = []
+                for idx in unique_source_indices:
+                    p = prepared[idx]
+                    if p.scope_key and scope_to_tid.get(p.scope_key) != p.task_id:
+                        existing_dup_indices.append(idx)
+                        dup_task_ids.append(scope_to_tid[p.scope_key])
+                    else:
+                        created_source_indices.append(idx)
+
+                if dup_task_ids:
+                    task_conds = [TaskRecord.task_id.in_(dup_task_ids)]
+                    ts_list = [extract_uuid7_timestamp_ms(tid) for tid in dup_task_ids]
+                    if all(ts is not None for ts in ts_list):
+                        min_start, _ = day_bounds_utc_naive(
+                            min(ts for ts in ts_list if ts is not None)
+                        )
+                        _, max_end = day_bounds_utc_naive(
+                            max(ts for ts in ts_list if ts is not None)
+                        )
+                        task_conds.extend(
+                            [TaskRecord.created_at >= min_start, TaskRecord.created_at < max_end]
+                        )
+                    dup_rows = (await session.scalars(select(TaskRecord).where(*task_conds))).all()
+                    existing_rows_map = {r.task_id: r for r in dup_rows}
+
+                if created_source_indices:
+                    session.add_all(
+                        [TaskRecord(**prepared[idx].row_fields) for idx in created_source_indices]
+                    )
+
+            if created_source_indices:
+                proj_specs = [
+                    (
+                        prepared[idx].task_id,
+                        prepared[idx].queue,
+                        prepared[idx].req.priority,
+                        prepared[idx].now_ms,
+                        prepared[idx].scheduled,
+                        prepared[idx].fields,
+                        None,
+                        "project",
+                    )
+                    for idx in created_source_indices
+                ]
+                proj_results = await self._enqueue_tasks_pipeline(proj_specs)
+                for idx, (_, initial_status, _) in zip(
+                    created_source_indices, proj_results, strict=True
+                ):
+                    p = prepared[idx]
+                    TASKS_SUBMITTED.labels(queue=p.queue).inc()
+                    responses[idx] = TaskSubmitResponse(
+                        task_id=p.task_id,
+                        queue=p.queue,
+                        status=initial_status,
+                        deduplicated=False,
+                        task_kind=p.kind,
+                        business_id=p.business_id,
+                        task_type=p.req.task_type,
+                    )
+
+            for idx in existing_dup_indices:
+                p = prepared[idx]
+                assert p.scope_key is not None
+                orig = existing_rows_map[scope_to_tid[p.scope_key]]
+                responses[idx] = TaskSubmitResponse(
+                    task_id=orig.task_id,
+                    queue=orig.queue,
+                    status=orig.status,
+                    deduplicated=True,
+                    task_kind=p.kind,
+                    business_id=p.business_id,
+                    task_type=p.req.task_type,
+                )
+
+            for dup_idx, first_idx in intra_dup_of.items():
+                first_resp = responses[first_idx]
+                assert first_resp is not None
+                responses[dup_idx] = first_resp.model_copy(update={"deduplicated": True})
+
+        if normal_indices:
+            norm_specs = [
+                (
+                    prepared[idx].task_id,
+                    prepared[idx].queue,
+                    prepared[idx].req.priority,
+                    prepared[idx].now_ms,
+                    prepared[idx].scheduled,
+                    prepared[idx].fields,
+                    (
+                        self.redis_mgr.idemp_key(prepared[idx].scope_key)
+                        if prepared[idx].scope_key
+                        else None
+                    ),
+                    "submit",
+                )
+                for idx in normal_indices
+            ]
+            norm_results = await self._enqueue_tasks_pipeline(norm_specs)
+            created_rows: list[dict[str, Any]] = []
+            for idx, (tid, initial_status, created) in zip(
+                normal_indices, norm_results, strict=True
+            ):
+                p = prepared[idx]
+                if created:
+                    created_rows.append(p.row_fields)
+                    TASKS_SUBMITTED.labels(queue=p.queue).inc()
+                responses[idx] = TaskSubmitResponse(
+                    task_id=tid,
+                    queue=p.queue,
+                    status=initial_status,
+                    deduplicated=not created,
+                    task_kind=p.kind,
+                    business_id=p.business_id,
+                    task_type=p.req.task_type,
+                )
+            if created_rows:
+                await self.flusher.enqueue_many(created_rows)
+
+        final_responses = [r for r in responses if r is not None]
         log_event(
             logger,
             logging.DEBUG,
             "task_batch_submitted",
-            count=len(responses),
+            count=len(final_responses),
             service_name=identity.service_name,
         )
-        return responses
+        return final_responses
 
     def _worker_activity_json(
         self, req, identity: Identity, scopes, now_ms: int, ip: str | None
@@ -476,13 +781,17 @@ class TaskDispatcher:
         ip: str | None = None,
     ) -> list[PulledTask]:
         scopes = identity.queue_scopes("pull", req.queue)
-        async with self.session_factory() as session:
-            owner = await session.get(SubscriptionQueue, req.queue)
+        owner = await get_subscription_queue(
+            req.queue,
+            cache=self.metadata_cache,
+            session_factory=self.session_factory,
+        )
         if owner:
-            if owner.recipient_service != identity.service_name:
+            owner_business_id, owner_service = owner
+            if owner_service != identity.service_name:
                 raise forbidden()
             scopes = tuple(
-                g for g in scopes if not g.business_id or g.business_id == owner.business_id
+                g for g in scopes if not g.business_id or g.business_id == owner_business_id
             )
             if not scopes:
                 raise forbidden()
@@ -497,7 +806,7 @@ class TaskDispatcher:
             return []
         filters = [[g.business_id, g.task_type] for g in scopes]
         if owner:
-            filters = [[owner.business_id, g.task_type] for g in scopes]
+            filters = [[owner[0], g.task_type] for g in scopes]
         raw_results = await self.redis_mgr.get_script("pull")(
             keys=[
                 self.redis_mgr.ready_key(req.queue),
@@ -515,6 +824,7 @@ class TaskDispatcher:
                 self._worker_activity_json(req, identity, scopes, now_ms, ip),
                 "" if ["", ""] in filters else json.dumps(filters),
                 "1" if owner else "0",
+                max(req.batch_size * 10, 512),
             ],
         )
         if not raw_results:
@@ -548,38 +858,16 @@ class TaskDispatcher:
             artifacts = [ArtifactRef.model_validate(a) for a in artifacts_raw]
 
             if task_kind in ("source", "processing"):
-                ts_ms = extract_uuid7_timestamp_ms(tid)
-                async with self.session_factory() as session:
-                    conds = [
-                        TaskRecord.task_id == tid,
-                        TaskRecord.status.notin_(["SUCCEEDED", "DEAD"]),
-                        TaskRecord.lease_generation < lease_gen,
-                    ]
-                    if ts_ms is not None:
-                        day_start, day_end = day_bounds_utc_naive(ts_ms)
-                        conds.extend(
-                            [TaskRecord.created_at >= day_start, TaskRecord.created_at < day_end]
-                        )
-                    upd = (
-                        update(TaskRecord)
-                        .where(*conds)
-                        .values(
-                            status="RUNNING",
-                            worker_id=req.worker_id,
-                            worker_service=identity.service_name,
-                            pulled_at=now_ms,
-                            retry_count=int(row[4]),
-                            lease_generation=lease_gen,
-                        )
-                    )
-                    res = await session.execute(upd)
-                    await session.commit()
-                    if res.rowcount == 0:
-                        await self.redis_mgr.get_script("discard_lease")(
-                            keys=[self.redis_mgr.lease_key(queue), self.redis_mgr.task_key(tid)],
-                            args=[tid, lease_gen],
-                        )
-                        continue
+                await self.flusher.enqueue_running_state(
+                    {
+                        "task_id": tid,
+                        "worker_id": req.worker_id,
+                        "worker_service": identity.service_name,
+                        "pulled_at": now_ms,
+                        "retry_count": int(row[4]),
+                        "lease_generation": lease_gen,
+                    }
+                )
 
             tasks.append(
                 PulledTask(
@@ -617,9 +905,22 @@ class TaskDispatcher:
 
     async def _authorize_receipt(self, task_id: str, req, identity: Identity) -> tuple[dict, str]:
         identity.queue_scopes("pull", req.queue)
-        raw = await self.redis.hgetall(self.redis_mgr.task_key(task_id))
-        snapshot = {_decode(k): _decode(v) for k, v in raw.items()}
-        if snapshot:
+        auth_fields = (
+            "queue",
+            "business_id",
+            "task_type",
+            "collection_type",
+            "worker_service",
+            "recipient_service",
+            "task_kind",
+        )
+        raw_vals = await self.redis.hmget(self.redis_mgr.task_key(task_id), *auth_fields)
+        snapshot = {
+            field: _decode(val)
+            for field, val in zip(auth_fields, raw_vals, strict=True)
+            if val is not None
+        }
+        if snapshot and "queue" in snapshot:
             queue = snapshot["queue"]
             business = snapshot.get("business_id") or None
             task_type = snapshot.get("task_type") or snapshot.get("collection_type") or None
@@ -627,6 +928,7 @@ class TaskDispatcher:
             recipient = snapshot.get("recipient_service")
             kind = _task_kind(snapshot.get("task_kind", "normal"))
         else:
+            snapshot = {}
             async with self.session_factory() as session:
                 row = await self._find_task_record(session, task_id)
             if row is None:
@@ -781,6 +1083,7 @@ class TaskDispatcher:
 
         if kind == "normal":
             if snapshot:
+                full_snapshot = await self.redis.hgetall(self.redis_mgr.task_key(task_id))
                 result = int(
                     await self.redis_mgr.get_script("ack")(keys=keys, args=[*args, *ack_args, "0"])
                 )
@@ -789,7 +1092,7 @@ class TaskDispatcher:
                 )
                 if result == 1:
                     await self._enqueue_terminal_flush(
-                        task_id, snapshot, "SUCCEEDED", receipt, req.worker_id, now_ms
+                        task_id, full_snapshot, "SUCCEEDED", receipt, req.worker_id, now_ms
                     )
                     TASKS_ACKED.labels(queue=req.queue).inc()
             else:
@@ -849,9 +1152,12 @@ class TaskDispatcher:
                 now_ms = row.finished_at
             else:
                 if (
-                    row.status != "RUNNING"
-                    or row.worker_id != req.worker_id
-                    or row.lease_generation != req.lease_generation
+                    row.status == "DEAD"
+                    or row.lease_generation > req.lease_generation
+                    or (
+                        row.lease_generation == req.lease_generation
+                        and (row.status != "RUNNING" or row.worker_id != req.worker_id)
+                    )
                 ):
                     log_event(
                         logger,
@@ -866,8 +1172,6 @@ class TaskDispatcher:
                         reason="db_lease_mismatch",
                     )
                     raise HTTPException(409, "Task has no active lease for this execution")
-                if kind == "source":
-                    await lock_subscription_scope(session, row.business_id, row.task_type)
                 now_ms = _now_ms()
                 active = await self.redis_mgr.get_script("check_lease")(
                     keys=keys,
@@ -877,6 +1181,11 @@ class TaskDispatcher:
                     int(active), action="ack", task_id=task_id, req=req, identity=identity
                 )
                 row.status = "SUCCEEDED"
+                row.worker_id = req.worker_id
+                row.worker_service = identity.service_name
+                row.lease_generation = req.lease_generation
+                if row.pulled_at is None:
+                    row.pulled_at = now_ms
                 row.finished_at = now_ms
                 row.receipt = receipt
                 if kind == "processing":
@@ -971,9 +1280,9 @@ class TaskDispatcher:
             legacy = row.payload.get("_requested_recipients")
             requested = legacy if isinstance(legacy, list) else None
         recipients = await snapshot_recipients(
-            session, row.business_id, row.task_type, requested
+            session, row.business_id, row.task_type, requested, cache=self.metadata_cache
         )
-        cfg = await get_task_type(session, row.business_id, row.task_type)
+        cfg = await get_task_type(session, row.business_id, row.task_type, cache=self.metadata_cache)
         retention = cfg.artifact_retention_seconds if cfg else None
         row.completion_id = completion_id
         session.add(
@@ -1084,8 +1393,12 @@ class TaskDispatcher:
                 row = await self._find_task_record(session, task_id, lock=True)
                 if (
                     row is None
-                    or row.status != "RUNNING"
-                    or row.lease_generation != req.lease_generation
+                    or row.status in ("SUCCEEDED", "DEAD")
+                    or row.lease_generation > req.lease_generation
+                    or (
+                        row.lease_generation == req.lease_generation
+                        and (row.status != "RUNNING" or row.worker_id != req.worker_id)
+                    )
                 ):
                     log_event(
                         logger,
@@ -1101,6 +1414,9 @@ class TaskDispatcher:
                     )
                     raise HTTPException(409, "Task has no active lease for this execution")
                 outcome, retry_count, timestamp = await transition()
+                row.worker_id = req.worker_id
+                row.worker_service = identity.service_name
+                row.lease_generation = req.lease_generation
                 row.retry_count = retry_count
                 row.receipt = receipt
                 if outcome == "DEAD":
@@ -1110,10 +1426,13 @@ class TaskDispatcher:
                     row.status = "DELAYED"
                     row.scheduled_at = timestamp
         else:
+            full_snapshot = (
+                await self.redis.hgetall(self.redis_mgr.task_key(task_id)) if snapshot else {}
+            )
             outcome, retry_count, timestamp = await transition()
             if outcome == "DEAD":
                 await self._enqueue_terminal_flush(
-                    task_id, snapshot, "DEAD", receipt, req.worker_id, timestamp, retry_count
+                    task_id, full_snapshot, "DEAD", receipt, req.worker_id, timestamp, retry_count
                 )
         TASKS_NACKED.labels(queue=req.queue, outcome=outcome).inc()
         log_event(
@@ -1388,30 +1707,146 @@ class TaskDispatcher:
             ):
                 yield detail
 
-    async def get_queue_stats(self, queue: str, identity: Identity) -> QueueStatsResponse:
-        scopes = identity.queue_scopes("monitor", queue)
-        businesses = {g.business_id for g in scopes}
-        pipe = self.redis.pipeline(transaction=False)
-        if "" in businesses:
-            pipe.zcard(self.redis_mgr.ready_key(queue))
-            pipe.zcard(self.redis_mgr.lease_key(queue))
-            pipe.llen(self.redis_mgr.dlq_key(queue))
-            counts = await pipe.execute()
-        else:
-            pipe.zrange(self.redis_mgr.ready_key(queue), 0, -1)
-            pipe.zrange(self.redis_mgr.lease_key(queue), 0, -1)
-            pipe.lrange(self.redis_mgr.dlq_key(queue), 0, -1)
-            counts = [
-                sum([1 async for _ in self._scoped_details(ids, scopes, queue)])
-                for ids in await pipe.execute()
-            ]
+    async def _count_scoped_task_ids(
+        self, task_ids: list[Any], businesses: set[str], queue: str
+    ) -> int:
+        if not task_ids:
+            return 0
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for raw_tid in task_ids:
+            tid = _decode(raw_tid)
+            if tid not in seen:
+                seen.add(tid)
+                deduped.append(tid)
 
-        workers = await self.worker_activity(queue)
-        worker_count = sum(
+        count = 0
+        missing_tids: list[str] = []
+        chunk_size = 200
+        for start in range(0, len(deduped), chunk_size):
+            chunk = deduped[start : start + chunk_size]
+            async with self.redis.pipeline(transaction=False) as pipe:
+                for tid in chunk:
+                    pipe.hmget(self.redis_mgr.task_key(tid), "queue", "business_id")
+                rows = await pipe.execute()
+            for tid, vals in zip(chunk, rows, strict=True):
+                q_raw, biz_raw = vals[0], vals[1]
+                if q_raw is None:
+                    missing_tids.append(tid)
+                elif (
+                    _decode(q_raw) == queue
+                    and biz_raw is not None
+                    and _decode(biz_raw) in businesses
+                ):
+                    count += 1
+
+        if missing_tids:
+            async with self.session_factory() as session:
+                conds = [TaskRecord.task_id.in_(missing_tids)]
+                ts_list = [extract_uuid7_timestamp_ms(tid) for tid in missing_tids]
+                if all(ts is not None for ts in ts_list):
+                    min_start, _ = day_bounds_utc_naive(
+                        min(ts for ts in ts_list if ts is not None)
+                    )
+                    _, max_end = day_bounds_utc_naive(
+                        max(ts for ts in ts_list if ts is not None)
+                    )
+                    conds.extend(
+                        [TaskRecord.created_at >= min_start, TaskRecord.created_at < max_end]
+                    )
+                db_rows = (
+                    await session.execute(
+                        select(TaskRecord.queue, TaskRecord.business_id).where(*conds)
+                    )
+                ).all()
+                for row_queue, row_biz in db_rows:
+                    if row_queue == queue and row_biz in businesses:
+                        count += 1
+        return count
+
+    async def _queue_business_owners(self, queues: list[str]) -> dict[str, str | None]:
+        owners: dict[str, str | None] = {}
+        remaining: list[str] = []
+        for queue in queues:
+            sub_owner = await get_subscription_queue(
+                queue, cache=self.metadata_cache, session_factory=self.session_factory
+            )
+            if sub_owner is not None:
+                owners[queue] = sub_owner[0]
+            else:
+                remaining.append(queue)
+        if remaining:
+            async with self.session_factory() as session:
+                rows = (
+                    await session.execute(
+                        select(QueueRecord.queue, QueueRecord.business_id).where(
+                            QueueRecord.queue.in_(remaining)
+                        )
+                    )
+                ).all()
+                for q_name, biz_id in rows:
+                    owners[q_name] = biz_id
+            for queue in remaining:
+                owners.setdefault(queue, None)
+        return owners
+
+    @staticmethod
+    def _count_workers_for_queue(
+        workers: list[dict], queue: str, businesses: set[str]
+    ) -> int:
+        return sum(
             worker["queue"] == queue
             and ("" in businesses or bool(businesses.intersection(worker["business_ids"])))
             for worker in workers
         )
+
+    async def get_queue_stats(
+        self,
+        queue: str,
+        identity: Identity,
+        *,
+        _workers: list[dict] | None = None,
+        _owner_business: str | None = None,
+        _owner_resolved: bool = False,
+    ) -> QueueStatsResponse:
+        scopes = identity.queue_scopes("monitor", queue)
+        businesses = {g.business_id for g in scopes}
+        if "" in businesses:
+            use_fast_path = True
+            always_zero = False
+        else:
+            owner_biz = (
+                _owner_business
+                if _owner_resolved
+                else (await self._queue_business_owners([queue])).get(queue)
+            )
+            if owner_biz is not None:
+                use_fast_path = owner_biz in businesses
+                always_zero = not use_fast_path
+            else:
+                use_fast_path = False
+                always_zero = False
+
+        if always_zero:
+            counts = [0, 0, 0]
+        elif use_fast_path:
+            async with self.redis.pipeline(transaction=False) as pipe:
+                pipe.zcard(self.redis_mgr.ready_key(queue))
+                pipe.zcard(self.redis_mgr.lease_key(queue))
+                pipe.llen(self.redis_mgr.dlq_key(queue))
+                counts = await pipe.execute()
+        else:
+            async with self.redis.pipeline(transaction=False) as pipe:
+                pipe.zrange(self.redis_mgr.ready_key(queue), 0, -1)
+                pipe.zrange(self.redis_mgr.lease_key(queue), 0, -1)
+                pipe.lrange(self.redis_mgr.dlq_key(queue), 0, -1)
+                id_lists = await pipe.execute()
+            counts = [
+                await self._count_scoped_task_ids(ids, businesses, queue) for ids in id_lists
+            ]
+
+        workers = _workers if _workers is not None else await self.worker_activity(queue)
+        worker_count = self._count_workers_for_queue(workers, queue, businesses)
         return QueueStatsResponse(
             queue=queue,
             ready_count=counts[0],
@@ -1468,7 +1903,71 @@ class TaskDispatcher:
             if grant.queue:
                 candidates.add(grant.queue)
         allowed = sorted(q for q in candidates if any(not g.queue or g.queue == q for g in scopes))
-        return [await self.get_queue_stats(q, identity) for q in allowed]
+        if not allowed:
+            return []
+
+        all_workers = await self.worker_activity(None)
+        workers_by_queue: dict[str, list[dict]] = {}
+        for worker in all_workers:
+            workers_by_queue.setdefault(worker["queue"], []).append(worker)
+
+        owners = await self._queue_business_owners(allowed)
+        fast_queues: list[tuple[str, set[str]]] = []
+        fast_counts: dict[str, list[int]] = {}
+        shared_queues: list[str] = []
+
+        for q in allowed:
+            q_scopes = identity.queue_scopes("monitor", q)
+            businesses = {g.business_id for g in q_scopes}
+            owner_biz = owners.get(q)
+            if "" in businesses or (owner_biz is not None and owner_biz in businesses):
+                fast_queues.append((q, businesses))
+            elif owner_biz is not None:
+                fast_counts[q] = [0, 0, 0]
+            else:
+                shared_queues.append(q)
+
+        if fast_queues:
+            async with self.redis.pipeline(transaction=False) as pipe:
+                for q, _ in fast_queues:
+                    pipe.zcard(self.redis_mgr.ready_key(q))
+                    pipe.zcard(self.redis_mgr.lease_key(q))
+                    pipe.llen(self.redis_mgr.dlq_key(q))
+                raw_counts = await pipe.execute()
+            for idx, (q, _) in enumerate(fast_queues):
+                fast_counts[q] = [
+                    raw_counts[idx * 3],
+                    raw_counts[idx * 3 + 1],
+                    raw_counts[idx * 3 + 2],
+                ]
+
+        results: list[QueueStatsResponse] = []
+        for q in allowed:
+            q_workers = workers_by_queue.get(q, [])
+            if q in fast_counts:
+                q_scopes = identity.queue_scopes("monitor", q)
+                businesses = {g.business_id for g in q_scopes}
+                c = fast_counts[q]
+                results.append(
+                    QueueStatsResponse(
+                        queue=q,
+                        ready_count=c[0],
+                        running_count=c[1],
+                        dlq_count=c[2],
+                        worker_count=self._count_workers_for_queue(q_workers, q, businesses),
+                    )
+                )
+            else:
+                results.append(
+                    await self.get_queue_stats(
+                        q,
+                        identity,
+                        _workers=q_workers,
+                        _owner_business=owners.get(q),
+                        _owner_resolved=True,
+                    )
+                )
+        return results
 
     async def list_dlq(
         self, queue: str, limit: int, identity: Identity

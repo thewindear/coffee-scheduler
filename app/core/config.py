@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     mysql_dsn: str = "mysql+asyncmy://root:coffee_dev_password@127.0.0.1:3306/coffee_scheduler"
     db_pool_size: int = 20
     db_max_overflow: int = 20
+    db_pool_pre_ping: bool = False
+    db_pool_recycle_seconds: int = Field(default=1800, ge=0)
+    redis_max_connections: int = Field(default=200, ge=1)
+
+    metadata_cache_ttl_seconds: int = Field(default=15, ge=0)
+    metadata_cache_max_entries: int = Field(default=10000, ge=1)
 
     pump_interval_ms: int = 50
     pump_batch_size: int = 200
@@ -42,7 +48,8 @@ class Settings(BaseSettings):
     max_query_span_days: int = 7
 
     delivery_dispatch_interval_ms: int = 100
-    delivery_reconcile_interval_ms: int = 2000
+    delivery_reconcile_interval_ms: int = 30000
+    delivery_reconcile_window_hours: int = Field(default=24, ge=1)
     delivery_batch_size: int = 100
     default_artifact_retention_seconds: int = 604800
     default_e2e_timeout_seconds: int = 3600

@@ -97,8 +97,16 @@ async def access_app(tmp_path):
 
 
 async def admin(app, *args):
+    from app.admin import _invalidation_events
+
+    parsed = parser().parse_args(args)
     async with app.state.session_factory.begin() as session:
-        return await execute(session, parser().parse_args(args))
+        result = await execute(session, parsed)
+    cache = getattr(app.state, "metadata_cache", None)
+    if cache is not None:
+        for ev in _invalidation_events(parsed, result):
+            await cache.publish_invalidation(**ev)
+    return result
 
 
 async def identity(app, service, business=None, *, administrator=False):

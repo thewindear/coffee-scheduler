@@ -3,8 +3,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import AuthenticatedRoute, get_identity, get_session_factory
+from app.api.deps import AuthenticatedRoute, get_identity, get_metadata_cache, get_session_factory
 from app.core.access import Identity, forbidden
+from app.core.metadata_cache import MetadataCache
 from app.core.subscriptions import open_subscription, set_subscription_enabled
 from app.models.tables import ResultSubscription
 
@@ -89,6 +90,7 @@ async def create_subscription(
     req: SubscriptionCreateRequest,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> SubscriptionResponse:
     _require_admin(identity)
     async with session_factory.begin() as session:
@@ -106,7 +108,14 @@ async def create_subscription(
             if "different queue" in msg or "assigned to another" in msg:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=msg) from exc
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
-        return _row_to_response(row)
+        resp = _row_to_response(row)
+    if cache is not None:
+        await cache.publish_invalidation(
+            scope="subscription", business_id=req.business_id, task_type=req.task_type
+        )
+        await cache.publish_invalidation(scope="subscription_queue", queue=req.queue)
+        await cache.publish_invalidation(scope="service", service_name=req.recipient_service)
+    return resp
 
 
 @router.patch(
@@ -121,6 +130,7 @@ async def update_subscription(
     req: SubscriptionUpdateRequest,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> SubscriptionResponse:
     _require_admin(identity)
     async with session_factory.begin() as session:
@@ -138,4 +148,9 @@ async def update_subscription(
             if "does not exist" in msg:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg) from exc
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
-        return _row_to_response(row)
+        resp = _row_to_response(row)
+    if cache is not None:
+        await cache.publish_invalidation(
+            scope="subscription", business_id=business_id, task_type=task_type
+        )
+    return resp

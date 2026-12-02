@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import AuthenticatedRoute, get_identity, get_session_factory
+from app.api.deps import AuthenticatedRoute, get_identity, get_metadata_cache, get_session_factory
 from app.core.access import Identity, forbidden
 from app.core.delivery_config import (
     RecipientRule,
@@ -15,6 +15,7 @@ from app.core.delivery_config import (
     list_task_types,
     upsert_task_type,
 )
+from app.core.metadata_cache import MetadataCache
 from app.models.tables import TaskTypeConfigRecord
 
 router = APIRouter(
@@ -113,6 +114,7 @@ async def put_task_type_config(
     req: TaskTypeUpsertRequest,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> TaskTypeConfigResponse:
     _require_admin(identity)
     cfg = TaskTypeConfig(
@@ -132,7 +134,12 @@ async def put_task_type_config(
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return _row_to_response(row)
+        resp = _row_to_response(row)
+    if cache is not None:
+        await cache.publish_invalidation(
+            scope="task_type", business_id=business_id, task_type=task_type
+        )
+    return resp
 
 
 @router.delete("/{business_id}/{task_type}", response_model=TaskTypeDeleteResponse)
@@ -141,6 +148,7 @@ async def delete_task_type_config(
     task_type: str,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> TaskTypeDeleteResponse:
     _require_admin(identity)
     async with session_factory.begin() as session:
@@ -152,4 +160,8 @@ async def delete_task_type_config(
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+    if cache is not None:
+        await cache.publish_invalidation(
+            scope="task_type", business_id=business_id, task_type=task_type
+        )
     return TaskTypeDeleteResponse(business_id=business_id, task_type=task_type)

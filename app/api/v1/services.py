@@ -3,7 +3,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import AuthenticatedRoute, get_identity, get_session_factory
+from app.api.deps import AuthenticatedRoute, get_identity, get_metadata_cache, get_session_factory
 from app.api.v1.auth import GrantResponse
 from app.core.access import (
     Grant,
@@ -13,6 +13,7 @@ from app.core.access import (
     set_grant,
     validate_grant_scope,
 )
+from app.core.metadata_cache import MetadataCache
 from app.models.tables import (
     CronJob,
     ResultSubscription,
@@ -294,6 +295,7 @@ async def update_service(
     req: ServiceUpdateRequest,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> ServiceDetailResponse:
     _require_admin(identity)
     async with session_factory.begin() as session:
@@ -314,7 +316,10 @@ async def update_service(
                     )
             service.administrator = req.administrator
         await session.flush()
-        return await _build_service_detail(session, service)
+        detail = await _build_service_detail(session, service)
+    if cache is not None:
+        await cache.publish_invalidation(scope="service", service_name=service_name)
+    return detail
 
 
 @router.delete("/{service_name}", status_code=status.HTTP_204_NO_CONTENT)
@@ -322,6 +327,7 @@ async def delete_service(
     service_name: str,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> Response:
     _require_admin(identity)
     async with session_factory.begin() as session:
@@ -374,6 +380,8 @@ async def delete_service(
             delete(ServiceCredential).where(ServiceCredential.service_name == service_name)
         )
         await session.delete(service)
+    if cache is not None:
+        await cache.publish_invalidation(scope="service", service_name=service_name)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -408,12 +416,15 @@ async def issue_service_credential(
     service_name: str,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> CredentialIssueResponse:
     _require_admin(identity)
     async with session_factory.begin() as session:
         await _get_service_or_404(session, service_name, lock=True)
         credential_id, token = issue_credential(session, service_name)
-        return CredentialIssueResponse(credential_id=credential_id, token=token, revoked=False)
+    if cache is not None:
+        await cache.publish_invalidation(scope="credential", credential_id=credential_id)
+    return CredentialIssueResponse(credential_id=credential_id, token=token, revoked=False)
 
 
 @router.post(
@@ -425,6 +436,7 @@ async def revoke_service_credential(
     credential_id: str,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> CredentialResponse:
     _require_admin(identity)
     async with session_factory.begin() as session:
@@ -440,7 +452,9 @@ async def revoke_service_credential(
                 detail="Cannot revoke the credential currently in use",
             )
         cred.revoked = True
-        return CredentialResponse(credential_id=cred.credential_id, revoked=True)
+    if cache is not None:
+        await cache.publish_invalidation(scope="credential", credential_id=credential_id)
+    return CredentialResponse(credential_id=credential_id, revoked=True)
 
 
 @router.post(
@@ -453,6 +467,7 @@ async def add_service_grant(
     req: GrantMutationRequest,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> GrantResponse:
     _require_admin(identity)
     try:
@@ -467,6 +482,8 @@ async def add_service_grant(
             Grant(req.operation, req.business_id, req.queue, req.task_type),
             revoke=False,
         )
+    if cache is not None:
+        await cache.publish_invalidation(scope="service", service_name=service_name)
     return GrantResponse(
         operation=req.operation,
         business_id=req.business_id,
@@ -481,6 +498,7 @@ async def revoke_service_grant(
     req: GrantMutationRequest,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
 ) -> Response:
     _require_admin(identity)
     try:
@@ -495,4 +513,6 @@ async def revoke_service_grant(
             Grant(req.operation, req.business_id, req.queue, req.task_type),
             revoke=True,
         )
+    if cache is not None:
+        await cache.publish_invalidation(scope="service", service_name=service_name)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 
+from redis.asyncio import Redis
 from sqlalchemy import select
 
 from app.core.access import (
@@ -22,6 +23,7 @@ from app.core.delivery_config import (
     list_task_types,
     upsert_task_type,
 )
+from app.core.metadata_cache import publish_cache_invalidation
 from app.core.subscriptions import open_subscription, set_subscription_enabled
 from app.models.tables import (
     ResultSubscription,
@@ -198,12 +200,46 @@ async def execute(session, args):
     return subscription_view(row)
 
 
+def _invalidation_events(args, result) -> list[dict]:
+    command = args.command
+    if command in ("issue", "rotate") and isinstance(result, dict) and result.get("credential_id"):
+        return [{"scope": "credential", "credential_id": result["credential_id"]}]
+    if command == "revoke-credential":
+        return [{"scope": "credential", "credential_id": args.credential_id}]
+    if command in ("grant", "revoke-grant"):
+        return [{"scope": "service", "service_name": args.service}]
+    if command in ("upsert-task-type", "delete-task-type"):
+        return [{"scope": "task_type", "business_id": args.business, "task_type": args.task_type}]
+    if command == "open-subscription":
+        return [
+            {"scope": "subscription", "business_id": args.business, "task_type": args.task_type},
+            {"scope": "subscription_queue", "queue": args.queue},
+            {"scope": "service", "service_name": args.service},
+        ]
+    if command in ("disable-subscription", "enable-subscription"):
+        return [{"scope": "subscription", "business_id": args.business, "task_type": args.task_type}]
+    return []
+
+
 async def run(args):
     cfg = get_settings()
     engine = create_db_engine(cfg)
     try:
         async with create_session_factory(engine).begin() as session:
-            return await execute(session, args)
+            result = await execute(session, args)
+        events = _invalidation_events(args, result)
+        if events:
+            r_client = Redis.from_url(
+                cfg.redis_url,
+                decode_responses=False,
+                max_connections=cfg.redis_max_connections,
+            )
+            try:
+                for event in events:
+                    await publish_cache_invalidation(r_client, cfg.redis_key_prefix, event)
+            finally:
+                await r_client.aclose()
+        return result
     finally:
         await engine.dispose()
 

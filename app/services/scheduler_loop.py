@@ -17,7 +17,8 @@ from app.core.db import ensure_task_records_partitions
 from app.core.logging import log_event
 from app.core.metrics import TASKS_NACKED
 from app.core.redis_client import RedisLuaManager
-from app.models.tables import CronJob, ServiceIdentity
+from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms
+from app.models.tables import CronJob, ServiceIdentity, TaskRecord
 from app.schemas.tasks import TaskSubmitRequest
 from app.services.dispatcher import TERMINAL_PRUNE_FIELDS, TaskDispatcher, _decode, _task_kind
 from app.services.flusher import AsyncFlusher
@@ -73,6 +74,10 @@ class SchedulerEngine:
             return 0
         script = self.redis_mgr.get_script("reap_lease")
         reaped_total = 0
+        timeout_receipt = {
+            "error_code": "LEASE_TIMEOUT",
+            "error_message": "Worker lease expired without heartbeat or ack",
+        }
         for q_raw in queues:
             queue = _decode(q_raw)
             rows = await script(
@@ -87,31 +92,77 @@ class SchedulerEngine:
                     str(self.settings.delay_shard_count),
                 ],
             )
-            for row in rows or []:
+            if not rows:
+                continue
+
+            async with self.redis.pipeline(transaction=False) as pipe:
+                for row in rows:
+                    tid = _decode(row[0])
+                    outcome = _decode(row[1])
+                    if outcome == "DEAD":
+                        pipe.hgetall(self.redis_mgr.task_key(tid))
+                    else:
+                        pipe.hget(self.redis_mgr.task_key(tid), "task_kind")
+                meta_rows = await pipe.execute()
+
+            persistent_updates: dict[str, tuple[str, int, str, int, int, str | None]] = {}
+            normal_dead: list[tuple[str, dict[Any, Any], str, int]] = []
+            dead_tids: list[str] = []
+            events: list[tuple[str, str, str, int, str]] = []
+
+            for row, meta in zip(rows, meta_rows, strict=True):
                 reaped_total += 1
                 tid = _decode(row[0])
                 outcome = _decode(row[1])
-                TASKS_NACKED.labels(queue=queue, outcome=outcome).inc()
                 rc = int(_decode(row[2]))
                 wid = _decode(row[3]) or "unknown"
-                snapshot = await self.redis.hgetall(self.redis_mgr.task_key(tid))
-                decoded_snap = {_decode(k): _decode(v) for k, v in (snapshot or {}).items()}
-                task_kind = _task_kind(decoded_snap.get("task_kind", "normal"))
-                timeout_receipt = {
-                    "error_code": "LEASE_TIMEOUT",
-                    "error_message": "Worker lease expired without heartbeat or ack",
-                }
+                gen = int(row[4])
+                next_run_at = int(row[5])
+                svc = _decode(row[6]) or None
+
+                if outcome == "DEAD":
+                    snapshot = meta or {}
+                    raw_kind = snapshot.get(b"task_kind") or snapshot.get("task_kind")
+                    task_kind = _task_kind(_decode(raw_kind)) if raw_kind else "normal"
+                    dead_tids.append(tid)
+                else:
+                    snapshot = {}
+                    task_kind = _task_kind(_decode(meta)) if meta else "normal"
+
                 if task_kind in ("source", "processing"):
-                    async with self.session_factory.begin() as session:
-                        db_row = await self.dispatcher._find_task_record(session, tid, lock=True)
+                    persistent_updates[tid] = (outcome, rc, wid, gen, next_run_at, svc)
+                elif outcome == "DEAD":
+                    normal_dead.append((tid, snapshot, wid, rc))
+                events.append((tid, task_kind, outcome, rc, wid))
+
+            if persistent_updates:
+                async with self.session_factory.begin() as session:
+                    tids = list(persistent_updates.keys())
+                    conds = [TaskRecord.task_id.in_(tids)]
+                    ts_list = [extract_uuid7_timestamp_ms(tid) for tid in tids]
+                    if all(ts is not None for ts in ts_list):
+                        min_start, _ = day_bounds_utc_naive(
+                            min(ts for ts in ts_list if ts is not None)
+                        )
+                        _, max_end = day_bounds_utc_naive(
+                            max(ts for ts in ts_list if ts is not None)
+                        )
+                        conds.extend(
+                            [TaskRecord.created_at >= min_start, TaskRecord.created_at < max_end]
+                        )
+                    stmt = select(TaskRecord).where(*conds)
+                    if session.get_bind().dialect.name != "sqlite":
+                        stmt = stmt.with_for_update()
+                    db_rows = (await session.scalars(stmt)).all()
+                    for db_row in db_rows:
+                        outcome, rc, wid, gen, next_run_at, svc = persistent_updates[db_row.task_id]
                         if (
-                            db_row is not None
-                            and db_row.status not in ("SUCCEEDED", "DEAD")
-                            and db_row.lease_generation <= int(row[4])
+                            db_row.status not in ("SUCCEEDED", "DEAD")
+                            and db_row.lease_generation <= gen
                         ):
-                            db_row.lease_generation = int(row[4])
+                            db_row.lease_generation = gen
                             db_row.worker_id = wid
-                            db_row.worker_service = _decode(row[6]) or None
+                            db_row.worker_service = svc
                             db_row.retry_count = rc
                             db_row.receipt = timeout_receipt
                             if outcome == "DEAD":
@@ -119,19 +170,27 @@ class SchedulerEngine:
                                 db_row.finished_at = now_ms
                             else:
                                 db_row.status = "DELAYED"
-                                db_row.scheduled_at = int(row[5])
-                elif outcome == "DEAD":
-                    await self.dispatcher._enqueue_terminal_flush(
-                        tid,
-                        snapshot,
-                        "DEAD",
-                        timeout_receipt,
-                        wid,
-                        now_ms,
-                        retry_count=rc,
-                    )
-                if outcome == "DEAD":
-                    await self.redis.hdel(self.redis_mgr.task_key(tid), *TERMINAL_PRUNE_FIELDS)
+                                db_row.scheduled_at = next_run_at
+
+            for tid, snapshot, wid, rc in normal_dead:
+                await self.dispatcher._enqueue_terminal_flush(
+                    tid,
+                    snapshot,
+                    "DEAD",
+                    timeout_receipt,
+                    wid,
+                    now_ms,
+                    retry_count=rc,
+                )
+
+            if dead_tids:
+                async with self.redis.pipeline(transaction=False) as pipe:
+                    for tid in dead_tids:
+                        pipe.hdel(self.redis_mgr.task_key(tid), *TERMINAL_PRUNE_FIELDS)
+                    await pipe.execute()
+
+            for tid, task_kind, outcome, rc, wid in events:
+                TASKS_NACKED.labels(queue=queue, outcome=outcome).inc()
                 log_event(
                     logger,
                     logging.INFO,

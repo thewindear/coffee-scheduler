@@ -1,13 +1,16 @@
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, forbidden
 from app.models.tables import ResultSubscription, SubscriptionQueue, TaskTypeConfigRecord
+
+if TYPE_CHECKING:
+    from app.core.metadata_cache import MetadataCache
 
 
 class TaskTypeConflictError(ValueError):
@@ -67,18 +70,39 @@ def validate_recipients(cfg: TaskTypeConfig, requested: list[str] | None) -> Non
 
 
 async def get_task_type(
-    session: AsyncSession, business_id: str, task_type: str
+    session: AsyncSession | None,
+    business_id: str,
+    task_type: str,
+    *,
+    cache: "MetadataCache | None" = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> TaskTypeConfig | None:
-    row = await session.get(TaskTypeConfigRecord, (business_id, task_type))
-    if row is None:
-        return None
-    return record_to_task_type_config(row)
+    async def _load() -> TaskTypeConfig | None:
+        if session is not None:
+            row = await session.get(TaskTypeConfigRecord, (business_id, task_type))
+            return record_to_task_type_config(row) if row is not None else None
+        assert session_factory is not None
+        async with session_factory() as new_session:
+            row = await new_session.get(TaskTypeConfigRecord, (business_id, task_type))
+            return record_to_task_type_config(row) if row is not None else None
+
+    if cache is not None:
+        return await cache.get_task_type(business_id, task_type, _load)
+    return await _load()
 
 
 async def resolve_submission(
-    session: AsyncSession, identity: Identity, business_id: str | None, task_type: str
+    session: AsyncSession | None,
+    identity: Identity,
+    business_id: str | None,
+    task_type: str,
+    *,
+    cache: "MetadataCache | None" = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> TaskTypeConfig:
-    cfg = await get_task_type(session, business_id or "", task_type)
+    cfg = await get_task_type(
+        session, business_id or "", task_type, cache=cache, session_factory=session_factory
+    )
     if cfg is None:
         raise forbidden()
     identity.require("submit", business_id, cfg.queue, task_type)
@@ -86,9 +110,40 @@ async def resolve_submission(
 
 
 async def is_processing_queue(
-    session: AsyncSession, queue: str, *, exclude: tuple[str, str] | None = None
+    session: AsyncSession | None,
+    queue: str,
+    *,
+    exclude: tuple[str, str] | None = None,
+    cache: "MetadataCache | None" = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> bool:
-    rows = (await session.scalars(select(TaskTypeConfigRecord))).all()
+    if exclude is None and cache is not None:
+
+        async def _load_all() -> frozenset[str]:
+            if session is not None:
+                rows = (await session.scalars(select(TaskTypeConfigRecord.shared_grants))).all()
+            else:
+                assert session_factory is not None
+                async with session_factory() as new_session:
+                    rows = (
+                        await new_session.scalars(select(TaskTypeConfigRecord.shared_grants))
+                    ).all()
+            queues: set[str] = set()
+            for raw_grants in rows:
+                for raw_rule in raw_grants or []:
+                    rule = RecipientRule.model_validate(raw_rule)
+                    if rule.delivery_mode == "http":
+                        queues.add(rule.queue)
+            return frozenset(queues)
+
+        return queue in await cache.get_processing_queues(_load_all)
+
+    if session is not None:
+        rows = (await session.scalars(select(TaskTypeConfigRecord))).all()
+    else:
+        assert session_factory is not None
+        async with session_factory() as new_session:
+            rows = (await new_session.scalars(select(TaskTypeConfigRecord))).all()
     for row in rows:
         if exclude is not None and (row.business_id, row.task_type) == exclude:
             continue

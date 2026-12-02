@@ -683,6 +683,7 @@ async def test_4_4_kafka_migration_cutover_and_rollback(delivery_bundle, credent
         assert cfg is not None
         rule = cfg.default_services[0].model_copy(update={"step": "ingest-v2"})
         await upsert_task_type(session, cfg.model_copy(update={"default_services": [rule]}))
+    app.state.metadata_cache.invalidate_task_type("biz-goods", "product_link")
     t_rollback = await _submit_and_collect(4)
 
     # Run both dispatchers: t_old_backlog & t_rollback go to Kafka; t_http goes to HTTP!
