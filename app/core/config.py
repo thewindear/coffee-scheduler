@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     delivery_batch_size: int = 100
     default_artifact_retention_seconds: int = 604800
     default_e2e_timeout_seconds: int = 3600
+    max_event_depth: int = Field(default=8, ge=1, le=64)
 
     log_level: str = "INFO"
     log_format: str = "text"

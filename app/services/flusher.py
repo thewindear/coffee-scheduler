@@ -65,7 +65,7 @@ class AsyncFlusher:
             ):
                 merged[key] = rec
 
-        rows = [rec for rec in merged.values() if rec.get("task_kind", "normal") == "normal"]
+        rows = list(merged.values())
         if not rows:
             return
         FLUSHER_BATCH_HISTOGRAM.observe(len(rows))
@@ -88,7 +88,7 @@ class AsyncFlusher:
                 if dialect == "mysql":
                     stmt = mysql_insert(TaskRecord).values(rows)
                     incoming = stmt.inserted
-                    can_update = (TaskRecord.task_kind == "normal") & (
+                    can_update = (
                         (incoming.lease_generation > TaskRecord.lease_generation)
                         | (
                             (incoming.lease_generation == TaskRecord.lease_generation)
@@ -103,14 +103,8 @@ class AsyncFlusher:
                     updates.append(
                         (
                             "lease_generation",
-                            case(
-                                (
-                                    TaskRecord.task_kind == "normal",
-                                    func.greatest(
-                                        TaskRecord.lease_generation, incoming.lease_generation
-                                    ),
-                                ),
-                                else_=TaskRecord.lease_generation,
+                            func.greatest(
+                                TaskRecord.lease_generation, incoming.lease_generation
                             ),
                         )
                     )
@@ -123,8 +117,7 @@ class AsyncFlusher:
                             col: getattr(stmt.excluded, col)
                             for col in [*update_cols, "lease_generation"]
                         },
-                        where=(TaskRecord.task_kind == "normal")
-                        & (
+                        where=(
                             (stmt.excluded.lease_generation > TaskRecord.lease_generation)
                             | (
                                 (stmt.excluded.lease_generation == TaskRecord.lease_generation)

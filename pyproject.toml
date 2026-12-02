@@ -30,6 +30,9 @@ dev = [
     "aiosqlite>=0.20.0",
     "ruff>=0.7.0",
 ]
+browser-test = [
+    "playwright>=1.55,<2",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

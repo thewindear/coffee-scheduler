@@ -4,7 +4,7 @@ export interface Grant {
   operation: string
   business_id: string
   queue: string
-  task_type: string
+  event_type: string
 }
 
 export interface AuthMeResponse {

@@ -20,7 +20,7 @@ from app.core.redis_client import RedisLuaManager
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms
 from app.models.tables import CronJob, ServiceIdentity, TaskRecord
 from app.schemas.tasks import TaskSubmitRequest
-from app.services.dispatcher import TERMINAL_PRUNE_FIELDS, TaskDispatcher, _decode, _task_kind
+from app.services.dispatcher import TERMINAL_PRUNE_FIELDS, TaskDispatcher, _decode
 from app.services.flusher import AsyncFlusher
 
 logger = logging.getLogger(__name__)
@@ -102,13 +102,13 @@ class SchedulerEngine:
                     if outcome == "DEAD":
                         pipe.hgetall(self.redis_mgr.task_key(tid))
                     else:
-                        pipe.hget(self.redis_mgr.task_key(tid), "task_kind")
+                        pipe.hget(self.redis_mgr.task_key(tid), "trigger_event_id")
                 meta_rows = await pipe.execute()
 
             persistent_updates: dict[str, tuple[str, int, str, int, int, str | None]] = {}
-            normal_dead: list[tuple[str, dict[Any, Any], str, int]] = []
+            standalone_dead: list[tuple[str, dict[Any, Any], str, int]] = []
             dead_tids: list[str] = []
-            events: list[tuple[str, str, str, int, str]] = []
+            events: list[tuple[str, str, int, str]] = []
 
             for row, meta in zip(rows, meta_rows, strict=True):
                 reaped_total += 1
@@ -122,18 +122,18 @@ class SchedulerEngine:
 
                 if outcome == "DEAD":
                     snapshot = meta or {}
-                    raw_kind = snapshot.get(b"task_kind") or snapshot.get("task_kind")
-                    task_kind = _task_kind(_decode(raw_kind)) if raw_kind else "normal"
+                    raw_ev = snapshot.get(b"trigger_event_id") or snapshot.get("trigger_event_id")
+                    has_trigger_event = bool(raw_ev)
                     dead_tids.append(tid)
                 else:
                     snapshot = {}
-                    task_kind = _task_kind(_decode(meta)) if meta else "normal"
+                    has_trigger_event = bool(meta)
 
-                if task_kind in ("source", "processing"):
+                if has_trigger_event:
                     persistent_updates[tid] = (outcome, rc, wid, gen, next_run_at, svc)
                 elif outcome == "DEAD":
-                    normal_dead.append((tid, snapshot, wid, rc))
-                events.append((tid, task_kind, outcome, rc, wid))
+                    standalone_dead.append((tid, snapshot, wid, rc))
+                events.append((tid, outcome, rc, wid))
 
             if persistent_updates:
                 async with self.session_factory.begin() as session:
@@ -172,7 +172,7 @@ class SchedulerEngine:
                                 db_row.status = "DELAYED"
                                 db_row.scheduled_at = next_run_at
 
-            for tid, snapshot, wid, rc in normal_dead:
+            for tid, snapshot, wid, rc in standalone_dead:
                 await self.dispatcher._enqueue_terminal_flush(
                     tid,
                     snapshot,
@@ -189,7 +189,7 @@ class SchedulerEngine:
                         pipe.hdel(self.redis_mgr.task_key(tid), *TERMINAL_PRUNE_FIELDS)
                     await pipe.execute()
 
-            for tid, task_kind, outcome, rc, wid in events:
+            for tid, outcome, rc, wid in events:
                 TASKS_NACKED.labels(queue=queue, outcome=outcome).inc()
                 log_event(
                     logger,
@@ -197,7 +197,6 @@ class SchedulerEngine:
                     "lease_reaped",
                     task_id=tid,
                     queue=queue,
-                    task_kind=task_kind,
                     outcome=outcome,
                     retry_count=rc,
                     worker_id=wid,
@@ -209,7 +208,6 @@ class SchedulerEngine:
                         "task_dead",
                         task_id=tid,
                         queue=queue,
-                        task_kind=task_kind,
                         worker_id=wid,
                         retry_count=rc,
                         reason="lease_timeout",

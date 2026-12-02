@@ -16,10 +16,11 @@ from app.api.deps import require_metrics
 from app.api.v1.auth import router as auth_router
 from app.api.v1.cron_jobs import router as cron_router
 from app.api.v1.deliveries import router as deliveries_router
+from app.api.v1.event_types import router as event_types_router
+from app.api.v1.events import router as events_router
 from app.api.v1.queues import router as queues_router
 from app.api.v1.services import router as services_router
 from app.api.v1.subscriptions import router as subscriptions_router
-from app.api.v1.task_types import router as task_types_router
 from app.api.v1.tasks import router as tasks_router
 from app.api.v1.workers import router as workers_router
 from app.core.config import Settings, get_settings
@@ -181,11 +182,12 @@ def create_app(
     application.add_middleware(ProxyHeadersMiddleware, trusted_hosts=cfg.trusted_proxy_ips)
     application.include_router(auth_router)
     application.include_router(workers_router)
-    application.include_router(task_types_router)
+    application.include_router(event_types_router)
     application.include_router(subscriptions_router)
     application.include_router(services_router)
     application.include_router(queues_router)
     application.include_router(tasks_router)
+    application.include_router(events_router)
     application.include_router(cron_router)
     application.include_router(deliveries_router)
     Instrumentator().add(_DEFAULT_INSTRUMENTATION).instrument(application).expose(

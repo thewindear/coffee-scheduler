@@ -9,11 +9,11 @@ from e2e_tests.conftest import seed_service
 from e2e_tests.helpers import (
     create_cron_job,
     create_subscription,
+    emit_and_dispatch,
     read_frontend_file,
     run_node_json,
-    seed_source_and_dispatch,
     strip_ts_comments,
-    upsert_task_type,
+    upsert_event_type,
 )
 
 pytestmark = pytest.mark.tier2
@@ -247,12 +247,11 @@ async def test_f13_rbac_unauth_401_and_owner_submit_check_and_processing_queue_b
         assert (await anon_client.delete("/api/v1/cron-jobs/1")).status_code == 401
 
     await seed_service(app, "proc-rec")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-c",
         "c.type",
-        queue="q-c-src",
-        delivery_enabled=True,
+        enabled=True,
         shared_grants=[
             {
                 "recipient_service": "proc-rec",
@@ -266,7 +265,7 @@ async def test_f13_rbac_unauth_401_and_owner_submit_check_and_processing_queue_b
     await create_subscription(
         client,
         business_id="biz-c",
-        task_type="c.type",
+        event_type="c.type",
         recipient_service="proc-rec",
         step="s2",
         queue="q-c-sub",
@@ -388,7 +387,7 @@ def test_f13_frontend_update_cron_job_preserves_falsy_and_strips_null_in_node():
 
 
 # ---------------------------------------------------------------------------
-# F14: Task Types Admin API (`web/src/api/task-types.ts`) — 6 tests
+# F14: Task Types Admin API (`web/src/api/event-types.ts`) — 6 tests
 # ---------------------------------------------------------------------------
 
 
@@ -396,10 +395,9 @@ async def test_f14_upsert_request_extra_forbid_and_field_boundaries(app_bundle):
     _, client, _, _ = app_bundle
 
     r_min = await client.put(
-        "/api/v1/admin/task-types/biz-bva/t.min",
+        "/api/v1/admin/event-types/biz-bva/t.min",
         json={
-            "queue": "q",
-            "delivery_enabled": True,
+            "enabled": True,
             "artifact_retention_seconds": 1,
             "e2e_timeout_seconds": 1,
             "default_services": [
@@ -421,10 +419,9 @@ async def test_f14_upsert_request_extra_forbid_and_field_boundaries(app_bundle):
     assert r_min.json()["default_services"][0]["enabled"] is False
 
     r_max = await client.put(
-        "/api/v1/admin/task-types/biz-bva/t.max",
+        "/api/v1/admin/event-types/biz-bva/t.max",
         json={
-            "queue": "q" * 64,
-            "delivery_enabled": True,
+            "enabled": True,
             "default_services": [
                 {
                     "recipient_service": "k-on",
@@ -471,7 +468,7 @@ async def test_f14_upsert_request_extra_forbid_and_field_boundaries(app_bundle):
         },
     ]
     for bad in invalid_bodies:
-        resp = await client.put("/api/v1/admin/task-types/biz-bva/t.bad", json=bad)
+        resp = await client.put("/api/v1/admin/event-types/biz-bva/t.bad", json=bad)
         assert resp.status_code == 422, f"Expected 422 for {bad}, got {resp.status_code}"
 
 
@@ -482,9 +479,8 @@ async def test_f14_duplicate_recipient_step_and_kafka_enabled_validation_400(app
 
     # (a) Duplicate (svc-a, s1) across default_services and shared_grants
     r_cross_dup = await client.put(
-        "/api/v1/admin/task-types/biz-v/t.dup1",
+        "/api/v1/admin/event-types/biz-v/t.dup1",
         json={
-            "queue": "q-v1",
             "default_services": [
                 {
                     "recipient_service": "svc-a",
@@ -512,9 +508,8 @@ async def test_f14_duplicate_recipient_step_and_kafka_enabled_validation_400(app
 
     # (b) Duplicate (svc-b, s2) within shared_grants
     r_intra_dup = await client.put(
-        "/api/v1/admin/task-types/biz-v/t.dup2",
+        "/api/v1/admin/event-types/biz-v/t.dup2",
         json={
-            "queue": "q-v2",
             "shared_grants": [
                 {"recipient_service": "svc-b", "step": "s2", "queue": "q-h2a", "delivery_mode": "http"},
                 {"recipient_service": "svc-b", "step": "s2", "queue": "q-h2b", "delivery_mode": "http"},
@@ -530,9 +525,8 @@ async def test_f14_duplicate_recipient_step_and_kafka_enabled_validation_400(app
         {"kafka_topic": "top", "kafka_handoff_confirmed": False},
     ):
         r_k = await client.put(
-            "/api/v1/admin/task-types/biz-v/t.kbad",
+            "/api/v1/admin/event-types/biz-v/t.kbad",
             json={
-                "queue": "q-vk",
                 "default_services": [
                     {
                         "recipient_service": "svc-a",
@@ -550,16 +544,15 @@ async def test_f14_duplicate_recipient_step_and_kafka_enabled_validation_400(app
 
     # (d) HTTP inside default_services forbidden
     r_http_def = await client.put(
-        "/api/v1/admin/task-types/biz-v/t.httpdef",
+        "/api/v1/admin/event-types/biz-v/t.httpdef",
         json={
-            "queue": "q-vh",
             "default_services": [
                 {"recipient_service": "svc-a", "step": "s1", "queue": "q-h", "delivery_mode": "http"}
             ],
         },
     )
     assert r_http_def.status_code == 400
-    assert "subscription CLI" in r_http_def.json()["detail"]
+    assert "subscription API" in r_http_def.json()["detail"]
 
 
 async def test_f14_queue_conflict_matrix_returns_409_and_self_update_returns_200(app_bundle):
@@ -569,12 +562,11 @@ async def test_f14_queue_conflict_matrix_returns_409_and_self_update_returns_200
     await seed_service(app, "svc-2")
     await seed_service(app, "svc-sub")
 
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-c",
         "t1",
-        queue="q-src-1",
-        delivery_enabled=True,
+        enabled=True,
         shared_grants=[
             {
                 "recipient_service": "svc-r",
@@ -588,54 +580,23 @@ async def test_f14_queue_conflict_matrix_returns_409_and_self_update_returns_200
     await create_subscription(
         client,
         business_id="biz-c",
-        task_type="t1",
+        event_type="t1",
         recipient_service="svc-sub",
         step="s2",
         queue="q-sub-1",
     )
 
-    # (a) t2 source queue collides with SubscriptionQueue
-    assert (
-        await client.put("/api/v1/admin/task-types/biz-c/t2", json={"queue": "q-sub-1"})
-    ).status_code == 409
-
-    # (b) t2 source queue collides with t1 shared_grants HTTP queue
-    assert (
-        await client.put("/api/v1/admin/task-types/biz-c/t2", json={"queue": "q-proc-1"})
-    ).status_code == 409
-
-    # (c) t2 shared_grants HTTP queue == t2 source queue (self-collision)
-    assert (
-        await client.put(
-            "/api/v1/admin/task-types/biz-c/t2",
-            json={
-                "queue": "q-self",
-                "shared_grants": [
-                    {"recipient_service": "svc-1", "step": "s1", "queue": "q-self", "delivery_mode": "http"}
-                ],
-            },
-        )
-    ).status_code == 409
-
-    # (d) t2 shared_grants HTTP queue collides with t1 source queue
-    assert (
-        await client.put(
-            "/api/v1/admin/task-types/biz-c/t2",
-            json={
-                "queue": "q-src-2",
-                "shared_grants": [
-                    {"recipient_service": "svc-1", "step": "s1", "queue": "q-src-1", "delivery_mode": "http"}
-                ],
-            },
-        )
-    ).status_code == 409
+    for occupied_queue in ("q-sub-1", "q-proc-1"):
+        conflict = await client.put("/api/v1/admin/event-types/biz-c/t2", json={
+            "shared_grants": [{"recipient_service": "svc-1", "step": "s1", "queue": occupied_queue}],
+        })
+        assert conflict.status_code == 409
 
     # (e) Two shared_grants HTTP rules on same task type sharing queue across different services
     assert (
         await client.put(
-            "/api/v1/admin/task-types/biz-c/t2",
+            "/api/v1/admin/event-types/biz-c/t2",
             json={
-                "queue": "q-src-2",
                 "shared_grants": [
                     {"recipient_service": "svc-1", "step": "s1", "queue": "q-shared-x", "delivery_mode": "http"},
                     {"recipient_service": "svc-2", "step": "s1", "queue": "q-shared-x", "delivery_mode": "http"},
@@ -646,10 +607,9 @@ async def test_f14_queue_conflict_matrix_returns_409_and_self_update_returns_200
 
     # (f) Idempotent self-update of t1 returns 200
     self_ok = await client.put(
-        "/api/v1/admin/task-types/biz-c/t1",
+        "/api/v1/admin/event-types/biz-c/t1",
         json={
-            "queue": "q-src-1",
-            "delivery_enabled": True,
+            "enabled": True,
             "shared_grants": [
                 {
                     "recipient_service": "svc-r",
@@ -670,16 +630,16 @@ async def test_f14_get_and_delete_missing_404_and_disabled_subscription_blocks_d
     app, client, _, _ = app_bundle
     await seed_service(app, "sub-prot")
 
-    assert (await client.get("/api/v1/admin/task-types/missing-biz/missing-type")).status_code == 404
+    assert (await client.get("/api/v1/admin/event-types/missing-biz/missing-type")).status_code == 404
     assert (
-        await client.delete("/api/v1/admin/task-types/missing-biz/missing-type")
+        await client.delete("/api/v1/admin/event-types/missing-biz/missing-type")
     ).status_code == 404
 
-    await upsert_task_type(client, "biz-p", "t.sub", queue="q-p-src", delivery_enabled=True)
+    await upsert_event_type(client, "biz-p", "t.sub", enabled=True)
     await create_subscription(
         client,
         business_id="biz-p",
-        task_type="t.sub",
+        event_type="t.sub",
         recipient_service="sub-prot",
         step="s1",
         queue="q-p-sub",
@@ -691,9 +651,9 @@ async def test_f14_get_and_delete_missing_404_and_disabled_subscription_blocks_d
     assert patched.status_code == 200
     assert patched.json()["enabled"] is False
 
-    blocked = await client.delete("/api/v1/admin/task-types/biz-p/t.sub")
+    blocked = await client.delete("/api/v1/admin/event-types/biz-p/t.sub")
     assert blocked.status_code == 409
-    assert "Cannot delete task type while subscriptions exist" in blocked.json()["detail"]
+    assert "Cannot delete event type while subscriptions exist" in blocked.json()["detail"]
 
 
 async def test_f14_non_admin_with_all_grants_gets_403_and_unauth_gets_401(app_bundle):
@@ -719,22 +679,22 @@ async def test_f14_non_admin_with_all_grants_gets_403_and_unauth_gets_401(app_bu
         administrator=False,
     )
 
-    assert (await client.get("/api/v1/admin/task-types", headers={"Authorization": ""})).status_code == 401
-    assert (await client.get("/api/v1/admin/task-types", headers=non_admin)).status_code == 403
-    assert (await client.get("/api/v1/admin/task-types/b/t", headers=non_admin)).status_code == 403
+    assert (await client.get("/api/v1/admin/event-types", headers={"Authorization": ""})).status_code == 401
+    assert (await client.get("/api/v1/admin/event-types", headers=non_admin)).status_code == 403
+    assert (await client.get("/api/v1/admin/event-types/b/t", headers=non_admin)).status_code == 403
     assert (
-        await client.put("/api/v1/admin/task-types/b/t", headers=non_admin, json={"queue": "q"})
+        await client.put("/api/v1/admin/event-types/b/t", headers=non_admin, json={})
     ).status_code == 403
-    assert (await client.delete("/api/v1/admin/task-types/b/t", headers=non_admin)).status_code == 403
+    assert (await client.delete("/api/v1/admin/event-types/b/t", headers=non_admin)).status_code == 403
 
 
-def test_f14_frontend_task_types_api_encodes_special_segments_in_node():
+def test_f14_frontend_event_types_api_encodes_special_segments_in_node():
     res = run_node_json(
         """
         const fs = require('fs');
         const path = require('path');
         const ts = require('typescript');
-        const src = fs.readFileSync(path.join(process.cwd(), 'src/api/task-types.ts'), 'utf8');
+        const src = fs.readFileSync(path.join(process.cwd(), 'src/api/event-types.ts'), 'utf8');
         const compiled = ts.transpileModule(src, {
           compilerOptions: {
             module: ts.ModuleKind.CommonJS,
@@ -759,9 +719,9 @@ def test_f14_frontend_task_types_api_encodes_special_segments_in_node():
         new Function('exports', 'require', 'module', compiled)(mod.exports, customRequire, mod);
 
         (async () => {
-          await mod.exports.getTaskType('biz/1', 'type a+b');
-          await mod.exports.upsertTaskType('biz/1', 'type a+b', { queue: 'q1' });
-          await mod.exports.deleteTaskType('biz/1', 'type a+b');
+          await mod.exports.getEventType('biz/1', 'type a+b');
+          await mod.exports.upsertEventType('biz/1', 'type a+b', { queue: 'q1' });
+          await mod.exports.deleteEventType('biz/1', 'type a+b');
           console.log(JSON.stringify({ calls }));
         })().catch((err) => {
           console.error(err);
@@ -769,7 +729,7 @@ def test_f14_frontend_task_types_api_encodes_special_segments_in_node():
         });
         """
     )
-    expected = "/api/v1/admin/task-types/biz%2F1/type%20a%2Bb"
+    expected = "/api/v1/admin/event-types/biz%2F1/type%20a%2Bb"
     assert [c["url"] for c in res["calls"]] == [expected, expected, expected]
 
 
@@ -783,12 +743,12 @@ async def test_f15_create_and_patch_schema_bounds_and_extra_forbid(app_bundle):
 
     await seed_service(app, "r")
     await seed_service(app, "r" * 64)
-    await upsert_task_type(client, "b", "t", queue="q-s1", delivery_enabled=True)
-    await upsert_task_type(client, "b" * 64, "t" * 64, queue="q-s64", delivery_enabled=True)
+    await upsert_event_type(client, "b", "t", enabled=True)
+    await upsert_event_type(client, "b" * 64, "t" * 64, enabled=True)
 
     r_min = await client.post(
         "/api/v1/admin/subscriptions",
-        json={"business_id": "b", "task_type": "t", "recipient_service": "r", "step": "s", "queue": "q"},
+        json={"business_id": "b", "event_type": "t", "recipient_service": "r", "step": "s", "queue": "q"},
     )
     assert r_min.status_code == 201
 
@@ -796,7 +756,7 @@ async def test_f15_create_and_patch_schema_bounds_and_extra_forbid(app_bundle):
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "b" * 64,
-            "task_type": "t" * 64,
+            "event_type": "t" * 64,
             "recipient_service": "r" * 64,
             "step": "s" * 64,
             "queue": "k" * 64,
@@ -806,12 +766,12 @@ async def test_f15_create_and_patch_schema_bounds_and_extra_forbid(app_bundle):
 
     base = {
         "business_id": "b",
-        "task_type": "t",
+        "event_type": "t",
         "recipient_service": "r",
         "step": "s2",
         "queue": "q2",
     }
-    for field in ("business_id", "task_type", "recipient_service", "step", "queue"):
+    for field in ("business_id", "event_type", "recipient_service", "step", "queue"):
         assert (
             await client.post("/api/v1/admin/subscriptions", json={**base, field: ""})
         ).status_code == 422
@@ -834,13 +794,13 @@ async def test_f15_slash_in_recipient_or_step_returns_400_and_missing_patch_retu
     app, client, _, _ = app_bundle
     await seed_service(app, "svc/a")
     await seed_service(app, "svc-ok")
-    await upsert_task_type(client, "biz", "type", queue="q-sl", delivery_enabled=True)
+    await upsert_event_type(client, "biz", "type", enabled=True)
 
     r1 = await client.post(
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz",
-            "task_type": "type",
+            "event_type": "type",
             "recipient_service": "svc/a",
             "step": "step1",
             "queue": "q-sl1",
@@ -853,7 +813,7 @@ async def test_f15_slash_in_recipient_or_step_returns_400_and_missing_patch_retu
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz",
-            "task_type": "type",
+            "event_type": "type",
             "recipient_service": "svc-ok",
             "step": "step/1",
             "queue": "q-sl2",
@@ -876,11 +836,11 @@ async def test_f15_idempotent_repost_201_vs_different_queue_409_and_same_service
     app, client, _, _ = app_bundle
     await seed_service(app, "svc-a")
     await seed_service(app, "svc-b")
-    await upsert_task_type(client, "biz", "t1", queue="q-src", delivery_enabled=True)
+    await upsert_event_type(client, "biz", "t1", enabled=True)
 
     payload = {
         "business_id": "biz",
-        "task_type": "t1",
+        "event_type": "t1",
         "recipient_service": "svc-a",
         "step": "s1",
         "queue": "q-a",
@@ -905,22 +865,22 @@ async def test_f15_idempotent_repost_201_vs_different_queue_409_and_same_service
     )
     assert other_svc_reuse.status_code == 409
 
-    src_q_conflict = await client.post(
+    new_route = await client.post(
         "/api/v1/admin/subscriptions",
         json={**payload, "recipient_service": "svc-b", "queue": "q-src"},
     )
-    assert src_q_conflict.status_code == 409
+    assert new_route.status_code == 201
 
 
 async def test_f15_subscription_auto_grants_pull_and_re_enable_resumes_future_dispatch(app_bundle):
     app, client, _, _ = app_bundle
     _, rec_headers = await seed_service(app, "sub-rec")
-    await upsert_task_type(client, "biz", "t.tog", queue="q-tog-src", delivery_enabled=True)
+    await upsert_event_type(client, "biz", "t.tog", enabled=True)
 
     await create_subscription(
         client,
         business_id="biz",
-        task_type="t.tog",
+        event_type="t.tog",
         recipient_service="sub-rec",
         step="st1",
         queue="q-tog",
@@ -942,16 +902,14 @@ async def test_f15_subscription_auto_grants_pull_and_re_enable_resumes_future_di
     assert off.status_code == 200
     assert off.json()["enabled"] is False
 
-    s_off = await seed_source_and_dispatch(
+    s_off = await emit_and_dispatch(
         app,
         client,
-        task_type="t.tog",
+        event_type="t.tog",
         business_id="biz",
-        priority=8,
-        batch_size=1,
     )
     assert s_off["dispatched_count"] == 0
-    assert (await client.get(f"/api/v1/tasks/{s_off['task_id']}/deliveries")).json()["deliveries"] == []
+    assert (await client.get(f"/api/v1/events/{s_off['event_id']}/deliveries")).json()["deliveries"] == []
 
     # Re-enable -> 1 dispatch delivered and pullable
     on = await client.patch(
@@ -961,13 +919,11 @@ async def test_f15_subscription_auto_grants_pull_and_re_enable_resumes_future_di
     assert on.status_code == 200
     assert on.json()["enabled"] is True
 
-    s_on = await seed_source_and_dispatch(
+    s_on = await emit_and_dispatch(
         app,
         client,
-        task_type="t.tog",
+        event_type="t.tog",
         business_id="biz",
-        priority=8,
-        batch_size=1,
     )
     assert s_on["dispatched_count"] == 1
     pulled = await client.post(
@@ -1005,7 +961,7 @@ async def test_f15_non_admin_403_and_unauth_401_on_all_subscription_endpoints(ap
             headers=non_admin,
             json={
                 "business_id": "b",
-                "task_type": "t",
+                "event_type": "t",
                 "recipient_service": "s",
                 "step": "st",
                 "queue": "q",
@@ -1329,12 +1285,12 @@ def test_f16_cron_jobs_payload_json_validation_in_node():
 
 
 # ---------------------------------------------------------------------------
-# F17: Task Types Config Page (`/admin/task-types`) — 6 tests
+# F17: Task Types Config Page (`/admin/event-types`) — 6 tests
 # ---------------------------------------------------------------------------
 
 
 def test_f17_recipient_rules_editor_json_normalization_boundaries_in_node():
-    editor_src = read_frontend_file("src/features/task-types/RecipientRulesEditor.tsx")
+    editor_src = read_frontend_file("src/features/event-types/RecipientRulesEditor.tsx")
     fn_src = _extract_ts_function(editor_src, "normalizeRulesArray")
 
     res = run_node_json(
@@ -1374,8 +1330,8 @@ def test_f17_recipient_rules_editor_json_normalization_boundaries_in_node():
     assert res["kafkaValid"]["rules"][0]["enabled"] is True
 
 
-def test_f17_task_type_drawer_key_segment_and_positive_int_validation_boundaries():
-    drawer_src = read_frontend_file("src/features/task-types/TaskTypeDrawer.tsx")
+def test_f17_event_type_drawer_key_segment_and_positive_int_validation_boundaries():
+    drawer_src = read_frontend_file("src/features/event-types/EventTypeDrawer.tsx")
     fn_src = _extract_ts_function(drawer_src, "parseOptionalPositiveInt")
 
     res = run_node_json(
@@ -1414,15 +1370,15 @@ def test_f17_task_type_drawer_key_segment_and_positive_int_validation_boundaries
     assert "type.includes('/')" in stripped
     assert "biz === '.'" in stripped and "biz === '..'" in stripped
     assert "type === '.'" in stripped and "type === '..'" in stripped
-    assert "!q || q.length > 64" in stripped
+    assert "tt-queue" not in stripped
     assert "disabled={upsertMutation.isPending || !defaultJsonValid || !sharedJsonValid}" in stripped
 
 
-async def test_f17_task_type_drawer_duplicate_and_kafka_client_guards_match_backend(app_bundle):
+async def test_f17_event_type_drawer_duplicate_and_kafka_client_guards_match_backend(app_bundle):
     app, client, _, _ = app_bundle
     await seed_service(app, "svc-g")
 
-    drawer_src = strip_ts_comments(read_frontend_file("src/features/task-types/TaskTypeDrawer.tsx"))
+    drawer_src = strip_ts_comments(read_frontend_file("src/features/event-types/EventTypeDrawer.tsx"))
     assert "rule.delivery_mode === 'http'" in drawer_src
     assert "${rule.recipient_service}\\u0000${rule.step}" in drawer_src
     assert "[...normalizedDefaults, ...normalizedShared]" in drawer_src
@@ -1431,9 +1387,8 @@ async def test_f17_task_type_drawer_duplicate_and_kafka_client_guards_match_back
 
     assert (
         await client.put(
-            "/api/v1/admin/task-types/biz-m/t.m1",
+            "/api/v1/admin/event-types/biz-m/t.m1",
             json={
-                "queue": "q-m1",
                 "default_services": [
                     {"recipient_service": "svc-g", "step": "s1", "queue": "q-mh", "delivery_mode": "http"}
                 ],
@@ -1442,9 +1397,8 @@ async def test_f17_task_type_drawer_duplicate_and_kafka_client_guards_match_back
     ).status_code == 400
     assert (
         await client.put(
-            "/api/v1/admin/task-types/biz-m/t.m2",
+            "/api/v1/admin/event-types/biz-m/t.m2",
             json={
-                "queue": "q-m2",
                 "default_services": [
                     {
                         "recipient_service": "svc-g",
@@ -1464,9 +1418,8 @@ async def test_f17_task_type_drawer_duplicate_and_kafka_client_guards_match_back
     ).status_code == 400
     assert (
         await client.put(
-            "/api/v1/admin/task-types/biz-m/t.m3",
+            "/api/v1/admin/event-types/biz-m/t.m3",
             json={
-                "queue": "q-m3",
                 "default_services": [
                     {
                         "recipient_service": "svc-g",
@@ -1486,35 +1439,35 @@ async def test_f17_task_type_drawer_duplicate_and_kafka_client_guards_match_back
 async def test_f17_delete_409_conflict_keeps_dialog_open_with_subscriptions_link(app_bundle):
     app, client, _, _ = app_bundle
 
-    page_src = strip_ts_comments(read_frontend_file("src/features/task-types/TaskTypesPage.tsx"))
+    page_src = strip_ts_comments(read_frontend_file("src/features/event-types/EventTypesPage.tsx"))
     assert "err.response?.status === 409" in page_src
     assert "setDeleteConflictDetail" in page_src
     assert '<Link' in page_src and 'to="/admin/subscriptions"' in page_src
     assert "setDeleteConflictDetail(null)" in page_src
 
     await seed_service(app, "sub-del-test")
-    await upsert_task_type(client, "biz-d", "t.del", queue="q-d-src", delivery_enabled=True)
-    assert (await client.delete("/api/v1/admin/task-types/biz-d/t.del")).status_code == 200
+    await upsert_event_type(client, "biz-d", "t.del", enabled=True)
+    assert (await client.delete("/api/v1/admin/event-types/biz-d/t.del")).status_code == 200
 
-    await upsert_task_type(client, "biz-d", "t.del2", queue="q-d-src2", delivery_enabled=True)
+    await upsert_event_type(client, "biz-d", "t.del2", enabled=True)
     await create_subscription(
         client,
         business_id="biz-d",
-        task_type="t.del2",
+        event_type="t.del2",
         recipient_service="sub-del-test",
         step="s1",
         queue="q-d-sub2",
     )
-    assert (await client.delete("/api/v1/admin/task-types/biz-d/t.del2")).status_code == 409
+    assert (await client.delete("/api/v1/admin/event-types/biz-d/t.del2")).status_code == 409
 
 
 async def test_f17_normalize_utc_iso_handles_naive_and_zoned_timestamps(app_bundle):
     _, client, _, _ = app_bundle
-    await upsert_task_type(client, "biz-ts", "t.ts", queue="q-ts", delivery_enabled=False)
-    listed = (await client.get("/api/v1/admin/task-types", params={"business_id": "biz-ts"})).json()
+    await upsert_event_type(client, "biz-ts", "t.ts", enabled=False)
+    listed = (await client.get("/api/v1/admin/event-types", params={"business_id": "biz-ts"})).json()
     live_created = listed[0]["created_at"]
 
-    page_src = read_frontend_file("src/features/task-types/TaskTypesPage.tsx")
+    page_src = read_frontend_file("src/features/event-types/EventTypesPage.tsx")
     fn_src = _extract_ts_function(page_src, "normalizeUtcIso")
 
     res = run_node_json(
@@ -1554,7 +1507,7 @@ async def test_f17_normalize_utc_iso_handles_naive_and_zoned_timestamps(app_bund
 async def test_f17_non_admin_ui_gate_and_query_disabled(app_bundle):
     app, client, _, _ = app_bundle
 
-    page_src = strip_ts_comments(read_frontend_file("src/features/task-types/TaskTypesPage.tsx"))
+    page_src = strip_ts_comments(read_frontend_file("src/features/event-types/EventTypesPage.tsx"))
     assert "enabled: admin" in page_src
     assert "if (!admin)" in page_src
     assert "administrator" in page_src
@@ -1592,7 +1545,7 @@ async def test_f17_non_admin_ui_gate_and_query_disabled(app_bundle):
     assert res == {"nonAdmin": False, "admin": True}
 
     _, non_admin = await seed_service(app, "tt-na", grants=[Grant("monitor")], administrator=False)
-    assert (await client.get("/api/v1/admin/task-types", headers=non_admin)).status_code == 403
+    assert (await client.get("/api/v1/admin/event-types", headers=non_admin)).status_code == 403
 
 
 # ---------------------------------------------------------------------------
@@ -1608,7 +1561,7 @@ def test_f18_create_dialog_path_segment_and_length_64_validation():
     assert "if (!biz || !type || !svc || !stp || !q)" in stripped
     assert (
         "biz.length > 64 || type.length > 64 || svc.length > 64 || stp.length > 64 || q.length > 64"
-        in stripped
+        in " ".join(stripped.split())
     )
     assert "[biz, type, svc, stp].some((seg) => seg.includes('/') || seg === '.' || seg === '..')" in stripped
     assert "if (!open) return" in stripped
@@ -1624,12 +1577,12 @@ async def test_f18_create_dialog_surfaces_400_and_409_inline_detail(app_bundle):
     assert "setFormError(extractApiDetail(err, t('errors.unknown')))" in stripped
     assert "{formError && (" in stripped
 
-    await upsert_task_type(client, "biz-4", "t.nodel", queue="q-nodel", delivery_enabled=False)
+    await upsert_event_type(client, "biz-4", "t.nodel", enabled=False)
     r400 = await client.post(
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz-4",
-            "task_type": "t.nodel",
+            "event_type": "t.nodel",
             "recipient_service": "missing-svc",
             "step": "s1",
             "queue": "q-sub-400",
@@ -1639,12 +1592,14 @@ async def test_f18_create_dialog_surfaces_400_and_409_inline_detail(app_bundle):
     assert r400.json()["detail"]
 
     await seed_service(app, "svc-409")
-    await upsert_task_type(client, "biz-4", "t.deliv", queue="q-src-409", delivery_enabled=True)
+    await upsert_event_type(client, "biz-4", "t.deliv", enabled=True)
+    await create_subscription(client, business_id="biz-4", event_type="t.deliv",
+                              recipient_service="svc-409", step="s1", queue="q-first")
     r409 = await client.post(
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz-4",
-            "task_type": "t.deliv",
+            "event_type": "t.deliv",
             "recipient_service": "svc-409",
             "step": "s1",
             "queue": "q-src-409",
@@ -1665,11 +1620,11 @@ async def test_f18_inline_switch_row_isolation_and_concurrent_toggle_lock(app_bu
     assert "disabled={busy}" in page_src
 
     await seed_service(app, "svc-iso")
-    await upsert_task_type(client, "biz-iso", "t.iso", queue="q-iso-src", delivery_enabled=True)
+    await upsert_event_type(client, "biz-iso", "t.iso", enabled=True)
     await create_subscription(
         client,
         business_id="biz-iso",
-        task_type="t.iso",
+        event_type="t.iso",
         recipient_service="svc-iso",
         step="s1",
         queue="q-iso-sub",
@@ -1677,7 +1632,7 @@ async def test_f18_inline_switch_row_isolation_and_concurrent_toggle_lock(app_bu
     await create_subscription(
         client,
         business_id="biz-iso",
-        task_type="t.iso",
+        event_type="t.iso",
         recipient_service="svc-iso",
         step="s2",
         queue="q-iso-sub",
@@ -1692,22 +1647,21 @@ async def test_f18_inline_switch_row_isolation_and_concurrent_toggle_lock(app_bu
     rows = (
         await client.get(
             "/api/v1/admin/subscriptions",
-            params={"business_id": "biz-iso", "task_type": "t.iso"},
+            params={"business_id": "biz-iso", "event_type": "t.iso"},
         )
     ).json()
     by_step = {r["step"]: r["enabled"] for r in rows}
     assert by_step == {"s1": False, "s2": True}
 
 
-async def test_f18_disable_subscription_overrides_even_shared_or_default_snapshot(app_bundle):
+async def test_f18_disabled_subscription_is_omitted_unless_shared_recipient_is_requested(app_bundle):
     app, client, _, _ = app_bundle
     await seed_service(app, "svc-over")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-ov",
         "t.ov",
-        queue="q-ov-src",
-        delivery_enabled=True,
+        enabled=True,
         shared_grants=[
             {
                 "recipient_service": "svc-over",
@@ -1721,7 +1675,7 @@ async def test_f18_disable_subscription_overrides_even_shared_or_default_snapsho
     await create_subscription(
         client,
         business_id="biz-ov",
-        task_type="t.ov",
+        event_type="t.ov",
         recipient_service="svc-over",
         step="s1",
         queue="q-ov",
@@ -1732,18 +1686,18 @@ async def test_f18_disable_subscription_overrides_even_shared_or_default_snapsho
     )
     assert off.status_code == 200
 
-    seeded = await seed_source_and_dispatch(
+    unselected = await emit_and_dispatch(app, client, business_id="biz-ov", event_type="t.ov")
+    assert unselected["dispatch_count"] == 0
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="t.ov",
+        event_type="t.ov",
         business_id="biz-ov",
         recipient_services=["svc-over"],
-        priority=8,
-        batch_size=1,
     )
-    deliv = await client.get(f"/api/v1/tasks/{seeded['task_id']}/deliveries")
+    deliv = await client.get(f"/api/v1/events/{seeded['event_id']}/deliveries")
     assert deliv.status_code == 200
-    assert deliv.json()["deliveries"] == []
+    assert [item["recipient_service"] for item in deliv.json()["deliveries"]] == ["svc-over"]
 
 
 async def test_f18_non_admin_ui_gate_and_notice_banner_and_filter_reset(app_bundle):
@@ -1756,7 +1710,7 @@ async def test_f18_non_admin_ui_gate_and_notice_banner_and_filter_reset(app_bund
     assert "subscriptions.notice" in page_src
     assert "handleResetFilters" in page_src
     assert "setAppliedBusiness('')" in page_src
-    assert "setAppliedTaskType('')" in page_src
+    assert "setAppliedEventType('')" in page_src
     assert "if (!admin)" in page_src
 
     _, non_admin = await seed_service(app, "sub-na", grants=[Grant("monitor")], administrator=False)

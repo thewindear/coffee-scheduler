@@ -29,7 +29,7 @@ FEATURE_NAMESPACES = (
     "queues",
     "workers",
     "cronJobs",
-    "taskTypes",
+    "eventTypes",
     "subscriptions",
 )
 
@@ -199,7 +199,7 @@ async def test_f20_serves_root_and_spa_fallback_routes(tmp_path, bundle_factory)
             "/tasks",
             "/dlq",
             "/cron-jobs",
-            "/admin/task-types",
+            "/admin/event-types",
             "/admin/subscriptions",
         ):
             resp = await client.get(route)
@@ -389,7 +389,7 @@ async def test_f22_live_built_web_dist_served_end_to_end_by_fastapi(bundle_facto
     bundle = frontend_bundle_check()
 
     async with bundle_factory(web_dist_dir=bundle["dist_dir"]) as (_, client, _, _):
-        for route in ("/", "/tasks", "/cron-jobs", "/admin/task-types"):
+        for route in ("/", "/tasks", "/cron-jobs", "/admin/event-types"):
             resp = await client.get(route)
             assert resp.status_code == 200
             assert "text/html" in resp.headers.get("content-type", "")

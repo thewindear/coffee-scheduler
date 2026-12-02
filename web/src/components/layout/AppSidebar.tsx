@@ -24,6 +24,7 @@ interface NavItem {
   labelKey: string
   icon: ComponentType<{ className?: string }>
   operation?: string
+  alternateOperation?: string
   adminOnly?: boolean
 }
 
@@ -33,6 +34,7 @@ const NAV_GROUPS: Array<{ titleKey: string; items: NavItem[] }> = [
     items: [
       { to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard, operation: 'monitor' },
       { to: '/tasks', labelKey: 'nav.tasks', icon: ListChecks, operation: 'task_read' },
+      { to: '/events', labelKey: 'nav.events', icon: BellRing, operation: 'task_read', alternateOperation: 'event_emit' },
       { to: '/dlq', labelKey: 'nav.dlq', icon: OctagonAlert, operation: 'dlq_read' },
       { to: '/queues', labelKey: 'nav.queues', icon: Activity, operation: 'monitor' },
       { to: '/workers', labelKey: 'nav.workers', icon: Cpu, adminOnly: true },
@@ -42,7 +44,7 @@ const NAV_GROUPS: Array<{ titleKey: string; items: NavItem[] }> = [
     titleKey: 'nav.groupManagement',
     items: [
       { to: '/cron-jobs', labelKey: 'nav.cronJobs', icon: Clock, operation: 'cron_read' },
-      { to: '/admin/task-types', labelKey: 'nav.taskTypes', icon: Settings2, adminOnly: true },
+      { to: '/admin/event-types', labelKey: 'nav.eventTypes', icon: Settings2, adminOnly: true },
       {
         to: '/admin/subscriptions',
         labelKey: 'nav.subscriptions',
@@ -90,6 +92,7 @@ export function AppSidebar() {
         {NAV_GROUPS.map((group) => {
           const visibleItems = group.items.filter((item) => {
             if (item.adminOnly) return isAdmin(identity)
+            if (item.alternateOperation && hasPermission(identity, item.alternateOperation)) return true
             if (item.operation) return hasPermission(identity, item.operation)
             return true
           })

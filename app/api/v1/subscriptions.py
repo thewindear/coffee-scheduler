@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -7,7 +9,7 @@ from app.api.deps import AuthenticatedRoute, get_identity, get_metadata_cache, g
 from app.core.access import Identity, forbidden
 from app.core.metadata_cache import MetadataCache
 from app.core.subscriptions import open_subscription, set_subscription_enabled
-from app.models.tables import ResultSubscription
+from app.models.tables import EventSubscription
 
 router = APIRouter(
     prefix="/api/v1/admin/subscriptions",
@@ -20,10 +22,12 @@ class SubscriptionCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     business_id: str = Field(..., min_length=1, max_length=64)
-    task_type: str = Field(..., min_length=1, max_length=64)
+    event_type: str = Field(..., min_length=1, max_length=64)
     recipient_service: str = Field(..., min_length=1, max_length=64)
     step: str = Field(..., min_length=1, max_length=64)
     queue: str = Field(..., min_length=1, max_length=64)
+    delivery_mode: Literal["http", "kafka"] = "http"
+    kafka_topic: str | None = Field(default=None, max_length=128)
 
 
 class SubscriptionUpdateRequest(BaseModel):
@@ -34,10 +38,12 @@ class SubscriptionUpdateRequest(BaseModel):
 
 class SubscriptionResponse(BaseModel):
     business_id: str
-    task_type: str
+    event_type: str
     recipient_service: str
     step: str
     queue: str
+    delivery_mode: str = "http"
+    kafka_topic: str | None = None
     enabled: bool
 
 
@@ -46,13 +52,15 @@ def _require_admin(identity: Identity) -> None:
         raise forbidden()
 
 
-def _row_to_response(row: ResultSubscription) -> SubscriptionResponse:
+def _row_to_response(row: EventSubscription) -> SubscriptionResponse:
     return SubscriptionResponse(
         business_id=row.business_id,
-        task_type=row.task_type,
+        event_type=row.event_type,
         recipient_service=row.recipient_service,
         step=row.step,
         queue=row.queue,
+        delivery_mode=row.delivery_mode,
+        kafka_topic=row.kafka_topic,
         enabled=row.enabled,
     )
 
@@ -60,24 +68,24 @@ def _row_to_response(row: ResultSubscription) -> SubscriptionResponse:
 @router.get("", response_model=list[SubscriptionResponse])
 async def list_subscriptions(
     business_id: str | None = Query(default=None),
-    task_type: str | None = Query(default=None),
+    event_type: str | None = Query(default=None),
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
 ) -> list[SubscriptionResponse]:
     _require_admin(identity)
     conditions = []
     if business_id is not None:
-        conditions.append(ResultSubscription.business_id == business_id)
-    if task_type is not None:
-        conditions.append(ResultSubscription.task_type == task_type)
+        conditions.append(EventSubscription.business_id == business_id)
+    if event_type is not None:
+        conditions.append(EventSubscription.event_type == event_type)
     stmt = (
-        select(ResultSubscription)
+        select(EventSubscription)
         .where(*conditions)
         .order_by(
-            ResultSubscription.business_id,
-            ResultSubscription.task_type,
-            ResultSubscription.recipient_service,
-            ResultSubscription.step,
+            EventSubscription.business_id,
+            EventSubscription.event_type,
+            EventSubscription.recipient_service,
+            EventSubscription.step,
         )
     )
     async with session_factory() as session:
@@ -98,10 +106,12 @@ async def create_subscription(
             row = await open_subscription(
                 session,
                 req.business_id,
-                req.task_type,
+                req.event_type,
                 req.recipient_service,
                 req.step,
                 req.queue,
+                delivery_mode=req.delivery_mode,
+                kafka_topic=req.kafka_topic,
             )
         except ValueError as exc:
             msg = str(exc)
@@ -111,7 +121,7 @@ async def create_subscription(
         resp = _row_to_response(row)
     if cache is not None:
         await cache.publish_invalidation(
-            scope="subscription", business_id=req.business_id, task_type=req.task_type
+            scope="subscription", business_id=req.business_id, event_type=req.event_type
         )
         await cache.publish_invalidation(scope="subscription_queue", queue=req.queue)
         await cache.publish_invalidation(scope="service", service_name=req.recipient_service)
@@ -119,12 +129,12 @@ async def create_subscription(
 
 
 @router.patch(
-    "/{business_id}/{task_type}/{recipient_service}/{step}",
+    "/{business_id}/{event_type}/{recipient_service}/{step}",
     response_model=SubscriptionResponse,
 )
 async def update_subscription(
     business_id: str,
-    task_type: str,
+    event_type: str,
     recipient_service: str,
     step: str,
     req: SubscriptionUpdateRequest,
@@ -138,7 +148,7 @@ async def update_subscription(
             row = await set_subscription_enabled(
                 session,
                 business_id,
-                task_type,
+                event_type,
                 recipient_service,
                 step,
                 enabled=req.enabled,
@@ -151,6 +161,6 @@ async def update_subscription(
         resp = _row_to_response(row)
     if cache is not None:
         await cache.publish_invalidation(
-            scope="subscription", business_id=business_id, task_type=task_type
+            scope="subscription", business_id=business_id, event_type=event_type
         )
     return resp

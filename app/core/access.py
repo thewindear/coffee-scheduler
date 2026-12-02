@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 OPERATIONS = (
     "submit",
+    "event_emit",
     "pull",
     "task_read",
     "task_retry",
@@ -43,7 +44,7 @@ class Grant:
     operation: str
     business_id: str = ""
     queue: str = ""
-    task_type: str = ""
+    event_type: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,11 +73,11 @@ class Identity:
             raise forbidden()
         return scopes
 
-    def require(self, operation: str, business_id=None, queue=None, task_type=None) -> None:
+    def require(self, operation: str, business_id=None, queue=None, event_type=None) -> None:
         if not any(
             (not grant.business_id or grant.business_id == business_id)
             and (not grant.queue or grant.queue == queue)
-            and (not grant.task_type or grant.task_type == task_type)
+            and (not grant.event_type or grant.event_type == event_type)
             for grant in self.scopes(operation)
         ):
             log_event(
@@ -87,7 +88,46 @@ class Identity:
                 operation=operation,
                 business_id=business_id,
                 queue=queue,
-                task_type=task_type,
+                event_type=event_type,
+                reason="scope_mismatch",
+            )
+            raise forbidden()
+
+    def require_any(
+        self,
+        operations: tuple[str, ...],
+        business_id=None,
+        queue=None,
+        event_type=None,
+    ) -> None:
+        if self.administrator:
+            return
+        matching_grants = [grant for grant in self.grants if grant.operation in operations]
+        if not matching_grants:
+            log_event(
+                logger,
+                logging.WARNING,
+                "auth_forbidden",
+                service_name=self.service_name,
+                operation=",".join(operations),
+                reason="missing_grant",
+            )
+            raise forbidden()
+        if not any(
+            (not grant.business_id or grant.business_id == business_id)
+            and (not grant.queue or grant.queue == queue)
+            and (not grant.event_type or grant.event_type == event_type)
+            for grant in matching_grants
+        ):
+            log_event(
+                logger,
+                logging.WARNING,
+                "auth_forbidden",
+                service_name=self.service_name,
+                operation=",".join(operations),
+                business_id=business_id,
+                queue=queue,
+                event_type=event_type,
                 reason="scope_mismatch",
             )
             raise forbidden()
@@ -107,14 +147,14 @@ class Identity:
             raise forbidden()
         return scopes
 
-    def condition(self, operation: str, *, business, queue=None, task_type=None):
+    def condition(self, operation: str, *, business, queue=None, event_type=None):
         return or_(
             *[
                 and_(
                     true(),
                     *([business == g.business_id] if g.business_id else []),
                     *([queue == g.queue] if g.queue else []),
-                    *([task_type == g.task_type] if g.task_type else []),
+                    *([event_type == g.event_type] if g.event_type else []),
                 )
                 for g in self.scopes(operation)
             ]
@@ -134,7 +174,7 @@ async def load_identity(
         service.name,
         service.business_id,
         service.administrator,
-        tuple(Grant(g.operation, g.business_id, g.queue, g.task_type) for g in grants),
+        tuple(Grant(g.operation, g.business_id, g.queue, g.event_type) for g in grants),
         credential_id=credential_id,
     )
 
@@ -229,14 +269,14 @@ def validate_grant_scope(
     operation: str,
     business_id: str = "",
     queue: str = "",
-    task_type: str = "",
+    event_type: str = "",
 ) -> None:
     """Validate that a grant's operation and scope combination is permitted."""
     if operation not in OPERATIONS:
         raise ValueError(f"Unsupported operation: {operation}")
-    if operation == "metrics" and (business_id or queue or task_type):
+    if operation == "metrics" and (business_id or queue or event_type):
         raise ValueError("Metrics access is deployment-wide")
-    if task_type and operation in {
+    if event_type and operation in {
         "monitor",
         "cron_read",
         "cron_manage",

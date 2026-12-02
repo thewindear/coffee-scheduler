@@ -26,7 +26,6 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { hasPermission } from '@/lib/permissions'
-import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { extractApiDetail, getGrantQueues, parseJsonObject } from './taskUtils'
 
@@ -37,7 +36,6 @@ interface SubmitTaskDialogProps {
   onSubmitted?: (taskId: string) => void
 }
 
-type SubmitMode = 'queue' | 'task_type'
 
 export function SubmitTaskDialog({
   open,
@@ -50,12 +48,8 @@ export function SubmitTaskDialog({
   const identity = useAuthStore((s) => s.identity)
   const canMonitor = hasPermission(identity, 'monitor')
 
-  const [mode, setMode] = useState<SubmitMode>('queue')
   const [queue, setQueue] = useState(defaultQueue ?? '')
-  const [taskType, setTaskType] = useState('')
-  const [recipientServicesText, setRecipientServicesText] = useState('')
   const [businessId, setBusinessId] = useState(identity?.business_id ?? '')
-  const [businessRequestId, setBusinessRequestId] = useState('')
   const [priority, setPriority] = useState('5')
   const [delaySeconds, setDelaySeconds] = useState('0')
   const [runAtMs, setRunAtMs] = useState('')
@@ -177,7 +171,14 @@ export function SubmitTaskDialog({
       return
     }
 
+    const trimmedQueue = queue.trim()
+    if (!trimmedQueue || trimmedQueue.length > 64) {
+      setFormError(t('tasks.submitDialog.invalidQueue'))
+      return
+    }
+
     const req: TaskSubmitRequest = {
+      queue: trimmedQueue,
       payload: parsedPayload,
       priority: parsedPriority,
       delay_seconds: parsedDelay,
@@ -189,30 +190,6 @@ export function SubmitTaskDialog({
       req.run_at_ms = parsedRunAtMs
     }
 
-    if (mode === 'queue') {
-      const trimmedQueue = queue.trim()
-      if (!trimmedQueue || trimmedQueue.length > 64) {
-        setFormError(t('tasks.submitDialog.invalidQueue'))
-        return
-      }
-      req.queue = trimmedQueue
-    } else {
-      const trimmedTaskType = taskType.trim()
-      if (!trimmedTaskType || trimmedTaskType.length > 64) {
-        setFormError(t('tasks.submitDialog.invalidTaskType'))
-        return
-      }
-      req.task_type = trimmedTaskType
-
-      const services = recipientServicesText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-      if (services.length > 0) {
-        req.recipient_services = services
-      }
-    }
-
     const trimmedBiz = businessId.trim()
     if (trimmedBiz) {
       if (trimmedBiz.length > 64) {
@@ -220,15 +197,6 @@ export function SubmitTaskDialog({
         return
       }
       req.business_id = trimmedBiz
-    }
-
-    const trimmedBizReqId = businessRequestId.trim()
-    if (trimmedBizReqId) {
-      if (trimmedBizReqId.length > 128) {
-        setFormError(t('tasks.submitDialog.invalidBusinessRequestId'))
-        return
-      }
-      req.business_request_id = trimmedBizReqId
     }
 
     const trimmedIdempotency = idempotencyKey.trim()
@@ -260,117 +228,42 @@ export function SubmitTaskDialog({
           )}
 
           <div className="space-y-1.5">
-            <Label>{t('tasks.submitDialog.targetMode')}</Label>
-            <div className="grid grid-cols-2 gap-2 rounded-md bg-muted p-1">
-              <button
-                type="button"
-                className={cn(
-                  'rounded-sm px-3 py-1.5 text-xs font-medium transition-colors',
-                  mode === 'queue'
-                    ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-                onClick={() => {
-                  setMode('queue')
-                  setFormError(null)
-                }}
-              >
-                {t('tasks.submitDialog.modeQueue')}
-              </button>
-              <button
-                type="button"
-                className={cn(
-                  'rounded-sm px-3 py-1.5 text-xs font-medium transition-colors',
-                  mode === 'task_type'
-                    ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-                onClick={() => {
-                  setMode('task_type')
-                  setFormError(null)
-                }}
-              >
-                {t('tasks.submitDialog.modeTaskType')}
-              </button>
+            <Label htmlFor="submit-task-queue">{t('tasks.submitDialog.queue')}</Label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                id="submit-task-queue"
+                value={queue}
+                onChange={(e) => setQueue(e.target.value)}
+                placeholder={t('tasks.submitDialog.queuePlaceholder')}
+                className="flex-1 font-mono text-sm"
+              />
+              {knownQueues.length > 0 && (
+                <Select
+                  value={knownQueues.includes(queue) ? queue : undefined}
+                  onValueChange={(val) => setQueue(val)}
+                >
+                  <SelectTrigger className="w-full font-mono text-xs sm:w-48">
+                    <SelectValue placeholder={t('tasks.submitDialog.pickQueue')} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {knownQueues.map((q) => (
+                      <SelectItem key={q} value={q} className="font-mono text-xs">
+                        {q}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
           </div>
 
-          {mode === 'queue' ? (
-            <div className="space-y-1.5">
-              <Label htmlFor="submit-task-queue">{t('tasks.submitDialog.queue')}</Label>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  id="submit-task-queue"
-                  value={queue}
-                  onChange={(e) => setQueue(e.target.value)}
-                  placeholder={t('tasks.submitDialog.queuePlaceholder')}
-                  className="flex-1 font-mono text-sm"
-                />
-                {knownQueues.length > 0 && (
-                  <Select
-                    value={knownQueues.includes(queue) ? queue : undefined}
-                    onValueChange={(val) => setQueue(val)}
-                  >
-                    <SelectTrigger className="w-full font-mono text-xs sm:w-48">
-                      <SelectValue placeholder={t('tasks.submitDialog.pickQueue')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {knownQueues.map((q) => (
-                        <SelectItem key={q} value={q} className="font-mono text-xs">
-                          {q}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="submit-task-type">{t('tasks.submitDialog.taskType')}</Label>
-                <Input
-                  id="submit-task-type"
-                  value={taskType}
-                  onChange={(e) => setTaskType(e.target.value)}
-                  placeholder={t('tasks.submitDialog.taskTypePlaceholder')}
-                  className="font-mono text-sm"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="submit-recipient-services">
-                  {t('tasks.submitDialog.recipientServices')}
-                </Label>
-                <Input
-                  id="submit-recipient-services"
-                  value={recipientServicesText}
-                  onChange={(e) => setRecipientServicesText(e.target.value)}
-                  placeholder={t('tasks.submitDialog.recipientServicesPlaceholder')}
-                  className="font-mono text-sm"
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="submit-business-id">{t('tasks.submitDialog.businessId')}</Label>
               <Input
                 id="submit-business-id"
                 value={businessId}
                 onChange={(e) => setBusinessId(e.target.value)}
-                placeholder={t('tasks.submitDialog.optionalPlaceholder')}
-                className="font-mono text-sm"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="submit-business-request-id">
-                {t('tasks.submitDialog.businessRequestId')}
-              </Label>
-              <Input
-                id="submit-business-request-id"
-                value={businessRequestId}
-                onChange={(e) => setBusinessRequestId(e.target.value)}
                 placeholder={t('tasks.submitDialog.optionalPlaceholder')}
                 className="font-mono text-sm"
               />

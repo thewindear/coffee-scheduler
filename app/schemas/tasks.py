@@ -1,15 +1,19 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
-TaskKind = Literal["normal", "source", "processing"]
+
+class ArtifactRef(BaseModel):
+    storage: str = Field(..., min_length=1, max_length=32)
+    uri: str = Field(..., min_length=1, max_length=1024)
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 class TaskSubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    queue: str | None = Field(default=None, min_length=1, max_length=64)
+    queue: str = Field(..., min_length=1, max_length=64)
     payload: dict[str, Any] = Field(default_factory=dict)
     priority: int = Field(default=5, ge=0, le=9)
     delay_seconds: int = Field(default=0, ge=0)
@@ -17,18 +21,8 @@ class TaskSubmitRequest(BaseModel):
     max_retries: int = Field(default=3, ge=0, le=20)
     lease_seconds: int = Field(default=60, ge=1, le=86400)
     idempotency_key: str | None = Field(default=None, max_length=128)
-    task_type: str | None = Field(default=None, min_length=1, max_length=64)
     business_id: str | None = Field(default=None, min_length=1, max_length=64)
-    business_request_id: str | None = Field(default=None, max_length=128)
-    recipient_services: list[str] | None = Field(default=None)
-
-    @model_validator(mode="after")
-    def _validate_queue_or_task_type(self) -> "TaskSubmitRequest":
-        if (self.queue is None) == (self.task_type is None):
-            raise ValueError("Provide exactly one of 'queue' and 'task_type'")
-        if self.recipient_services and not self.task_type:
-            raise ValueError("Additional recipients require a task_type")
-        return self
+    trace_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
 class TaskBatchSubmitRequest(BaseModel):
@@ -40,15 +34,8 @@ class TaskSubmitResponse(BaseModel):
     queue: str
     status: str
     deduplicated: bool = False
-    task_kind: TaskKind = "normal"
     business_id: str | None = None
-    task_type: str | None = None
-
-
-class ArtifactRef(BaseModel):
-    storage: str = Field(..., min_length=1, max_length=32)
-    uri: str = Field(..., min_length=1, max_length=1024)
-    meta: dict[str, Any] = Field(default_factory=dict)
+    trace_id: str | None = None
 
 
 class TaskPullRequest(BaseModel):
@@ -67,10 +54,9 @@ class PulledTask(BaseModel):
     lease_expire_at_ms: int
     scheduled_at_ms: int
     lease_generation: int = 0
-    task_kind: TaskKind = "normal"
-    task_type: str | None = None
-    source_task_id: str | None = None
-    completion_id: str | None = None
+    trace_id: str | None = None
+    trigger_event_id: str | None = None
+    depth: int = 0
     step: str | None = None
     recipient_service: str | None = None
     artifacts: list[ArtifactRef] = Field(default_factory=list)
@@ -93,6 +79,18 @@ class TaskHeartbeatResponse(BaseModel):
     lease_generation: int = 0
 
 
+class EmitEventPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_type: str = Field(..., min_length=1, max_length=64)
+    business_id: str | None = Field(default=None, min_length=1, max_length=64)
+    business_request_id: str | None = Field(default=None, max_length=128)
+    summary: dict[str, Any] = Field(default_factory=dict)
+    artifacts: list[ArtifactRef] = Field(default_factory=list)
+    extra: dict[str, Any] = Field(default_factory=dict)
+    recipient_services: list[str] | None = Field(default=None)
+
+
 class TaskAckRequest(BaseModel):
     queue: str = Field(..., min_length=1, max_length=64)
     worker_id: str = Field(..., min_length=1, max_length=128)
@@ -101,15 +99,17 @@ class TaskAckRequest(BaseModel):
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)
     lease_generation: int = Field(ge=1)
-    processing_result: dict[str, Any] | None = None
+    receipt: dict[str, Any] | None = None
+    emit_event: EmitEventPayload | None = None
 
 
 class TaskAckResponse(BaseModel):
     task_id: str
     status: str
-    completion_id: str | None = None
     lease_generation: int | None = None
     replayed: bool = False
+    event_id: str | None = None
+    trace_id: str | None = None
     dispatch_count: int = 0
 
 
@@ -154,18 +154,14 @@ class TaskDetailResponse(BaseModel):
     finished_at_ms: int | None = None
     created_at: datetime | None = None
     source: str
-    task_kind: TaskKind = "normal"
     business_id: str | None = None
-    business_request_id: str | None = None
-    task_type: str | None = None
     lease_generation: int = 0
-    source_task_id: str | None = None
-    completion_id: str | None = None
+    trace_id: str | None = None
+    trigger_event_id: str | None = None
+    depth: int = 0
     recipient_service: str | None = None
     step: str | None = None
-    parent_task_id: str | None = None
     rerun_of_task_id: str | None = None
-    processing_result: dict[str, Any] | None = None
 
 
 class TaskListResponse(BaseModel):

@@ -7,17 +7,19 @@ import { DlqPage } from '@/features/dlq/DlqPage'
 import { QueuesPage } from '@/features/queues/QueuesPage'
 import { ServicesPage } from '@/features/services/ServicesPage'
 import { SubscriptionsPage } from '@/features/subscriptions/SubscriptionsPage'
-import { TaskTypesPage } from '@/features/task-types/TaskTypesPage'
+import { EventTypesPage } from '@/features/event-types/EventTypesPage'
+import { EventsPage } from '@/features/events/EventsPage'
 import { TasksPage } from '@/features/tasks/TasksPage'
 import { WorkersPage } from '@/features/workers/WorkersPage'
 
 export interface TasksSearch {
+  view?: 'trace'
   task_id?: string
   queue?: string
   status?: string
   worker_id?: string
   business_id?: string
-  task_type?: string
+  trace_id?: string
   range?: '1h' | '6h' | '24h' | '3d' | '7d' | 'custom'
   start_time?: string
   end_time?: string
@@ -67,11 +69,12 @@ const tasksRoute = createRoute({
   path: '/tasks',
   validateSearch: (search: Record<string, unknown>): TasksSearch => ({
     task_id: normalizeSearchString(search.task_id),
+    ...(search.view === 'trace' ? { view: 'trace' } : {}),
     queue: normalizeSearchString(search.queue),
     status: normalizeSearchString(search.status),
     worker_id: normalizeSearchString(search.worker_id),
     business_id: normalizeSearchString(search.business_id),
-    task_type: normalizeSearchString(search.task_type),
+    trace_id: normalizeSearchString(search.trace_id),
     range:
       typeof search.range === 'string' &&
       ['1h', '6h', '24h', '3d', '7d', 'custom'].includes(search.range)
@@ -81,6 +84,15 @@ const tasksRoute = createRoute({
     end_time: normalizeSearchString(search.end_time),
   }),
   component: TasksPage,
+})
+
+const eventsRoute = createRoute({
+  getParentRoute: () => authenticatedLayoutRoute,
+  path: '/events',
+  validateSearch: (search: Record<string, unknown>): { event_id?: string } => ({
+    event_id: normalizeSearchString(search.event_id),
+  }),
+  component: EventsPage,
 })
 
 const dlqRoute = createRoute({
@@ -110,10 +122,10 @@ const cronJobsRoute = createRoute({
   component: CronJobsPage,
 })
 
-const taskTypesRoute = createRoute({
+const eventTypesRoute = createRoute({
   getParentRoute: () => authenticatedLayoutRoute,
-  path: '/admin/task-types',
-  component: TaskTypesPage,
+  path: '/admin/event-types',
+  component: EventTypesPage,
 })
 
 const subscriptionsRoute = createRoute({
@@ -133,11 +145,12 @@ const routeTree = rootRoute.addChildren([
   authenticatedLayoutRoute.addChildren([
     dashboardRoute,
     tasksRoute,
+    eventsRoute,
     dlqRoute,
     queuesRoute,
     workersRoute,
     cronJobsRoute,
-    taskTypesRoute,
+    eventTypesRoute,
     subscriptionsRoute,
     servicesRoute,
   ]),

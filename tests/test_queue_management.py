@@ -235,27 +235,48 @@ async def test_queue_safe_delete_checks_and_cleanup(app_bundle):
     assert (await client.get("/api/v1/admin/queues/q-busy")).status_code == 404
     assert not await app.state.redis.exists(app.state.redis_mgr.queue_config_key("q-busy"))
 
-    # 2. Blocked by task_type_configs and cron_jobs
-    assert (await client.post("/api/v1/admin/queues", json={"queue": "q-ref"})).status_code == 201
+    # 2. Blocked by event_subscriptions and cron_jobs
+    assert (await client.post("/api/v1/admin/queues", json={"queue": "q-sub-ref"})).status_code == 201
     assert (
         await client.put(
-            "/api/v1/admin/task-types/biz-a/doc.parse",
-            json={"queue": "q-ref", "delivery_enabled": False},
+            "/api/v1/admin/event-types/biz-a/doc.parse",
+            json={"enabled": True},
         )
     ).status_code == 200
+    assert (
+        await client.post(
+            "/api/v1/admin/services", json={"service_name": "ref-sub-svc", "business_id": "biz-a"}
+        )
+    ).status_code == 201
+    assert (
+        await client.post(
+            "/api/v1/admin/subscriptions",
+            json={
+                "business_id": "biz-a",
+                "event_type": "doc.parse",
+                "recipient_service": "ref-sub-svc",
+                "step": "store",
+                "queue": "q-sub-ref",
+            },
+        )
+    ).status_code == 201
+    del_sub_ref = await client.delete("/api/v1/admin/queues/q-sub-ref")
+    assert del_sub_ref.status_code == 409
+    assert "event_subscriptions" in del_sub_ref.json()["detail"]
+
+    assert (await client.post("/api/v1/admin/queues", json={"queue": "q-cron-ref"})).status_code == 201
     assert (
         await client.post(
             "/api/v1/cron-jobs",
             json={
                 "name": "ref-cron",
                 "business_id": "biz-a",
-                "queue": "q-ref",
+                "queue": "q-cron-ref",
                 "cron_expr": "*/5 * * * *",
                 "payload": {},
             },
         )
     ).status_code == 201
-    del_ref = await client.delete("/api/v1/admin/queues/q-ref")
-    assert del_ref.status_code == 409
-    assert "task_type_configs" in del_ref.json()["detail"]
-    assert "cron_jobs" in del_ref.json()["detail"]
+    del_cron_ref = await client.delete("/api/v1/admin/queues/q-cron-ref")
+    assert del_cron_ref.status_code == 409
+    assert "cron_jobs" in del_cron_ref.json()["detail"]

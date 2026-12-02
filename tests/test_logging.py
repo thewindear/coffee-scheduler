@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.access import Grant
 from app.core.config import Settings
-from app.core.delivery_config import TaskTypeConfig, upsert_task_type
+from app.core.delivery_config import EventTypeConfig, upsert_event_type
 from app.core.logging import StructuredFormatter, configure_logging
 from app.core.subscriptions import open_subscription
 from app.main import create_app
@@ -91,13 +91,12 @@ async def test_request_id_and_lifecycle_logging_without_leaking_secrets(
                 _, admin_headers = await seed_service(app, "admin-svc", administrator=True)
                 await seed_service(app, "etl-svc", business="shop")
                 async with app.state.session_factory.begin() as session:
-                    await upsert_task_type(
+                    await upsert_event_type(
                         session,
-                        TaskTypeConfig(
-                            task_type="product.sync",
+                        EventTypeConfig(
+                            event_type="product.sync",
                             business_id="shop",
-                            queue="src_q",
-                            delivery_enabled=True,
+                            enabled=True,
                         ),
                     )
                     await open_subscription(
@@ -188,11 +187,11 @@ async def test_request_id_and_lifecycle_logging_without_leaking_secrets(
                     assert r_nack.status_code == 200
                     assert r_nack.json()["outcome"] == "DEAD"
 
-                    # 4. Source task: submit -> pull -> ack -> dispatch_once
+                    # 4. Task ACK emitting Event -> dispatch_once
                     r_src = await client.post(
                         "/api/v1/tasks",
                         json={
-                            "task_type": "product.sync",
+                            "queue": "src_q",
                             "business_id": "shop",
                             "payload": {"secret": secret_payload_marker},
                         },
@@ -216,7 +215,11 @@ async def test_request_id_and_lifecycle_logging_without_leaking_secrets(
                             "worker_id": "src-w1",
                             "lease_generation": src_gen,
                             "duration_ms": 12,
-                            "summary": {"secret": secret_receipt_marker},
+                            "emit_event": {
+                                "event_type": "product.sync",
+                                "business_id": "shop",
+                                "summary": {"secret": secret_receipt_marker},
+                            },
                         },
                         headers=admin_headers,
                     )
@@ -237,7 +240,7 @@ async def test_request_id_and_lifecycle_logging_without_leaking_secrets(
         assert (logging.WARNING, "lease_rejected") in events
         assert (logging.WARNING, "task_nacked") in events
         assert (logging.INFO, "task_dead") in events
-        assert (logging.INFO, "source_task_completed") in events
+        assert (logging.INFO, "task_event_emitted") in events
         assert (logging.DEBUG, "task_acked") in events
         assert (logging.INFO, "delivery_dispatched") in events
 

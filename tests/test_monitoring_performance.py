@@ -7,10 +7,10 @@ from app.core.access import Grant
 from app.core.uuidv7 import uuid7
 from app.models.tables import (
     DeliveryDispatch,
+    EventRecord,
+    EventTypeConfigRecord,
     QueueRecord,
-    TaskCompletion,
     TaskRecord,
-    TaskTypeConfigRecord,
 )
 from tests.conftest import seed_service
 
@@ -43,44 +43,29 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
 
     async with app.state.session_factory.begin() as session:
         session.add(
-            TaskTypeConfigRecord(
+            EventTypeConfigRecord(
                 business_id="biz-mon",
-                task_type="t1",
-                queue="src_q",
-                delivery_enabled=True,
+                event_type="t1",
+                enabled=True,
                 default_services=[],
                 shared_grants=[],
                 e2e_timeout_seconds=10,  # 10s e2e timeout
             )
         )
-        # Seed 2 source completions + 20 mixed dispatches
+        # Seed 2 events + 20 mixed dispatches
         for s_idx in range(2):
-            src_id = uuid7(now_ms + s_idx)
-            comp_id = uuid7(now_ms + 100 + s_idx)
+            ev_id = uuid7(now_ms + 100 + s_idx)
+            trace_id = ev_id
             session.add(
-                TaskRecord(
-                    task_id=src_id,
-                    queue="src_q",
-                    priority=5,
-                    status="SUCCEEDED",
-                    payload={},
-                    scheduled_at=now_ms,
-                    created_at=now_dt,
-                    task_kind="source",
+                EventRecord(
+                    event_id=ev_id,
                     business_id="biz-mon",
-                    task_type="t1",
-                )
-            )
-            session.add(
-                TaskCompletion(
-                    completion_id=comp_id,
-                    source_task_id=src_id,
-                    lease_generation=1,
-                    business_id="biz-mon",
-                    task_type="t1",
-                    worker_id="w1",
-                    worker_service="src-svc",
-                    completed_at_ms=now_ms - 30_000,  # 30s ago (> 10s timeout)
+                    event_type="t1",
+                    trace_id=trace_id,
+                    depth=0,
+                    producer_id="w1",
+                    producer_service="src-svc",
+                    emitted_at_ms=now_ms - 30_000,  # 30s ago (> 10s timeout)
                     receipt_hash="h" * 64,
                     summary={},
                     artifacts=[],
@@ -104,16 +89,17 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             scheduled_at=now_ms,
                             finished_at=(now_ms - 30_000) + 5_000,
                             created_at=now_dt,
-                            task_kind="processing",
                             business_id="biz-mon",
-                            task_type="t1",
+                            trace_id=trace_id,
+                            trigger_event_id=ev_id,
+                            depth=1,
                         )
                     )
                     session.add(
                         DeliveryDispatch(
                             dispatch_id=disp_id,
-                            completion_id=comp_id,
-                            source_task_id=src_id,
+                            event_id=ev_id,
+                            trace_id=trace_id,
                             business_id="biz-mon",
                             recipient_service="rec",
                             step="s1",
@@ -122,8 +108,8 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             dispatch_kind="normal",
                             normal_dedup_key=f"d-{s_idx}-{d_idx}",
                             status="DISPATCHED",
-                            processing_task_id=proc_id,
-                            completed_at_ms=now_ms - 30_000,
+                            target_task_id=proc_id,
+                            emitted_at_ms=now_ms - 30_000,
                         )
                     )
                 elif d_idx < 5:
@@ -139,16 +125,17 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             retry_count=2,
                             scheduled_at=now_ms,
                             created_at=now_dt,
-                            task_kind="processing",
                             business_id="biz-mon",
-                            task_type="t1",
+                            trace_id=trace_id,
+                            trigger_event_id=ev_id,
+                            depth=1,
                         )
                     )
                     session.add(
                         DeliveryDispatch(
                             dispatch_id=disp_id,
-                            completion_id=comp_id,
-                            source_task_id=src_id,
+                            event_id=ev_id,
+                            trace_id=trace_id,
                             business_id="biz-mon",
                             recipient_service="rec",
                             step="s2",
@@ -157,8 +144,8 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             dispatch_kind="rerun",
                             rerun_idempotency_key=f"r-{s_idx}-{d_idx}",
                             status="DISPATCHED",
-                            processing_task_id=proc_id,
-                            completed_at_ms=now_ms - 30_000,
+                            target_task_id=proc_id,
+                            emitted_at_ms=now_ms - 30_000,
                         )
                     )
                 elif d_idx < 8:
@@ -166,8 +153,8 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                     session.add(
                         DeliveryDispatch(
                             dispatch_id=disp_id,
-                            completion_id=comp_id,
-                            source_task_id=src_id,
+                            event_id=ev_id,
+                            trace_id=trace_id,
                             business_id="biz-mon",
                             recipient_service="rec",
                             step="s3",
@@ -176,7 +163,7 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             dispatch_kind="normal",
                             normal_dedup_key=f"d-{s_idx}-{d_idx}",
                             status="KAFKA_PUBLISHED",
-                            completed_at_ms=now_ms - 30_000,
+                            emitted_at_ms=now_ms - 30_000,
                         )
                     )
                 else:
@@ -184,8 +171,8 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                     session.add(
                         DeliveryDispatch(
                             dispatch_id=disp_id,
-                            completion_id=comp_id,
-                            source_task_id=src_id,
+                            event_id=ev_id,
+                            trace_id=trace_id,
                             business_id="biz-mon",
                             recipient_service="rec",
                             step="s4",
@@ -195,7 +182,7 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             normal_dedup_key=f"d-{s_idx}-{d_idx}",
                             status="PENDING",
                             last_error="broker_down",
-                            completed_at_ms=now_ms - 30_000,
+                            emitted_at_ms=now_ms - 30_000,
                         )
                     )
 
@@ -204,14 +191,14 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
     assert resp.status_code == 200
     body = resp.json()
 
-    assert body["source_succeeded_count"] == 2
-    assert body["processing_succeeded_count"] == 6
-    assert body["processing_failed_count"] == 4
+    assert body["event_emitted_count"] == 2
+    assert body["target_succeeded_count"] == 6
+    assert body["target_failed_count"] == 4
     assert body["auto_retry_count"] == 6 * 1 + 4 * 2
     assert body["manual_rerun_count"] == 4
     assert body["kafka_published_count"] == 6
     assert body["kafka_failed_count"] == 4
-    assert body["kafka_unknown_processing_count"] == 6
+    assert body["kafka_unknown_target_count"] == 6
     assert body["e2e_timeout_count"] == 4 + 4  # 4 HTTP DEAD + 4 Kafka failed
 
     # Constant number of SQL queries (2 aggregate queries), never N+1

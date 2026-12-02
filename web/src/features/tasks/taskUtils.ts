@@ -147,7 +147,7 @@ export function parseDatetimeInputToIso(value: string, timezone: TimezoneMode): 
 
 export function generateRerunKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `ui-rerun-${crypto.randomUUID().slice(0, 12)}`
+    return `ui-rerun-${crypto.randomUUID()}`
   }
   return `ui-rerun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }

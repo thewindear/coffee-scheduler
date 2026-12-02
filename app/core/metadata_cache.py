@@ -86,7 +86,7 @@ class MetadataCache:
 
         self._stores: dict[str, _TTLStore] = {
             "credentials": _TTLStore(self.max_entries),
-            "task_types": _TTLStore(self.max_entries),
+            "event_types": _TTLStore(self.max_entries),
             "processing_queues": _TTLStore(16),
             "subscription_queues": _TTLStore(self.max_entries),
             "subscriptions": _TTLStore(self.max_entries),
@@ -169,10 +169,10 @@ class MetadataCache:
     ) -> Any:
         return await self.get_or_load("credentials", credential_id, loader)
 
-    async def get_task_type(
-        self, business_id: str, task_type: str, loader: Callable[[], Awaitable[Any]]
+    async def get_event_type(
+        self, business_id: str, event_type: str, loader: Callable[[], Awaitable[Any]]
     ) -> Any:
-        return await self.get_or_load("task_types", (business_id, task_type), loader)
+        return await self.get_or_load("event_types", (business_id, event_type), loader)
 
     async def get_processing_queues(
         self, loader: Callable[[], Awaitable[frozenset[str]]]
@@ -186,9 +186,9 @@ class MetadataCache:
         return await self.get_or_load("subscription_queues", queue, loader)
 
     async def get_subscriptions(
-        self, business_id: str, task_type: str, loader: Callable[[], Awaitable[Any]]
+        self, business_id: str, event_type: str, loader: Callable[[], Awaitable[Any]]
     ) -> Any:
-        return await self.get_or_load("subscriptions", (business_id, task_type), loader)
+        return await self.get_or_load("subscriptions", (business_id, event_type), loader)
 
     def invalidate_credential(self, credential_id: str) -> None:
         self._bump_key("credentials", credential_id)
@@ -199,12 +199,12 @@ class MetadataCache:
         for cid in cids:
             self._bump_key("credentials", cid)
 
-    def invalidate_task_type(self, business_id: str, task_type: str) -> None:
-        self._bump_key("task_types", (business_id, task_type))
+    def invalidate_event_type(self, business_id: str, event_type: str) -> None:
+        self._bump_key("event_types", (business_id, event_type))
         self._bump_key("processing_queues", "all")
 
-    def invalidate_subscription(self, business_id: str, task_type: str) -> None:
-        self._bump_key("subscriptions", (business_id, task_type))
+    def invalidate_subscription(self, business_id: str, event_type: str) -> None:
+        self._bump_key("subscriptions", (business_id, event_type))
 
     def invalidate_subscription_queue(self, queue: str) -> None:
         self._bump_key("subscription_queues", queue)
@@ -223,15 +223,15 @@ class MetadataCache:
             self.invalidate_credential(str(payload["credential_id"]))
         elif scope == "service" and payload.get("service_name"):
             self.invalidate_service(str(payload["service_name"]))
-        elif scope == "task_type":
-            self.invalidate_task_type(
+        elif scope == "event_type":
+            self.invalidate_event_type(
                 str(payload.get("business_id", "")),
-                str(payload.get("task_type", "")),
+                str(payload.get("event_type", "")),
             )
         elif scope == "subscription":
             self.invalidate_subscription(
                 str(payload.get("business_id", "")),
-                str(payload.get("task_type", "")),
+                str(payload.get("event_type", "")),
             )
         elif scope == "subscription_queue" and payload.get("queue"):
             self.invalidate_subscription_queue(str(payload["queue"]))

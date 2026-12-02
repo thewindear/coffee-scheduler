@@ -23,8 +23,8 @@ else
     redis.call("HSET", KEYS[2], "status", "DEAD", "finished_at", now_ms, "worker_id", worker_id)
     redis.call("HDEL", KEYS[2],
         "payload", "receipt", "lease_ttl", "max_retries", "priority", "scheduled_at",
-        "retry_count", "pulled_at", "idempotency_key", "business_request_id",
-        "artifacts", "source_task_id", "completion_id", "step", "parent_task_id", "rerun_of_task_id"
+        "retry_count", "pulled_at", "idempotency_key", "artifacts",
+        "trace_id", "trigger_event_id", "depth", "step", "rerun_of_task_id"
     )
     redis.call("RPUSH", KEYS[4], task_id)
     redis.call("EXPIRE", KEYS[2], hash_ttl_sec)

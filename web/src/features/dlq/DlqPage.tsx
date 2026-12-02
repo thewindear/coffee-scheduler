@@ -281,25 +281,8 @@ export function DlqPage() {
         ),
       },
       {
-        id: 'kindType',
-        header: () => t('dlq.columns.kindType'),
-        cell: ({ row }) => (
-          <div className="space-y-0.5 text-xs">
-            <div className="flex items-center gap-1.5">
-              <Badge variant="outline" className="font-mono text-[11px]">
-                {row.original.task_kind}
-              </Badge>
-              {row.original.task_type && (
-                <span className="font-mono">{row.original.task_type}</span>
-              )}
-            </div>
-            {row.original.business_id && (
-              <div className="font-mono text-[11px] text-muted-foreground">
-                {row.original.business_id}
-              </div>
-            )}
-          </div>
-        ),
+        accessorKey: 'business_id',
+        header: () => t('tasks.filters.businessId'),
       },
       {
         accessorKey: 'retry_count',

@@ -102,13 +102,13 @@ class TaskRecord(Base):
         Index("idx_queue_status", "queue", "status", "created_at"),
         Index("idx_worker", "worker_id", "pulled_at"),
         Index("idx_business_created", "business_id", "created_at"),
-        Index("idx_source_task", "source_task_id"),
-        Index("idx_completion", "completion_id"),
-        Index("idx_kind_status_created", "task_kind", "status", "created_at"),
+        Index("idx_status_created", "status", "created_at"),
+        Index("idx_task_trace_created", "trace_id", "created_at"),
+        Index("idx_task_trigger_event", "trigger_event_id"),
         {
             "mysql_engine": "InnoDB",
             "mysql_charset": "utf8mb4",
-            "comment": "任务执行流水表（MySQL 按天分区），记录普通任务、源任务与下游处理任务的状态、载荷、回执及关联关系",
+            "comment": "任务执行流水表（MySQL 按天分区），记录统一队列任务的状态、载荷、回执、链路追踪与触发来源",
         },
     )
 
@@ -153,9 +153,6 @@ class TaskRecord(Base):
     max_retries: Mapped[int | None] = mapped_column(
         SmallInteger, comment="本次任务允许的最大重试次数"
     )
-    requested_recipients: Mapped[list[str] | None] = mapped_column(
-        JSON, comment="提交时显式指定的附加接收服务列表（JSON）"
-    )
     scheduled_at: Mapped[int] = mapped_column(
         BigInteger, nullable=False, comment="计划执行时间戳（ms）"
     )
@@ -178,21 +175,8 @@ class TaskRecord(Base):
         comment="记录最后更新时间（UTC）",
     )
 
-    # Result-delivery fields (defaulted/nullable for backward compatibility with normal tasks)
-    task_kind: Mapped[str] = mapped_column(
-        String(24),
-        nullable=False,
-        default="normal",
-        comment="任务种类（normal 普通任务 / source 源任务 / processing 下游处理任务）",
-    )
     business_id: Mapped[str | None] = mapped_column(
         ScopeName, nullable=True, comment="所属业务标识"
-    )
-    business_request_id: Mapped[str | None] = mapped_column(
-        String(128), nullable=True, comment="上游业务侧请求追踪 ID"
-    )
-    task_type: Mapped[str | None] = mapped_column(
-        ScopeName, nullable=True, comment="使用者定义的任务类型"
     )
     lease_generation: Mapped[int] = mapped_column(
         Integer,
@@ -200,82 +184,93 @@ class TaskRecord(Base):
         default=0,
         comment="租约代次，每次成功领取递增，用于防止过期持有者提交回执",
     )
-    source_task_id: Mapped[str | None] = mapped_column(
-        String(36), nullable=True, comment="关联的来源源任务 ID"
+    trace_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, comment="全局链路追踪 ID（UUIDv7）"
     )
-    completion_id: Mapped[str | None] = mapped_column(
-        String(36), nullable=True, comment="关联的源任务完成记录 ID"
+    trigger_event_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, comment="触发该任务的上游事件 ID"
+    )
+    depth: Mapped[int] = mapped_column(
+        SmallInteger,
+        nullable=False,
+        default=0,
+        comment="任务所处的事件链路深度（根任务为 0）",
     )
     recipient_service: Mapped[str | None] = mapped_column(
-        ScopeName, nullable=True, comment="下游处理任务的接收服务身份"
+        ScopeName, nullable=True, comment="订阅派发任务的目标接收服务身份"
     )
     step: Mapped[str | None] = mapped_column(
-        ScopeName, nullable=True, comment="下游处理任务对应的订阅步骤名"
-    )
-    parent_task_id: Mapped[str | None] = mapped_column(
-        String(36), nullable=True, comment="父任务 ID，用于追踪衍生或补跑链路"
+        ScopeName, nullable=True, comment="订阅派发任务对应的订阅步骤名"
     )
     rerun_of_task_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True, comment="显式补跑时的原任务 ID"
     )
-    processing_result: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON, nullable=True, comment="下游处理任务回报的业务处理结果（JSON）"
-    )
 
 
-class TaskCompletion(Base):
-    __tablename__ = "task_completions"
+class EventRecord(Base):
+    __tablename__ = "event_records"
     __table_args__ = (
-        UniqueConstraint("source_task_id", name="uk_completion_collection_task"),
-        Index("idx_comp_business_time", "business_id", "completed_at_ms"),
+        UniqueConstraint("source_task_id", name="uk_event_source_task"),
+        UniqueConstraint("business_id", "event_type", "idempotency_key", name="uk_event_idempotency"),
+        Index("idx_event_business_time", "business_id", "emitted_at_ms"),
+        Index("idx_event_trace", "trace_id", "emitted_at_ms"),
         {
             "mysql_engine": "InnoDB",
             "mysql_charset": "utf8mb4",
-            "comment": "源任务完成回执表，持久化保存稳定的 completion_id、结果摘要、产物引用及接收方快照",
+            "comment": "不可变结果事件表，存储自驱上报与任务 ACK 发射的事件摘要、产物引用、血缘及接收方快照",
         },
     )
 
-    completion_id: Mapped[str] = mapped_column(
-        String(36), primary_key=True, comment="完成记录唯一 ID（UUIDv7）"
-    )
-    source_task_id: Mapped[str] = mapped_column(
-        String(36), nullable=False, comment="来源源任务 ID（全局唯一）"
-    )
-    lease_generation: Mapped[int] = mapped_column(
-        Integer, nullable=False, comment="确认完成时的有效租约代次"
+    event_id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, comment="事件唯一 ID（UUIDv7）"
     )
     business_id: Mapped[str] = mapped_column(
         ScopeName, nullable=False, comment="所属业务标识"
     )
-    task_type: Mapped[str] = mapped_column(
-        ScopeName, nullable=False, comment="使用者定义的任务类型"
+    event_type: Mapped[str] = mapped_column(
+        ScopeName, nullable=False, comment="使用者定义的事件类型"
     )
     business_request_id: Mapped[str | None] = mapped_column(
         String(128), nullable=True, comment="上游业务侧请求追踪 ID"
     )
-    worker_id: Mapped[str] = mapped_column(
-        String(128), nullable=False, comment="提交完成回执的 Worker 实例 ID"
+    trace_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, comment="全局链路追踪 ID（UUIDv7）"
     )
-    worker_service: Mapped[str | None] = mapped_column(
-        String(64), comment="提交完成回执的执行服务身份"
+    parent_event_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, comment="父事件 ID（多层串联时指向上游触发事件）"
     )
-    completed_at_ms: Mapped[int] = mapped_column(
-        BigInteger, nullable=False, comment="源任务完成确认时间戳（ms）"
+    source_task_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, comment="发射该事件的任务 ID（自驱直接上报时为空）"
+    )
+    depth: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, comment="事件所处的链路深度（根事件为 0）"
+    )
+    producer_service: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="发射该事件的服务身份"
+    )
+    producer_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment="发射该事件的生产者或 Worker 实例 ID"
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="调用方传入的事件幂等防重键"
+    )
+    emitted_at_ms: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, comment="事件发射时间戳（ms）"
     )
     receipt_hash: Mapped[str] = mapped_column(
-        String(64), nullable=False, comment="回执内容校验哈希（SHA-256），用于幂等重放与冲突检测"
+        String(64), nullable=False, comment="事件内容校验哈希（SHA-256），用于幂等重放与冲突检测"
     )
     summary: Mapped[dict[str, Any]] = mapped_column(
-        JSON, nullable=False, comment="源任务回报的结果摘要对象（JSON）"
+        JSON, nullable=False, comment="事件结果摘要对象（JSON）"
     )
     artifacts: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON, nullable=False, comment="版本化产物引用列表（JSON，含 storage/uri/meta）"
     )
     extra: Mapped[dict[str, Any]] = mapped_column(
-        JSON, nullable=False, comment="回执扩展信息（JSON）"
+        JSON, nullable=False, comment="事件扩展信息（JSON）"
     )
     recipient_snapshot: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON, nullable=False, comment="完成事务内固化的下游接收方快照列表（JSON）"
+        JSON, nullable=False, comment="发射事务内固化的下游接收方快照列表（JSON）"
     )
     artifact_expires_at_ms: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True, comment="产物可补跑保留截止时间戳（ms）"
@@ -300,25 +295,26 @@ class DeliveryDispatch(Base):
         UniqueConstraint("normal_dedup_key", name="uk_normal_dispatch"),
         UniqueConstraint("rerun_idempotency_key", name="uk_rerun_idemp"),
         Index("idx_dispatch_pending", "status", "delivery_mode", "created_at"),
-        Index("idx_dispatch_collection", "source_task_id", "created_at"),
+        Index("idx_dispatch_event", "event_id", "created_at"),
+        Index("idx_dispatch_trace", "trace_id", "created_at"),
         Index(
-            "idx_dispatch_business", "business_id", "recipient_service", "status", "completed_at_ms"
+            "idx_dispatch_business", "business_id", "recipient_service", "status", "emitted_at_ms"
         ),
         {
             "mysql_engine": "InnoDB",
             "mysql_charset": "utf8mb4",
-            "comment": "结果派发记录表，记录每次源任务完成后的下游 HTTP 处理任务或 Kafka 兼容发布投递状态",
+            "comment": "结果派发记录表，记录每次事件发射后的下游 HTTP 任务或 Kafka 兼容发布投递状态",
         },
     )
 
     dispatch_id: Mapped[str] = mapped_column(
         String(36), primary_key=True, comment="派发记录唯一 ID（UUIDv7）"
     )
-    completion_id: Mapped[str] = mapped_column(
-        String(36), nullable=False, comment="关联的源任务完成记录 ID"
+    event_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, comment="关联的事件唯一 ID"
     )
-    source_task_id: Mapped[str] = mapped_column(
-        String(36), nullable=False, comment="关联的来源源任务 ID"
+    trace_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, comment="关联的全局链路追踪 ID"
     )
     business_id: Mapped[str] = mapped_column(
         ScopeName, nullable=False, comment="所属业务标识"
@@ -330,7 +326,7 @@ class DeliveryDispatch(Base):
         ScopeName, nullable=False, comment="目标接收服务的订阅步骤名"
     )
     target_queue: Mapped[str] = mapped_column(
-        ScopeName, nullable=False, comment="下游处理任务投递的目标逻辑队列名"
+        ScopeName, nullable=False, comment="下游任务投递的目标逻辑队列名"
     )
     delivery_mode: Mapped[str] = mapped_column(
         String(16), nullable=False, comment="交付方式（http 下游拉取任务 / kafka 兼容发布）"
@@ -344,7 +340,7 @@ class DeliveryDispatch(Base):
     normal_dedup_key: Mapped[str | None] = mapped_column(
         String(160),
         nullable=True,
-        comment="正常派发唯一去重键，基于 completion_id/recipient_service/step",
+        comment="正常派发唯一去重键，基于 event_id/recipient_service/step",
     )
     rerun_idempotency_key: Mapped[str | None] = mapped_column(
         String(128), nullable=True, comment="定向补跑请求的幂等防重键"
@@ -353,10 +349,10 @@ class DeliveryDispatch(Base):
         String(24),
         nullable=False,
         default="PENDING",
-        comment="派发状态（PENDING 待派发 / DISPATCHED 已创建处理任务 / KAFKA_PUBLISHED 已发布至 Kafka）",
+        comment="派发状态（PENDING 待派发 / DISPATCHED 已创建下游任务 / KAFKA_PUBLISHED 已发布至 Kafka）",
     )
-    processing_task_id: Mapped[str | None] = mapped_column(
-        String(36), nullable=True, comment="关联创建的下游处理任务 ID"
+    target_task_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, comment="关联创建的下游任务 ID"
     )
     parent_dispatch_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True, comment="补跑派发关联的原派发记录 ID"
@@ -373,8 +369,8 @@ class DeliveryDispatch(Base):
     last_error: Mapped[str | None] = mapped_column(
         String(512), nullable=True, comment="最近一次派发或发布失败的错误信息"
     )
-    completed_at_ms: Mapped[int] = mapped_column(
-        BigInteger, nullable=False, comment="关联源任务的完成时间戳（ms），用于积压与超时统计"
+    emitted_at_ms: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, comment="关联事件的发射时间戳（ms），用于积压与超时统计"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=False),
@@ -437,7 +433,7 @@ class ServiceGrant(Base):
     __table_args__ = {
         "mysql_charset": "utf8mb4",
         "mysql_collate": "utf8mb4_0900_bin",
-        "comment": "服务操作授权表，按服务、操作类型及业务/队列/任务类型范围控制访问权限",
+        "comment": "服务操作授权表，按服务、操作类型及业务/队列/事件类型范围控制访问权限",
     }
 
     service_name: Mapped[str] = mapped_column(
@@ -448,7 +444,7 @@ class ServiceGrant(Base):
     operation: Mapped[str] = mapped_column(
         String(24),
         primary_key=True,
-        comment="授权操作类型（submit/pull/task_read/task_retry/task_rerun/dlq_read/dlq_retry/monitor/metrics/cron_read/cron_manage）",
+        comment="授权操作类型（submit/event_emit/pull/task_read/task_retry/task_rerun/dlq_read/dlq_retry/monitor/metrics/cron_read/cron_manage）",
     )
     business_id: Mapped[str] = mapped_column(
         ScopeName,
@@ -462,11 +458,11 @@ class ServiceGrant(Base):
         default="",
         comment="授权限定的逻辑队列名（空字符串表示不限）",
     )
-    task_type: Mapped[str] = mapped_column(
+    event_type: Mapped[str] = mapped_column(
         ScopeName,
         primary_key=True,
         default="",
-        comment="授权限定的任务类型（空字符串表示不限）",
+        comment="授权限定的事件类型（空字符串表示不限）",
     )
 
 
@@ -475,14 +471,14 @@ class SubscriptionScope(Base):
     __table_args__ = {
         "mysql_charset": "utf8mb4",
         "mysql_collate": "utf8mb4_0900_bin",
-        "comment": "结果订阅作用域锁表，按业务与任务类型维度串行化订阅变更与完成快照并发",
+        "comment": "事件订阅作用域锁表，按业务与事件类型维度串行化管理端订阅变更并发",
     }
 
     business_id: Mapped[str] = mapped_column(
         ScopeName, primary_key=True, comment="作用域所属业务标识"
     )
-    task_type: Mapped[str] = mapped_column(
-        ScopeName, primary_key=True, comment="作用域对应的任务类型"
+    event_type: Mapped[str] = mapped_column(
+        ScopeName, primary_key=True, comment="作用域对应的事件类型"
     )
 
 
@@ -504,24 +500,24 @@ class SubscriptionQueue(Base):
     )
 
 
-class ResultSubscription(Base):
-    __tablename__ = "result_subscriptions"
+class EventSubscription(Base):
+    __tablename__ = "event_subscriptions"
     __table_args__ = {
         "mysql_charset": "utf8mb4",
         "mysql_collate": "utf8mb4_0900_bin",
-        "comment": "持久 HTTP 结果订阅表，按业务、任务类型、接收服务与步骤定义启停状态及目标队列",
+        "comment": "持久事件订阅表，按业务、事件类型、接收服务与步骤定义启停状态及目标队列",
     }
 
     business_id: Mapped[str] = mapped_column(
         ScopeName, primary_key=True, comment="订阅所属业务标识"
     )
-    task_type: Mapped[str] = mapped_column(
-        ScopeName, primary_key=True, comment="订阅监听的源任务类型"
+    event_type: Mapped[str] = mapped_column(
+        ScopeName, primary_key=True, comment="订阅监听的事件类型"
     )
     recipient_service: Mapped[str] = mapped_column(
         ForeignKey("service_identities.name"),
         primary_key=True,
-        comment="接收结果的服务身份，关联 service_identities.name",
+        comment="接收事件的服务身份，关联 service_identities.name",
     )
     step: Mapped[str] = mapped_column(
         ScopeName, primary_key=True, comment="接收服务对应的处理步骤名"
@@ -530,51 +526,42 @@ class ResultSubscription(Base):
         ForeignKey("subscription_queues.queue"),
         comment="派发目标处理队列名，关联 subscription_queues.queue",
     )
+    delivery_mode: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="http",
+        comment="订阅交付方式（http 下游拉取任务 / kafka 兼容发布）",
+    )
+    kafka_topic: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="Kafka 兼容发布的目标 Topic 名"
+    )
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, comment="订阅是否启用（true 启用 / false 停用）"
     )
 
 
-class SourceSubmission(Base):
-    __tablename__ = "source_submissions"
-    __table_args__ = {
-        "comment": "源任务幂等提交映射表，按作用域幂等键唯一映射已创建的源任务 ID",
-    }
-
-    scope_key: Mapped[str] = mapped_column(
-        String(64), primary_key=True, comment="按业务与幂等键派生的作用域唯一键"
-    )
-    task_id: Mapped[str] = mapped_column(
-        String(36), comment="已创建的源任务 ID（UUIDv7）"
-    )
-
-
-class TaskTypeConfigRecord(Base):
-    __tablename__ = "task_type_configs"
+class EventTypeConfigRecord(Base):
+    __tablename__ = "event_type_configs"
     __table_args__ = (
-        Index("idx_task_type_configs_task_type", "task_type"),
-        Index("idx_task_type_configs_queue", "queue"),
+        Index("idx_event_type_configs_event_type", "event_type"),
         {
             "mysql_charset": "utf8mb4",
             "mysql_collate": "utf8mb4_0900_bin",
-            "comment": "动态源任务类型路由与结果派发配置表",
+            "comment": "动态事件类型与结果派发配置表（独立于执行队列）",
         },
     )
 
     business_id: Mapped[str] = mapped_column(
         ScopeName, primary_key=True, comment="所属业务标识"
     )
-    task_type: Mapped[str] = mapped_column(
-        ScopeName, primary_key=True, comment="使用者定义的源任务类型"
+    event_type: Mapped[str] = mapped_column(
+        ScopeName, primary_key=True, comment="使用者定义的事件类型"
     )
-    queue: Mapped[str] = mapped_column(
-        ScopeName, nullable=False, comment="源任务投递的目标逻辑队列名"
-    )
-    delivery_enabled: Mapped[bool] = mapped_column(
+    enabled: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
         default=True,
-        comment="源任务完成后是否启用下游结果派发",
+        comment="该事件类型是否允许发射与派发",
     )
     default_services: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON,
@@ -586,7 +573,7 @@ class TaskTypeConfigRecord(Base):
         JSON,
         nullable=False,
         default=list,
-        comment="允许提交方按需附加的共享接收方规则列表",
+        comment="允许发射方按需附加的共享接收方规则列表",
     )
     artifact_retention_seconds: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="产物保留时长覆盖值（秒）"

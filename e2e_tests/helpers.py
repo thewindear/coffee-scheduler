@@ -22,15 +22,12 @@ async def submit_task(
     *,
     headers: dict[str, str] | None = None,
     queue: str | None = None,
-    task_type: str | None = None,
     payload: dict[str, Any] | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"payload": {} if payload is None else payload, **extra}
     if queue is not None:
         body["queue"] = queue
-    if task_type is not None:
-        body["task_type"] = task_type
     resp = await client.post("/api/v1/tasks", json=body, headers=headers)
     assert resp.status_code == 200, f"submit_task failed: {resp.status_code} {resp.text}"
     return resp.json()
@@ -63,7 +60,8 @@ async def ack_task(
     summary: dict[str, Any] | None = None,
     artifacts: list[dict[str, Any]] | None = None,
     extra: dict[str, Any] | None = None,
-    processing_result: dict[str, Any] | None = None,
+    receipt: dict[str, Any] | None = None,
+    emit_event: dict[str, Any] | None = None,
     duration_ms: int | None = None,
     headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -78,8 +76,10 @@ async def ack_task(
         body["artifacts"] = artifacts
     if extra is not None:
         body["extra"] = extra
-    if processing_result is not None:
-        body["processing_result"] = processing_result
+    if emit_event is not None:
+        body["emit_event"] = emit_event
+    if receipt is not None:
+        body["receipt"] = receipt
     if duration_ms is not None:
         body["duration_ms"] = duration_ms
     resp = await client.post(f"/api/v1/tasks/{task_id}/ack", json=body, headers=headers)
@@ -288,83 +288,36 @@ async def send_task_to_dlq(
     return {"task_id": sub["task_id"], "submit": sub, "pulled": pulled, "nack": nack}
 
 
-async def seed_source_and_dispatch(
+async def emit_event(client: httpx.AsyncClient, *, headers=None, **body: Any) -> dict[str, Any]:
+    response = await client.post("/api/v1/events", json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def emit_and_dispatch(
     app: FastAPI,
     client: httpx.AsyncClient,
     *,
-    task_type: str,
-    business_id: str | None = None,
-    payload: dict[str, Any] | None = None,
+    event_type: str,
+    business_id: str,
     summary: dict[str, Any] | None = None,
     artifacts: list[dict[str, Any]] | None = None,
     recipient_services: list[str] | None = None,
-    worker_id: str = "src-w1",
-    priority: int = 5,
-    batch_size: int = 100,
-    submit_headers: dict[str, str] | None = None,
-    pull_headers: dict[str, str] | None = None,
     dispatch: bool = True,
-    **submit_extra: Any,
 ) -> dict[str, Any]:
-    """Submit a source task, pull until it is leased, ack it, and optionally dispatch.
-
-    Note: Pulling from the task type's source queue also leases any pre-existing
-    ``READY`` tasks of ``>= priority`` on the same queue. Callers wanting an
-    untouched queue should use an isolated queue or pass a strictly higher
-    ``priority``.
-    """
-    extra = dict(submit_extra)
-    if business_id is not None:
-        extra["business_id"] = business_id
-    if recipient_services is not None:
-        extra["recipient_services"] = recipient_services
-    sub = await submit_task(
-        client,
-        headers=submit_headers,
-        task_type=task_type,
-        payload=payload,
-        priority=priority,
-        **extra,
-    )
-    source_queue = sub["queue"]
-    pulled = await _pull_until_task(
-        client,
-        queue=source_queue,
-        task_id=sub["task_id"],
-        worker_id=worker_id,
-        batch_size=batch_size,
-        headers=pull_headers,
-    )
-    ack = await ack_task(
-        client,
-        sub["task_id"],
-        queue=source_queue,
-        worker_id=worker_id,
-        lease_generation=pulled["lease_generation"],
-        summary=summary,
-        artifacts=artifacts,
-        headers=pull_headers,
-    )
-    dispatched_count = 0
-    if dispatch:
-        dispatched_count = await app.state.delivery_dispatcher.dispatch_once()
-    return {
-        "task_id": sub["task_id"],
-        "queue": source_queue,
-        "submit": sub,
-        "pulled": pulled,
-        "ack": ack,
-        "dispatched_count": dispatched_count,
-    }
+    body = {"business_id": business_id, "event_type": event_type, "summary": summary or {},
+            "artifacts": artifacts or [], "recipient_services": recipient_services}
+    event = await emit_event(client, **body)
+    dispatched_count = await app.state.delivery_dispatcher.dispatch_once() if dispatch else 0
+    return {**event, "dispatched_count": dispatched_count}
 
 
-async def upsert_task_type(
+async def upsert_event_type(
     client: httpx.AsyncClient,
     business_id: str,
-    task_type: str,
+    event_type: str,
     *,
-    queue: str,
-    delivery_enabled: bool = True,
+    enabled: bool = True,
     default_services: list[dict[str, Any]] | None = None,
     shared_grants: list[dict[str, Any]] | None = None,
     artifact_retention_seconds: int | None = None,
@@ -372,8 +325,7 @@ async def upsert_task_type(
     headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
-        "queue": queue,
-        "delivery_enabled": delivery_enabled,
+        "enabled": enabled,
         "default_services": [] if default_services is None else default_services,
         "shared_grants": [] if shared_grants is None else shared_grants,
     }
@@ -382,11 +334,11 @@ async def upsert_task_type(
     if e2e_timeout_seconds is not None:
         body["e2e_timeout_seconds"] = e2e_timeout_seconds
     resp = await client.put(
-        f"/api/v1/admin/task-types/{business_id}/{task_type}",
+        f"/api/v1/admin/event-types/{business_id}/{event_type}",
         json=body,
         headers=headers,
     )
-    assert resp.status_code == 200, f"upsert_task_type failed: {resp.status_code} {resp.text}"
+    assert resp.status_code == 200, f"upsert_event_type failed: {resp.status_code} {resp.text}"
     return resp.json()
 
 
@@ -394,7 +346,7 @@ async def create_subscription(
     client: httpx.AsyncClient,
     *,
     business_id: str,
-    task_type: str,
+    event_type: str,
     recipient_service: str,
     step: str,
     queue: str,
@@ -404,7 +356,7 @@ async def create_subscription(
         "/api/v1/admin/subscriptions",
         json={
             "business_id": business_id,
-            "task_type": task_type,
+            "event_type": event_type,
             "recipient_service": recipient_service,
             "step": step,
             "queue": queue,

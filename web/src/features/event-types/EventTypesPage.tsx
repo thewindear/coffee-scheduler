@@ -7,10 +7,10 @@ import { type FormEvent, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
-  type TaskTypeConfigResponse,
-  deleteTaskType,
-  listTaskTypes,
-} from '@/api/task-types'
+  type EventTypeConfigResponse,
+  deleteEventType,
+  listEventTypes,
+} from '@/api/event-types'
 import { DataTable } from '@/components/common/DataTable'
 import { TimeDisplay } from '@/components/common/TimeDisplay'
 import { Badge } from '@/components/ui/badge'
@@ -28,53 +28,53 @@ import { Input } from '@/components/ui/input'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 import { isAdmin } from '@/lib/permissions'
 import { useAuthStore } from '@/stores/authStore'
-import { TaskTypeDrawer } from './TaskTypeDrawer'
+import { EventTypeDrawer } from './EventTypeDrawer'
 
 function normalizeUtcIso(iso: string): string {
   if (!iso) return iso
   return /Z$|[+-]\d{2}:\d{2}$/.test(iso) ? iso : `${iso}Z`
 }
 
-export function TaskTypesPage() {
+export function EventTypesPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const identity = useAuthStore((s) => s.identity)
   const admin = isAdmin(identity)
 
   const [businessInput, setBusinessInput] = useState('')
-  const [taskTypeInput, setTaskTypeInput] = useState('')
+  const [eventTypeInput, setEventTypeInput] = useState('')
   const [appliedBusiness, setAppliedBusiness] = useState('')
-  const [appliedTaskType, setAppliedTaskType] = useState('')
+  const [appliedEventType, setAppliedEventType] = useState('')
 
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [editingConfig, setEditingConfig] = useState<TaskTypeConfigResponse | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<TaskTypeConfigResponse | null>(null)
+  const [editingConfig, setEditingConfig] = useState<EventTypeConfigResponse | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<EventTypeConfigResponse | null>(null)
   const [deleteConflictDetail, setDeleteConflictDetail] = useState<string | null>(null)
 
   const queryParams = useMemo(() => {
-    const params: { business_id?: string; task_type?: string } = {}
+    const params: { business_id?: string; event_type?: string } = {}
     if (appliedBusiness.trim()) params.business_id = appliedBusiness.trim()
-    if (appliedTaskType.trim()) params.task_type = appliedTaskType.trim()
+    if (appliedEventType.trim()) params.event_type = appliedEventType.trim()
     return params
-  }, [appliedBusiness, appliedTaskType])
+  }, [appliedBusiness, appliedEventType])
 
-  const taskTypesQuery = useQuery({
-    queryKey: ['task-types', queryParams],
-    queryFn: () => listTaskTypes(queryParams),
+  const eventTypesQuery = useQuery({
+    queryKey: ['event-types', queryParams],
+    queryFn: () => listEventTypes(queryParams),
     enabled: admin,
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (cfg: TaskTypeConfigResponse) => deleteTaskType(cfg.business_id, cfg.task_type),
+    mutationFn: (cfg: EventTypeConfigResponse) => deleteEventType(cfg.business_id, cfg.event_type),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['task-types'] })
-      toast.success(t('taskTypes.toast.deleted'))
+      void queryClient.invalidateQueries({ queryKey: ['event-types'] })
+      toast.success(t('eventTypes.toast.deleted'))
       setDeleteConflictDetail(null)
       setDeleteTarget(null)
     },
     onError: (err) => {
       if (axios.isAxiosError(err) && err.response?.status === 409) {
-        setDeleteConflictDetail(extractApiDetail(err, t('taskTypes.deleteDialog.conflictTitle')))
+        setDeleteConflictDetail(extractApiDetail(err, t('eventTypes.deleteDialog.conflictTitle')))
         return
       }
       toast.error(extractApiDetail(err, t('errors.unknown')))
@@ -84,14 +84,14 @@ export function TaskTypesPage() {
   const handleFilterSubmit = (e: FormEvent) => {
     e.preventDefault()
     setAppliedBusiness(businessInput)
-    setAppliedTaskType(taskTypeInput)
+    setAppliedEventType(eventTypeInput)
   }
 
   const handleResetFilters = () => {
     setBusinessInput('')
-    setTaskTypeInput('')
+    setEventTypeInput('')
     setAppliedBusiness('')
-    setAppliedTaskType('')
+    setAppliedEventType('')
   }
 
   const handleOpenCreate = () => {
@@ -99,54 +99,45 @@ export function TaskTypesPage() {
     setDrawerOpen(true)
   }
 
-  const handleOpenEdit = (cfg: TaskTypeConfigResponse) => {
+  const handleOpenEdit = (cfg: EventTypeConfigResponse) => {
     setEditingConfig(cfg)
     setDrawerOpen(true)
   }
 
-  const handleOpenDelete = (cfg: TaskTypeConfigResponse) => {
+  const handleOpenDelete = (cfg: EventTypeConfigResponse) => {
     setDeleteConflictDetail(null)
     setDeleteTarget(cfg)
   }
 
-  const columns = useMemo<ColumnDef<TaskTypeConfigResponse>[]>(
+  const columns = useMemo<ColumnDef<EventTypeConfigResponse>[]>(
     () => [
       {
         accessorKey: 'business_id',
-        header: t('taskTypes.columns.businessId'),
+        header: t('eventTypes.columns.businessId'),
         cell: ({ row }) => <span className="font-mono text-xs">{row.original.business_id}</span>,
       },
       {
-        accessorKey: 'task_type',
-        header: t('taskTypes.columns.taskType'),
+        accessorKey: 'event_type',
+        header: t('eventTypes.columns.eventType'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{row.original.task_type}</span>
+          <span className="font-mono text-xs font-medium">{row.original.event_type}</span>
         ),
       },
       {
-        accessorKey: 'queue',
-        header: t('taskTypes.columns.queue'),
+        accessorKey: 'enabled',
+        header: t('eventTypes.columns.enabled'),
         cell: ({ row }) => (
-          <Badge variant="outline" className="font-mono text-xs">
-            {row.original.queue}
-          </Badge>
-        ),
-      },
-      {
-        accessorKey: 'delivery_enabled',
-        header: t('taskTypes.columns.deliveryEnabled'),
-        cell: ({ row }) => (
-          <Badge variant={row.original.delivery_enabled ? 'default' : 'secondary'}>
-            {row.original.delivery_enabled ? t('common.enabled') : t('common.disabled')}
+          <Badge variant={row.original.enabled ? 'default' : 'secondary'}>
+            {row.original.enabled ? t('common.enabled') : t('common.disabled')}
           </Badge>
         ),
       },
       {
         id: 'rules',
-        header: t('taskTypes.columns.rulesSummary'),
+        header: t('eventTypes.columns.rulesSummary'),
         cell: ({ row }) => (
           <span className="text-xs text-muted-foreground">
-            {t('taskTypes.rulesCount', {
+            {t('eventTypes.rulesCount', {
               defaults: row.original.default_services.length,
               shared: row.original.shared_grants.length,
             })}
@@ -155,7 +146,7 @@ export function TaskTypesPage() {
       },
       {
         accessorKey: 'artifact_retention_seconds',
-        header: t('taskTypes.columns.retention'),
+        header: t('eventTypes.columns.retention'),
         cell: ({ row }) => (
           <span className="tabular-nums text-xs">
             {row.original.artifact_retention_seconds ?? '-'}
@@ -164,14 +155,14 @@ export function TaskTypesPage() {
       },
       {
         accessorKey: 'e2e_timeout_seconds',
-        header: t('taskTypes.columns.e2eTimeout'),
+        header: t('eventTypes.columns.e2eTimeout'),
         cell: ({ row }) => (
           <span className="tabular-nums text-xs">{row.original.e2e_timeout_seconds ?? '-'}</span>
         ),
       },
       {
         accessorKey: 'updated_at',
-        header: t('taskTypes.columns.updatedAt'),
+        header: t('eventTypes.columns.updatedAt'),
         cell: ({ row }) => (
           <TimeDisplay value={normalizeUtcIso(row.original.updated_at)} className="text-xs" />
         ),
@@ -188,7 +179,7 @@ export function TaskTypesPage() {
               onClick={() => handleOpenEdit(row.original)}
             >
               <Pencil className="h-3.5 w-3.5" />
-              <span>{t('taskTypes.editAction')}</span>
+              <span>{t('eventTypes.editAction')}</span>
             </Button>
             <Button
               type="button"
@@ -213,9 +204,9 @@ export function TaskTypesPage() {
         <CardHeader>
           <div className="flex items-center gap-2 text-destructive">
             <ShieldAlert className="h-5 w-5" />
-            <CardTitle>{t('taskTypes.permissionDeniedTitle')}</CardTitle>
+            <CardTitle>{t('eventTypes.permissionDeniedTitle')}</CardTitle>
           </div>
-          <CardDescription>{t('taskTypes.permissionDeniedDesc')}</CardDescription>
+          <CardDescription>{t('eventTypes.permissionDeniedDesc')}</CardDescription>
         </CardHeader>
         <CardContent>
           <div className="text-sm text-muted-foreground">
@@ -233,23 +224,23 @@ export function TaskTypesPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t('taskTypes.title')}</h1>
-          <p className="text-sm text-muted-foreground">{t('taskTypes.subtitle')}</p>
+          <h1 className="text-xl font-semibold tracking-tight">{t('eventTypes.title')}</h1>
+          <p className="text-sm text-muted-foreground">{t('eventTypes.subtitle')}</p>
         </div>
         <div className="flex items-center gap-2">
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void taskTypesQuery.refetch()}
-            disabled={taskTypesQuery.isFetching}
+            onClick={() => void eventTypesQuery.refetch()}
+            disabled={eventTypesQuery.isFetching}
           >
-            <RefreshCw className={`h-4 w-4 ${taskTypesQuery.isFetching ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${eventTypesQuery.isFetching ? 'animate-spin' : ''}`} />
             <span>{t('common.refresh')}</span>
           </Button>
           <Button type="button" size="sm" onClick={handleOpenCreate}>
             <Plus className="h-4 w-4" />
-            <span>{t('taskTypes.create')}</span>
+            <span>{t('eventTypes.create')}</span>
           </Button>
         </div>
       </div>
@@ -261,53 +252,53 @@ export function TaskTypesPage() {
         <Input
           value={businessInput}
           onChange={(e) => setBusinessInput(e.target.value)}
-          placeholder={t('taskTypes.filters.businessIdPlaceholder')}
+          placeholder={t('eventTypes.filters.businessIdPlaceholder')}
           className="h-9 w-52"
         />
         <Input
-          value={taskTypeInput}
-          onChange={(e) => setTaskTypeInput(e.target.value)}
-          placeholder={t('taskTypes.filters.taskTypePlaceholder')}
+          value={eventTypeInput}
+          onChange={(e) => setEventTypeInput(e.target.value)}
+          placeholder={t('eventTypes.filters.eventTypePlaceholder')}
           className="h-9 w-52"
         />
         <Button type="submit" variant="secondary" size="sm">
-          {t('taskTypes.filters.search')}
+          {t('eventTypes.filters.search')}
         </Button>
-        {(appliedBusiness || appliedTaskType) && (
+        {(appliedBusiness || appliedEventType) && (
           <Button type="button" variant="ghost" size="sm" onClick={handleResetFilters}>
-            {t('taskTypes.filters.reset')}
+            {t('eventTypes.filters.reset')}
           </Button>
         )}
       </form>
 
-      {taskTypesQuery.isError && (
+      {eventTypesQuery.isError && (
         <div
           role="alert"
           className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
         >
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{extractApiDetail(taskTypesQuery.error, t('taskTypes.errorBanner'))}</span>
+            <span>{extractApiDetail(eventTypesQuery.error, t('eventTypes.errorBanner'))}</span>
           </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void taskTypesQuery.refetch()}
+            onClick={() => void eventTypesQuery.refetch()}
           >
-            {t('taskTypes.retry')}
+            {t('eventTypes.retry')}
           </Button>
         </div>
       )}
 
       <DataTable
         columns={columns}
-        data={taskTypesQuery.data ?? []}
-        isLoading={taskTypesQuery.isLoading}
-        getRowId={(row) => `${row.business_id}:${row.task_type}`}
+        data={eventTypesQuery.data ?? []}
+        isLoading={eventTypesQuery.isLoading}
+        getRowId={(row) => `${row.business_id}:${row.event_type}`}
       />
 
-      <TaskTypeDrawer
+      <EventTypeDrawer
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
         editingConfig={editingConfig}
@@ -324,11 +315,11 @@ export function TaskTypesPage() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t('taskTypes.deleteDialog.title')}</DialogTitle>
+            <DialogTitle>{t('eventTypes.deleteDialog.title')}</DialogTitle>
             <DialogDescription>
-              {t('taskTypes.deleteDialog.description', {
+              {t('eventTypes.deleteDialog.description', {
                 businessId: deleteTarget?.business_id ?? '',
-                taskType: deleteTarget?.task_type ?? '',
+                eventType: deleteTarget?.event_type ?? '',
               })}
             </DialogDescription>
           </DialogHeader>
@@ -337,12 +328,12 @@ export function TaskTypesPage() {
             <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
               <div className="flex items-center gap-2 font-semibold">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>{t('taskTypes.deleteDialog.conflictTitle')}</span>
+                <span>{t('eventTypes.deleteDialog.conflictTitle')}</span>
               </div>
               <p className="text-foreground/90">
-                {t('taskTypes.deleteDialog.conflictGuide', {
+                {t('eventTypes.deleteDialog.conflictGuide', {
                   businessId: deleteTarget?.business_id ?? '',
-                  taskType: deleteTarget?.task_type ?? '',
+                  eventType: deleteTarget?.event_type ?? '',
                 })}
               </p>
               <p className="font-mono text-[11px] opacity-90">{deleteConflictDetail}</p>
@@ -355,7 +346,7 @@ export function TaskTypesPage() {
                       setDeleteConflictDetail(null)
                     }}
                   >
-                    <span>{t('taskTypes.deleteDialog.goToSubscriptions')}</span>
+                    <span>{t('eventTypes.deleteDialog.goToSubscriptions')}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </Button>

@@ -33,7 +33,7 @@ FEATURE_NAMESPACES = (
     "queues",
     "workers",
     "cronJobs",
-    "taskTypes",
+    "eventTypes",
     "subscriptions",
 )
 
@@ -106,7 +106,7 @@ def test_f19_no_whitespace_only_or_untranslated_placeholder_values():
         "queues.title",
         "workers.title",
         "cronJobs.title",
-        "taskTypes.title",
+        "eventTypes.title",
         "subscriptions.title",
     ):
         assert title_key in zh and title_key in en, f"Missing {title_key!r}"
@@ -124,19 +124,15 @@ def test_f19_i18next_runtime_interpolation_for_management_and_monitoring_keys():
     cases = [
         ("dashboard.kpi.onlineWindowDesc", {"seconds": 60}, ["60"]),
         ("queues.totalCount", {"count": 7}, ["7"]),
-        (
-            "tasks.drawer.stepRerunConfirmDesc",
-            {"service": "worker-svc", "step": "encode"},
-            ["worker-svc", "encode"],
-        ),
+        ("tasks.drawer.retryConfirmDesc", {"taskId": "job-1"}, ["job-1"]),
         ("dlq.confirmDialog.selectedDesc", {"queue": "q-orders", "count": 3}, ["q-orders", "3"]),
         ("workers.onlineWindowBanner", {"seconds": 45}, ["45"]),
         ("cronJobs.toast.toggledOn", {"name": "nightly"}, ["nightly"]),
         ("cronJobs.deleteDialog.description", {"name": "nightly"}, ["nightly"]),
-        ("taskTypes.rulesCount", {"defaults": 2, "shared": 1}, ["2", "1"]),
+        ("eventTypes.rulesCount", {"defaults": 2, "shared": 1}, ["2", "1"]),
         (
-            "taskTypes.deleteDialog.conflictGuide",
-            {"businessId": "b1", "taskType": "t1"},
+            "eventTypes.deleteDialog.conflictGuide",
+            {"businessId": "b1", "eventType": "t1"},
             ["b1", "t1"],
         ),
         ("subscriptions.toast.toggledOff", {"service": "svc", "step": "s1"}, ["svc", "s1"]),

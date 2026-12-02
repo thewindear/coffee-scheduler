@@ -179,11 +179,11 @@ async def test_service_self_lockout_and_last_admin_protection(app_bundle):
 async def test_service_delete_reference_checks(app_bundle):
     app, client, _, _ = app_bundle
 
-    # 1. Referenced by result_subscriptions + subscription_queues
+    # 1. Referenced by event_subscriptions + subscription_queues
     assert (
         await client.put(
-            "/api/v1/admin/task-types/biz-a/doc.parse",
-            json={"queue": "q-src", "delivery_enabled": True},
+            "/api/v1/admin/event-types/biz-a/doc.parse",
+            json={"enabled": True},
         )
     ).status_code == 200
     assert (
@@ -194,7 +194,7 @@ async def test_service_delete_reference_checks(app_bundle):
             "/api/v1/admin/subscriptions",
             json={
                 "business_id": "biz-a",
-                "task_type": "doc.parse",
+                "event_type": "doc.parse",
                 "recipient_service": "sub-svc",
                 "step": "store",
                 "queue": "q-sub",
@@ -204,7 +204,7 @@ async def test_service_delete_reference_checks(app_bundle):
 
     del_sub = await client.delete("/api/v1/admin/services/sub-svc")
     assert del_sub.status_code == 409
-    assert "result_subscriptions" in del_sub.json()["detail"]
+    assert "event_subscriptions" in del_sub.json()["detail"]
     assert "subscription_queues" in del_sub.json()["detail"]
 
     # 2. Referenced by cron_jobs.owner_service
@@ -314,7 +314,7 @@ async def test_service_grants_validation_and_effect(app_bundle):
     assert (
         await client.post(
             "/api/v1/admin/services/ops-svc/grants",
-            json={"operation": "monitor", "business_id": "biz-ops", "queue": "q-1", "task_type": "t1"},
+            json={"operation": "monitor", "business_id": "biz-ops", "queue": "q-1", "event_type": "t1"},
         )
     ).status_code == 400
     assert (

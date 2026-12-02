@@ -169,21 +169,21 @@ export function DashboardPage() {
     if (!s) return []
     return [
       {
-        key: 'source_succeeded_count',
-        label: t('dashboard.charts.metrics.sourceSucceeded'),
-        count: s.source_succeeded_count,
+        key: 'event_emitted_count',
+        label: t('dashboard.charts.metrics.eventEmitted'),
+        count: s.event_emitted_count,
         color: '#10b981',
       },
       {
-        key: 'processing_succeeded_count',
-        label: t('dashboard.charts.metrics.processingSucceeded'),
-        count: s.processing_succeeded_count,
+        key: 'target_succeeded_count',
+        label: t('dashboard.charts.metrics.targetSucceeded'),
+        count: s.target_succeeded_count,
         color: '#0ea5e9',
       },
       {
-        key: 'processing_failed_count',
-        label: t('dashboard.charts.metrics.processingFailed'),
-        count: s.processing_failed_count,
+        key: 'target_failed_count',
+        label: t('dashboard.charts.metrics.targetFailed'),
+        count: s.target_failed_count,
         color: '#ef4444',
       },
       {
@@ -211,9 +211,9 @@ export function DashboardPage() {
         color: '#f43f5e',
       },
       {
-        key: 'kafka_unknown_processing_count',
+        key: 'kafka_unknown_target_count',
         label: t('dashboard.charts.metrics.kafkaUnknown'),
-        count: s.kafka_unknown_processing_count,
+        count: s.kafka_unknown_target_count,
         color: '#64748b',
       },
       {
@@ -230,13 +230,6 @@ export function DashboardPage() {
     if (!b) return []
     return [
       {
-        key: 'source_ready',
-        label: t('dashboard.charts.buckets.sourceReady'),
-        count: b.source_ready.count,
-        oldestWaitMs: b.source_ready.oldest_wait_ms,
-        color: '#0ea5e9',
-      },
-      {
         key: 'dispatch_pending',
         label: t('dashboard.charts.buckets.dispatchPending'),
         count: b.dispatch_pending.count,
@@ -244,10 +237,10 @@ export function DashboardPage() {
         color: '#f59e0b',
       },
       {
-        key: 'processing_ready',
-        label: t('dashboard.charts.buckets.processingReady'),
-        count: b.processing_ready.count,
-        oldestWaitMs: b.processing_ready.oldest_wait_ms,
+        key: 'target_ready',
+        label: t('dashboard.charts.buckets.targetReady'),
+        count: b.target_ready.count,
+        oldestWaitMs: b.target_ready.oldest_wait_ms,
         color: '#6366f1',
       },
     ]

@@ -16,7 +16,7 @@ from app.core.access import (
 from app.core.metadata_cache import MetadataCache
 from app.models.tables import (
     CronJob,
-    ResultSubscription,
+    EventSubscription,
     ServiceCredential,
     ServiceGrant,
     ServiceIdentity,
@@ -112,7 +112,7 @@ class GrantMutationRequest(BaseModel):
     operation: str = Field(..., min_length=1, max_length=24)
     business_id: str = Field(default="", max_length=64)
     queue: str = Field(default="", max_length=64)
-    task_type: str = Field(default="", max_length=64)
+    event_type: str = Field(default="", max_length=64)
 
     @field_validator("business_id")
     @classmethod
@@ -124,10 +124,10 @@ class GrantMutationRequest(BaseModel):
     def check_queue(cls, value: str) -> str:
         return _validate_scope_value(value, "queue")
 
-    @field_validator("task_type")
+    @field_validator("event_type")
     @classmethod
-    def check_task_type(cls, value: str) -> str:
-        return _validate_scope_value(value, "task_type")
+    def check_event_type(cls, value: str) -> str:
+        return _validate_scope_value(value, "event_type")
 
 
 def _require_admin(identity: Identity) -> None:
@@ -172,7 +172,7 @@ async def _build_service_detail(
                 ServiceGrant.operation,
                 ServiceGrant.business_id,
                 ServiceGrant.queue,
-                ServiceGrant.task_type,
+                ServiceGrant.event_type,
             )
         )
     ).all()
@@ -189,7 +189,7 @@ async def _build_service_detail(
                 operation=row.operation,
                 business_id=row.business_id,
                 queue=row.queue,
-                task_type=row.task_type,
+                event_type=row.event_type,
             )
             for row in grant_rows
         ],
@@ -346,13 +346,13 @@ async def delete_service(
         blockers: list[str] = []
         if (
             await session.scalar(
-                select(ResultSubscription.step)
-                .where(ResultSubscription.recipient_service == service_name)
+                select(EventSubscription.step)
+                .where(EventSubscription.recipient_service == service_name)
                 .limit(1)
             )
             is not None
         ):
-            blockers.append("result_subscriptions")
+            blockers.append("event_subscriptions")
         if (
             await session.scalar(
                 select(SubscriptionQueue.queue)
@@ -471,7 +471,7 @@ async def add_service_grant(
 ) -> GrantResponse:
     _require_admin(identity)
     try:
-        validate_grant_scope(req.operation, req.business_id, req.queue, req.task_type)
+        validate_grant_scope(req.operation, req.business_id, req.queue, req.event_type)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     async with session_factory.begin() as session:
@@ -479,7 +479,7 @@ async def add_service_grant(
         await set_grant(
             session,
             service_name,
-            Grant(req.operation, req.business_id, req.queue, req.task_type),
+            Grant(req.operation, req.business_id, req.queue, req.event_type),
             revoke=False,
         )
     if cache is not None:
@@ -488,7 +488,7 @@ async def add_service_grant(
         operation=req.operation,
         business_id=req.business_id,
         queue=req.queue,
-        task_type=req.task_type,
+        event_type=req.event_type,
     )
 
 
@@ -502,7 +502,7 @@ async def revoke_service_grant(
 ) -> Response:
     _require_admin(identity)
     try:
-        validate_grant_scope(req.operation, req.business_id, req.queue, req.task_type)
+        validate_grant_scope(req.operation, req.business_id, req.queue, req.event_type)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     async with session_factory.begin() as session:
@@ -510,7 +510,7 @@ async def revoke_service_grant(
         await set_grant(
             session,
             service_name,
-            Grant(req.operation, req.business_id, req.queue, req.task_type),
+            Grant(req.operation, req.business_id, req.queue, req.event_type),
             revoke=True,
         )
     if cache is not None:

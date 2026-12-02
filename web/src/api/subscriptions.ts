@@ -2,24 +2,28 @@ import { apiClient } from './client'
 
 export interface SubscriptionResponse {
   business_id: string
-  task_type: string
+  event_type: string
   recipient_service: string
   step: string
   queue: string
+  delivery_mode: 'http' | 'kafka'
+  kafka_topic: string | null
   enabled: boolean
 }
 
 export interface SubscriptionListParams {
   business_id?: string
-  task_type?: string
+  event_type?: string
 }
 
 export interface SubscriptionCreateRequest {
   business_id: string
-  task_type: string
+  event_type: string
   recipient_service: string
   step: string
   queue: string
+  delivery_mode?: 'http' | 'kafka'
+  kafka_topic?: string | null
 }
 
 export interface SubscriptionUpdateRequest {
@@ -44,13 +48,13 @@ export async function createSubscription(
 
 export async function updateSubscriptionEnabled(
   businessId: string,
-  taskType: string,
+  eventType: string,
   recipientService: string,
   step: string,
   body: SubscriptionUpdateRequest,
 ): Promise<SubscriptionResponse> {
   const response = await apiClient.patch<SubscriptionResponse>(
-    `/api/v1/admin/subscriptions/${encodeURIComponent(businessId)}/${encodeURIComponent(taskType)}/${encodeURIComponent(recipientService)}/${encodeURIComponent(step)}`,
+    `/api/v1/admin/subscriptions/${encodeURIComponent(businessId)}/${encodeURIComponent(eventType)}/${encodeURIComponent(recipientService)}/${encodeURIComponent(step)}`,
     body,
   )
   return response.data

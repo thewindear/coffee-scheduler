@@ -16,11 +16,12 @@ export function hasPermission(
 const ROUTE_PRIORITY: Array<{ path: string; operation?: string; adminOnly?: boolean }> = [
   { path: '/', operation: 'monitor' },
   { path: '/tasks', operation: 'task_read' },
+  { path: '/events', operation: 'event_emit' },
   { path: '/dlq', operation: 'dlq_read' },
   { path: '/queues', operation: 'monitor' },
   { path: '/cron-jobs', operation: 'cron_read' },
   { path: '/workers', adminOnly: true },
-  { path: '/admin/task-types', adminOnly: true },
+  { path: '/admin/event-types', adminOnly: true },
   { path: '/admin/subscriptions', adminOnly: true },
 ]
 

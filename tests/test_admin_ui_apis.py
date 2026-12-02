@@ -40,13 +40,13 @@ async def test_auth_me_admin_scoped_and_unauthorized(app_bundle):
                 "operation": "monitor",
                 "business_id": "biz-a",
                 "queue": "crawl",
-                "task_type": "",
+                "event_type": "",
             },
             {
                 "operation": "task_read",
                 "business_id": "biz-a",
                 "queue": "crawl",
-                "task_type": "doc.fetch",
+                "event_type": "doc.fetch",
             },
         ],
     }
@@ -94,11 +94,11 @@ async def test_list_queues_aggregation_and_scoping(app_bundle):
         await client.post("/api/v1/tasks", headers=submit_b, json={"queue": "q-active", "payload": {}})
     ).status_code == 200
 
-    # 2. Configured queue in MySQL task_type_configs + result_subscriptions (no tasks yet)
+    # 2. Configured queue in MySQL event_subscriptions (no tasks yet)
     assert (
         await client.put(
-            "/api/v1/admin/task-types/biz-a/doc.parse",
-            json={"queue": "q-configured", "delivery_enabled": True},
+            "/api/v1/admin/event-types/biz-a/doc.parse",
+            json={"enabled": True},
         )
     ).status_code == 200
     await seed_service(app, "sub-svc")
@@ -107,7 +107,7 @@ async def test_list_queues_aggregation_and_scoping(app_bundle):
             "/api/v1/admin/subscriptions",
             json={
                 "business_id": "biz-a",
-                "task_type": "doc.parse",
+                "event_type": "doc.parse",
                 "recipient_service": "sub-svc",
                 "step": "store",
                 "queue": "q-sub",
@@ -132,7 +132,7 @@ async def test_list_queues_aggregation_and_scoping(app_bundle):
     admin_queues = await client.get("/api/v1/queues")
     assert admin_queues.status_code == 200
     data = admin_queues.json()
-    assert [item["queue"] for item in data] == ["q-active", "q-configured", "q-cron", "q-sub"]
+    assert [item["queue"] for item in data] == ["q-active", "q-cron", "q-sub"]
     assert data[0]["ready_count"] == 2
 
     # Scoped monitor only sees its authorized queue and its business's count
@@ -153,20 +153,8 @@ async def test_list_queues_aggregation_and_scoping(app_bundle):
     assert denied.status_code == 403
 
 
-async def test_list_tasks_business_and_task_type_filters(app_bundle):
+async def test_list_tasks_business_and_trace_filters(app_bundle):
     app, client, _, _ = app_bundle
-
-    # Configure two task types across two businesses
-    for biz, ttype, queue in (
-        ("biz-1", "type.alpha", "q-1"),
-        ("biz-1", "type.beta", "q-1"),
-        ("biz-2", "type.alpha", "q-2"),
-    ):
-        resp = await client.put(
-            f"/api/v1/admin/task-types/{biz}/{ttype}",
-            json={"queue": queue, "delivery_enabled": False},
-        )
-        assert resp.status_code == 200
 
     _, sub1 = await seed_service(
         app,
@@ -182,13 +170,13 @@ async def test_list_tasks_business_and_task_type_filters(app_bundle):
     )
 
     t1 = (
-        await client.post("/api/v1/tasks", headers=sub1, json={"task_type": "type.alpha", "payload": {}})
+        await client.post("/api/v1/tasks", headers=sub1, json={"queue": "q-1", "trace_id": "trace-alpha", "payload": {}})
     ).json()["task_id"]
     t2 = (
-        await client.post("/api/v1/tasks", headers=sub1, json={"task_type": "type.beta", "payload": {}})
+        await client.post("/api/v1/tasks", headers=sub1, json={"queue": "q-1", "trace_id": "trace-beta", "payload": {}})
     ).json()["task_id"]
     t3 = (
-        await client.post("/api/v1/tasks", headers=sub2, json={"task_type": "type.alpha", "payload": {}})
+        await client.post("/api/v1/tasks", headers=sub2, json={"queue": "q-2", "trace_id": "trace-alpha", "payload": {}})
     ).json()["task_id"]
 
     await app.state.flusher.drain_once()
@@ -198,14 +186,14 @@ async def test_list_tasks_business_and_task_type_filters(app_bundle):
     assert r_biz1.status_code == 200
     assert {item["task_id"] for item in r_biz1.json()["items"]} == {t1, t2}
 
-    # Admin filters by task_type
-    r_alpha = await client.get("/api/v1/tasks", params={"task_type": "type.alpha"})
+    # Admin filters by trace_id
+    r_alpha = await client.get("/api/v1/tasks", params={"trace_id": "trace-alpha"})
     assert r_alpha.status_code == 200
     assert {item["task_id"] for item in r_alpha.json()["items"]} == {t1, t3}
 
-    # Admin filters by both business_id and task_type
+    # Admin filters by both business_id and trace_id
     r_both = await client.get(
-        "/api/v1/tasks", params={"business_id": "biz-1", "task_type": "type.beta"}
+        "/api/v1/tasks", params={"business_id": "biz-1", "trace_id": "trace-beta"}
     )
     assert r_both.status_code == 200
     assert [item["task_id"] for item in r_both.json()["items"]] == [t2]
@@ -232,7 +220,7 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
             headers=non_admin,
             json={
                 "business_id": "biz-s",
-                "task_type": "doc.inspect",
+                "event_type": "doc.inspect",
                 "recipient_service": "worker-archive",
                 "step": "archive",
                 "queue": "proc.archive",
@@ -247,27 +235,27 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
         )
     ).status_code == 403
 
-    # Task type with delivery disabled -> 400
+    # Event type disabled -> 400
     await client.put(
-        "/api/v1/admin/task-types/biz-s/doc.disabled",
-        json={"queue": "collect.disabled", "delivery_enabled": False},
+        "/api/v1/admin/event-types/biz-s/doc.disabled",
+        json={"enabled": False},
     )
-    bad_tt = await client.post(
+    bad_et = await client.post(
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz-s",
-            "task_type": "doc.disabled",
+            "event_type": "doc.disabled",
             "recipient_service": "worker-archive",
             "step": "archive",
             "queue": "proc.archive",
         },
     )
-    assert bad_tt.status_code == 400
+    assert bad_et.status_code == 400
 
-    # Valid task type with delivery enabled
+    # Valid event type enabled
     await client.put(
-        "/api/v1/admin/task-types/biz-s/doc.inspect",
-        json={"queue": "collect.inspect", "delivery_enabled": True},
+        "/api/v1/admin/event-types/biz-s/doc.inspect",
+        json={"enabled": True},
     )
 
     # Missing recipient service -> 400
@@ -275,7 +263,7 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz-s",
-            "task_type": "doc.inspect",
+            "event_type": "doc.inspect",
             "recipient_service": "unknown-svc",
             "step": "archive",
             "queue": "proc.archive",
@@ -288,7 +276,7 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz-s",
-            "task_type": "doc.inspect",
+            "event_type": "doc.inspect",
             "recipient_service": "worker-archive",
             "step": "archive",
             "queue": "proc.archive",
@@ -297,10 +285,12 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
     assert created.status_code == 201
     assert created.json() == {
         "business_id": "biz-s",
-        "task_type": "doc.inspect",
+        "event_type": "doc.inspect",
         "recipient_service": "worker-archive",
         "step": "archive",
         "queue": "proc.archive",
+        "delivery_mode": "http",
+        "kafka_topic": None,
         "enabled": True,
     }
 
@@ -309,7 +299,7 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz-s",
-            "task_type": "doc.inspect",
+            "event_type": "doc.inspect",
             "recipient_service": "worker-archive",
             "step": "archive",
             "queue": "proc.other",
@@ -320,7 +310,7 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
     # List & filter
     listed = await client.get(
         "/api/v1/admin/subscriptions",
-        params={"business_id": "biz-s", "task_type": "doc.inspect"},
+        params={"business_id": "biz-s", "event_type": "doc.inspect"},
     )
     assert listed.status_code == 200
     assert len(listed.json()) == 1

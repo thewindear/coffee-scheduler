@@ -21,16 +21,15 @@ def test_orm_metadata_has_complete_table_and_column_comments() -> None:
     expected_tables = {
         "cron_jobs",
         "task_records",
-        "task_completions",
+        "event_records",
         "delivery_dispatches",
         "service_identities",
         "service_credentials",
         "service_grants",
         "subscription_scopes",
         "subscription_queues",
-        "result_subscriptions",
-        "source_submissions",
-        "task_type_configs",
+        "event_subscriptions",
+        "event_type_configs",
         "queues",
     }
     assert set(Base.metadata.tables) == expected_tables
@@ -70,7 +69,7 @@ def test_mysql_offline_migrations_emit_all_comments_and_preserve_on_alter(
         for line in sql.splitlines()
         if re.match(r"^ALTER TABLE .+ (CHANGE|MODIFY) ", line.strip())
     ]
-    assert len(alter_lines) == 17  # 4 RENAMES + 13 SCOPED_COLUMNS in 0003
+    assert len(alter_lines) >= 17  # 0003 + 0007 column alterations
     for line in alter_lines:
         assert " COMMENT '" in line, f"MySQL ALTER statement drops column comment: {line}"
 

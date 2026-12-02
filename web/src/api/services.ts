@@ -3,6 +3,7 @@ import { apiClient } from './client'
 
 export const SERVICE_OPERATIONS = [
   'submit',
+  'event_emit',
   'pull',
   'task_read',
   'task_retry',
@@ -64,7 +65,7 @@ export interface GrantMutationRequest {
   operation: string
   business_id?: string
   queue?: string
-  task_type?: string
+  event_type?: string
 }
 
 export async function listServices(params?: ServiceListParams): Promise<ServiceSummaryResponse[]> {

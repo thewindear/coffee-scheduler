@@ -50,7 +50,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 
-const NO_TASK_TYPE_OPS = new Set([
+const NO_EVENT_TYPE_OPS = new Set([
   'monitor',
   'cron_read',
   'cron_manage',
@@ -79,7 +79,7 @@ export function ServiceDetailDrawer({
   const [grantOperation, setGrantOperation] = useState<string>('submit')
   const [grantBusiness, setGrantBusiness] = useState('')
   const [grantQueue, setGrantQueue] = useState('')
-  const [grantTaskType, setGrantTaskType] = useState('')
+  const [grantEventType, setGrantEventType] = useState('')
 
   const detailQuery = useQuery({
     queryKey: ['service', serviceName],
@@ -124,12 +124,12 @@ export function ServiceDetailDrawer({
       operation: string
       business_id: string
       queue: string
-      task_type: string
+      event_type: string
     }) => addServiceGrant(serviceName!, body),
     onSuccess: () => {
       setGrantBusiness('')
       setGrantQueue('')
-      setGrantTaskType('')
+      setGrantEventType('')
       invalidateServiceQueries()
       toast.success(t('services.toast.grantAdded'))
     },
@@ -150,16 +150,16 @@ export function ServiceDetailDrawer({
   })
 
   const isMetricsOp = grantOperation === 'metrics'
-  const isTaskTypeDisabled = isMetricsOp || NO_TASK_TYPE_OPS.has(grantOperation)
+  const isEventTypeDisabled = isMetricsOp || NO_EVENT_TYPE_OPS.has(grantOperation)
 
   const handleOperationChange = (op: string) => {
     setGrantOperation(op)
     if (op === 'metrics') {
       setGrantBusiness('')
       setGrantQueue('')
-      setGrantTaskType('')
-    } else if (NO_TASK_TYPE_OPS.has(op)) {
-      setGrantTaskType('')
+      setGrantEventType('')
+    } else if (NO_EVENT_TYPE_OPS.has(op)) {
+      setGrantEventType('')
     }
   }
 
@@ -170,7 +170,7 @@ export function ServiceDetailDrawer({
       operation: grantOperation,
       business_id: isMetricsOp ? '' : grantBusiness.trim(),
       queue: isMetricsOp ? '' : grantQueue.trim(),
-      task_type: isTaskTypeDisabled ? '' : grantTaskType.trim(),
+      event_type: isEventTypeDisabled ? '' : grantEventType.trim(),
     })
   }
 
@@ -358,12 +358,12 @@ export function ServiceDetailDrawer({
                     </div>
 
                     <div className="space-y-1.5">
-                      <Label className="text-xs">{t('services.drawer.scopeTaskType')}</Label>
+                      <Label className="text-xs">{t('services.drawer.scopeEventType')}</Label>
                       <Input
-                        value={grantTaskType}
-                        onChange={(e) => setGrantTaskType(e.target.value)}
+                        value={grantEventType}
+                        onChange={(e) => setGrantEventType(e.target.value)}
                         placeholder={t('services.drawer.scopeAnyPlaceholder')}
-                        disabled={isTaskTypeDisabled || addGrantMutation.isPending}
+                        disabled={isEventTypeDisabled || addGrantMutation.isPending}
                         className="font-mono text-xs"
                       />
                     </div>
@@ -373,8 +373,8 @@ export function ServiceDetailDrawer({
                     <span className="text-[11px] text-muted-foreground">
                       {isMetricsOp
                         ? t('services.drawer.metricsScopeHint')
-                        : isTaskTypeDisabled
-                          ? t('services.drawer.noTaskTypeScopeHint')
+                        : isEventTypeDisabled
+                          ? t('services.drawer.noEventTypeScopeHint')
                           : t('services.drawer.scopeBlankHint')}
                     </span>
                     <Button type="submit" size="sm" disabled={addGrantMutation.isPending || !detail}>
@@ -391,7 +391,7 @@ export function ServiceDetailDrawer({
                         <TableHead>{t('services.drawer.operation')}</TableHead>
                         <TableHead>{t('services.drawer.scopeBusiness')}</TableHead>
                         <TableHead>{t('services.drawer.scopeQueue')}</TableHead>
-                        <TableHead>{t('services.drawer.scopeTaskType')}</TableHead>
+                        <TableHead>{t('services.drawer.scopeEventType')}</TableHead>
                         <TableHead className="text-right">{t('common.actions')}</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -407,7 +407,7 @@ export function ServiceDetailDrawer({
                         </TableRow>
                       ) : (
                         detail.grants.map((grant) => {
-                          const key = `${grant.operation}:${grant.business_id}:${grant.queue}:${grant.task_type}`
+                          const key = `${grant.operation}:${grant.business_id}:${grant.queue}:${grant.event_type}`
                           return (
                             <TableRow key={key}>
                               <TableCell>
@@ -422,7 +422,7 @@ export function ServiceDetailDrawer({
                                 {grant.queue || '*'}
                               </TableCell>
                               <TableCell className="font-mono text-xs">
-                                {grant.task_type || '*'}
+                                {grant.event_type || '*'}
                               </TableCell>
                               <TableCell className="text-right">
                                 <Button

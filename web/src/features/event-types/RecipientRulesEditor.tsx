@@ -1,7 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { DeliveryMode, RecipientRule } from '@/api/task-types'
+import type { DeliveryMode, RecipientRule } from '@/api/event-types'
 import { JsonEditor } from '@/components/common/JsonEditor'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -110,8 +110,8 @@ export function RecipientRulesEditor({
     if (!parsed.ok) {
       setJsonError(
         parsed.reason === 'http_forbidden'
-          ? t('taskTypes.validation.defaultHttpForbidden')
-          : t('taskTypes.validation.fixJsonBeforeSwitch'),
+          ? t('eventTypes.validation.defaultHttpForbidden')
+          : t('eventTypes.validation.fixJsonBeforeSwitch'),
       )
       onJsonValidityChange?.(false)
       return
@@ -128,8 +128,8 @@ export function RecipientRulesEditor({
     if (!parsed.ok) {
       setJsonError(
         parsed.reason === 'http_forbidden'
-          ? t('taskTypes.validation.defaultHttpForbidden')
-          : t('taskTypes.validation.invalidJsonArray'),
+          ? t('eventTypes.validation.defaultHttpForbidden')
+          : t('eventTypes.validation.invalidJsonArray'),
       )
       onJsonValidityChange?.(false)
       return
@@ -171,10 +171,10 @@ export function RecipientRulesEditor({
         <Tabs value={mode} onValueChange={handleModeChange}>
           <TabsList className="h-8">
             <TabsTrigger value="structured" className="px-2.5 py-0.5 text-xs">
-              {t('taskTypes.form.modeStructured')}
+              {t('eventTypes.form.modeStructured')}
             </TabsTrigger>
             <TabsTrigger value="json" className="px-2.5 py-0.5 text-xs">
-              {t('taskTypes.form.modeJson')}
+              {t('eventTypes.form.modeJson')}
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -184,7 +184,7 @@ export function RecipientRulesEditor({
         <div className="space-y-3">
           {rules.length === 0 ? (
             <div className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-              {t('taskTypes.form.emptyRules')}
+              {t('eventTypes.form.emptyRules')}
             </div>
           ) : (
             <div className="space-y-3">
@@ -192,7 +192,7 @@ export function RecipientRulesEditor({
                 <div key={idx} className="space-y-3 rounded-md border bg-muted/20 p-3">
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <div className="space-y-1">
-                      <Label className="text-xs">{t('taskTypes.rule.recipientService')}</Label>
+                      <Label className="text-xs">{t('eventTypes.rule.recipientService')}</Label>
                       <Input
                         value={rule.recipient_service}
                         onChange={(e) =>
@@ -202,7 +202,7 @@ export function RecipientRulesEditor({
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">{t('taskTypes.rule.step')}</Label>
+                      <Label className="text-xs">{t('eventTypes.rule.step')}</Label>
                       <Input
                         value={rule.step}
                         onChange={(e) => handleUpdateRule(idx, { step: e.target.value })}
@@ -210,7 +210,7 @@ export function RecipientRulesEditor({
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">{t('taskTypes.rule.queue')}</Label>
+                      <Label className="text-xs">{t('eventTypes.rule.queue')}</Label>
                       <Input
                         value={rule.queue}
                         onChange={(e) => handleUpdateRule(idx, { queue: e.target.value })}
@@ -221,7 +221,7 @@ export function RecipientRulesEditor({
 
                   <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-3">
                     <div className="space-y-1">
-                      <Label className="text-xs">{t('taskTypes.rule.deliveryMode')}</Label>
+                      <Label className="text-xs">{t('eventTypes.rule.deliveryMode')}</Label>
                       <Select
                         value={rule.delivery_mode}
                         onValueChange={(value) => {
@@ -239,20 +239,20 @@ export function RecipientRulesEditor({
                         </SelectTrigger>
                         <SelectContent>
                           {allowHttp && (
-                            <SelectItem value="http">{t('taskTypes.rule.modeHttp')}</SelectItem>
+                            <SelectItem value="http">{t('eventTypes.rule.modeHttp')}</SelectItem>
                           )}
-                          <SelectItem value="kafka">{t('taskTypes.rule.modeKafka')}</SelectItem>
+                          <SelectItem value="kafka">{t('eventTypes.rule.modeKafka')}</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
 
                     {rule.delivery_mode === 'kafka' ? (
                       <div className="space-y-1 sm:col-span-2">
-                        <Label className="text-xs">{t('taskTypes.rule.kafkaTopic')}</Label>
+                        <Label className="text-xs">{t('eventTypes.rule.kafkaTopic')}</Label>
                         <Input
                           value={rule.kafka_topic ?? ''}
                           onChange={(e) => handleUpdateRule(idx, { kafka_topic: e.target.value })}
-                          placeholder={t('taskTypes.rule.kafkaTopicPlaceholder')}
+                          placeholder={t('eventTypes.rule.kafkaTopicPlaceholder')}
                           className="h-8 font-mono text-xs"
                         />
                       </div>
@@ -268,7 +268,7 @@ export function RecipientRulesEditor({
                           checked={rule.enabled}
                           onCheckedChange={(checked) => handleUpdateRule(idx, { enabled: checked })}
                         />
-                        <span className="text-xs">{t('taskTypes.rule.enabled')}</span>
+                        <span className="text-xs">{t('eventTypes.rule.enabled')}</span>
                       </div>
 
                       {rule.delivery_mode === 'kafka' && (
@@ -284,7 +284,7 @@ export function RecipientRulesEditor({
                             htmlFor={`kafka-confirm-${label}-${idx}`}
                             className="cursor-pointer text-xs font-normal"
                           >
-                            {t('taskTypes.rule.kafkaHandoffConfirmed')}
+                            {t('eventTypes.rule.kafkaHandoffConfirmed')}
                           </Label>
                         </div>
                       )}
@@ -298,7 +298,7 @@ export function RecipientRulesEditor({
                       onClick={() => handleRemoveRule(idx)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      <span>{t('taskTypes.rule.remove')}</span>
+                      <span>{t('eventTypes.rule.remove')}</span>
                     </Button>
                   </div>
                 </div>
@@ -308,7 +308,7 @@ export function RecipientRulesEditor({
 
           <Button type="button" variant="outline" size="sm" onClick={handleAddRule}>
             <Plus className="h-3.5 w-3.5" />
-            <span>{t('taskTypes.form.addRule')}</span>
+            <span>{t('eventTypes.form.addRule')}</span>
           </Button>
         </div>
       ) : (

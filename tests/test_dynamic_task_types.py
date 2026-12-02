@@ -5,52 +5,45 @@ from sqlalchemy import delete
 from app.admin import execute, parser
 from app.core.access import Grant
 from app.core.subscriptions import open_subscription
-from app.models.tables import ResultSubscription
+from app.models.tables import EventSubscription
 from tests.conftest import seed_service
 
 
-async def test_dynamic_task_type_admin_api_end_to_end_without_restart(app_bundle):
+async def test_dynamic_event_type_admin_api_end_to_end_without_restart(app_bundle):
     app, client, _, _ = app_bundle
 
     _, admin_headers = await seed_service(app, "ops-admin", administrator=True)
-    _, submit_headers = await seed_service(
+    _, producer_headers = await seed_service(
         app,
         "biz-app",
         business="biz-dyn",
         grants=[
-            Grant("submit", "biz-dyn", task_type="video.crawl"),
+            Grant("event_emit", "biz-dyn", event_type="video.crawl"),
             Grant("task_read", "biz-dyn"),
         ],
     )
-    _, collector_headers = await seed_service(
-        app,
-        "collector-svc",
-        business="biz-dyn",
-        grants=[Grant("pull", "biz-dyn", "collect.video")],
-    )
     _, etl_headers = await seed_service(app, "etl-svc")
 
-    # Non-admin service cannot read, write, or delete task type configs
+    # Non-admin service cannot read, write, or delete event type configs
     for method, path, kwargs in (
-        ("GET", "/api/v1/admin/task-types", {}),
-        ("GET", "/api/v1/admin/task-types/biz-dyn/video.crawl", {}),
+        ("GET", "/api/v1/admin/event-types", {}),
+        ("GET", "/api/v1/admin/event-types/biz-dyn/video.crawl", {}),
         (
             "PUT",
-            "/api/v1/admin/task-types/biz-dyn/video.crawl",
-            {"json": {"queue": "collect.video"}},
+            "/api/v1/admin/event-types/biz-dyn/video.crawl",
+            {"json": {"enabled": True}},
         ),
-        ("DELETE", "/api/v1/admin/task-types/biz-dyn/video.crawl", {}),
+        ("DELETE", "/api/v1/admin/event-types/biz-dyn/video.crawl", {}),
     ):
-        resp = await client.request(method, path, headers=submit_headers, **kwargs)
+        resp = await client.request(method, path, headers=producer_headers, **kwargs)
         assert resp.status_code == 403
 
-    # Dynamically create task_type via Admin HTTP API without restarting
+    # Dynamically create event_type via Admin HTTP API without binding any queue
     put_resp = await client.put(
-        "/api/v1/admin/task-types/biz-dyn/video.crawl",
+        "/api/v1/admin/event-types/biz-dyn/video.crawl",
         headers=admin_headers,
         json={
-            "queue": "collect.video",
-            "delivery_enabled": True,
+            "enabled": True,
             "artifact_retention_seconds": 1800,
             "e2e_timeout_seconds": 120,
         },
@@ -58,61 +51,41 @@ async def test_dynamic_task_type_admin_api_end_to_end_without_restart(app_bundle
     assert put_resp.status_code == 200
     body = put_resp.json()
     assert body["business_id"] == "biz-dyn"
-    assert body["task_type"] == "video.crawl"
-    assert body["queue"] == "collect.video"
-    assert body["delivery_enabled"] is True
+    assert body["event_type"] == "video.crawl"
+    assert body["enabled"] is True
     assert body["artifact_retention_seconds"] == 1800
 
-    # List & get reflect the newly created config
     list_resp = await client.get(
-        "/api/v1/admin/task-types?business_id=biz-dyn", headers=admin_headers
+        "/api/v1/admin/event-types?business_id=biz-dyn", headers=admin_headers
     )
     assert list_resp.status_code == 200
-    assert [item["task_type"] for item in list_resp.json()] == ["video.crawl"]
+    assert [item["event_type"] for item in list_resp.json()] == ["video.crawl"]
 
     get_resp = await client.get(
-        "/api/v1/admin/task-types/biz-dyn/video.crawl", headers=admin_headers
+        "/api/v1/admin/event-types/biz-dyn/video.crawl", headers=admin_headers
     )
     assert get_resp.status_code == 200
     assert get_resp.json()["e2e_timeout_seconds"] == 120
 
-    # Open downstream subscription and immediately submit -> pull -> ack -> downstream pull
+    # Open downstream subscription and immediately emit event -> dispatch -> downstream pull
     async with app.state.session_factory.begin() as session:
         await open_subscription(
             session, "biz-dyn", "video.crawl", "etl-svc", "extract", "proc.video.etl"
         )
 
-    sub_resp = await client.post(
-        "/api/v1/tasks",
-        headers=submit_headers,
-        json={"task_type": "video.crawl", "payload": {"url": "https://example.com/v1"}},
-    )
-    assert sub_resp.status_code == 200
-    sub_data = sub_resp.json()
-    assert sub_data["queue"] == "collect.video"
-    assert sub_data["task_kind"] == "source"
-    src_tid = sub_data["task_id"]
-
-    pull_resp = await client.post(
-        "/api/v1/tasks/pull",
-        headers=collector_headers,
-        json={"queue": "collect.video", "worker_id": "cw-1", "batch_size": 1},
-    )
-    pulled = pull_resp.json()["tasks"][0]
-    assert pulled["task_id"] == src_tid
-
-    ack_resp = await client.post(
-        f"/api/v1/tasks/{src_tid}/ack",
-        headers=collector_headers,
+    emit_resp = await client.post(
+        "/api/v1/events",
+        headers=producer_headers,
         json={
-            "queue": "collect.video",
-            "worker_id": "cw-1",
-            "lease_generation": pulled["lease_generation"],
+            "event_type": "video.crawl",
+            "summary": {"url": "https://example.com/v1"},
             "artifacts": [{"storage": "oss", "uri": "oss://bucket/v1.mp4"}],
         },
     )
-    assert ack_resp.status_code == 200
-    assert ack_resp.json()["dispatch_count"] == 1
+    assert emit_resp.status_code == 200
+    emit_data = emit_resp.json()
+    assert emit_data["dispatch_count"] == 1
+    ev_id = emit_data["event_id"]
 
     assert await app.state.delivery_dispatcher.dispatch_once() == 1
 
@@ -123,28 +96,27 @@ async def test_dynamic_task_type_admin_api_end_to_end_without_restart(app_bundle
     )
     etl_tasks = etl_pull.json()["tasks"]
     assert len(etl_tasks) == 1
-    assert etl_tasks[0]["source_task_id"] == src_tid
+    assert etl_tasks[0]["trigger_event_id"] == ev_id
     assert etl_tasks[0]["artifacts"][0]["uri"] == "oss://bucket/v1.mp4"
 
-    # Dynamically disable delivery_enabled and verify immediate effect on new submissions
+    # Dynamically disable event_type and verify immediate effect on new emissions
     upd_resp = await client.put(
-        "/api/v1/admin/task-types/biz-dyn/video.crawl",
+        "/api/v1/admin/event-types/biz-dyn/video.crawl",
         headers=admin_headers,
-        json={"queue": "collect.video", "delivery_enabled": False},
+        json={"enabled": False},
     )
     assert upd_resp.status_code == 200
-    assert upd_resp.json()["delivery_enabled"] is False
+    assert upd_resp.json()["enabled"] is False
 
-    sub_disabled = await client.post(
-        "/api/v1/tasks",
-        headers=submit_headers,
-        json={"task_type": "video.crawl", "payload": {"url": "https://example.com/v2"}},
+    emit_disabled = await client.post(
+        "/api/v1/events",
+        headers=producer_headers,
+        json={"event_type": "video.crawl", "summary": {"url": "https://example.com/v2"}},
     )
-    assert sub_disabled.status_code == 200
-    assert sub_disabled.json()["task_kind"] == "normal"
+    assert emit_disabled.status_code == 403
 
 
-async def test_dynamic_task_type_validation_conflicts_and_delete_protection(app_bundle):
+async def test_dynamic_event_type_validation_conflicts_and_delete_protection(app_bundle):
     app, client, _, _ = app_bundle
 
     _, admin_headers = await seed_service(app, "ops-admin", administrator=True)
@@ -152,10 +124,9 @@ async def test_dynamic_task_type_validation_conflicts_and_delete_protection(app_
 
     # Reject HTTP rule inside default_services
     bad_http = await client.put(
-        "/api/v1/admin/task-types/biz-val/order.sync",
+        "/api/v1/admin/event-types/biz-val/order.sync",
         headers=admin_headers,
         json={
-            "queue": "collect.orders",
             "default_services": [
                 {
                     "recipient_service": "etl-svc",
@@ -170,10 +141,9 @@ async def test_dynamic_task_type_validation_conflicts_and_delete_protection(app_
 
     # Reject unconfirmed Kafka rule
     bad_kafka = await client.put(
-        "/api/v1/admin/task-types/biz-val/order.sync",
+        "/api/v1/admin/event-types/biz-val/order.sync",
         headers=admin_headers,
         json={
-            "queue": "collect.orders",
             "default_services": [
                 {
                     "recipient_service": "etl-svc",
@@ -190,9 +160,9 @@ async def test_dynamic_task_type_validation_conflicts_and_delete_protection(app_
 
     # Create valid config and bind a subscription on queue proc.orders
     ok = await client.put(
-        "/api/v1/admin/task-types/biz-val/order.sync",
+        "/api/v1/admin/event-types/biz-val/order.sync",
         headers=admin_headers,
-        json={"queue": "collect.orders", "delivery_enabled": True},
+        json={"enabled": True},
     )
     assert ok.status_code == 200
     async with app.state.session_factory.begin() as session:
@@ -200,17 +170,9 @@ async def test_dynamic_task_type_validation_conflicts_and_delete_protection(app_
             session, "biz-val", "order.sync", "etl-svc", "etl", "proc.orders"
         )
 
-    # Reject another task_type trying to reuse the subscription queue as its source queue
-    conflict_q = await client.put(
-        "/api/v1/admin/task-types/biz-val/order.conflict",
-        headers=admin_headers,
-        json={"queue": "proc.orders"},
-    )
-    assert conflict_q.status_code == 409
-
-    # Reject deleting a task_type that still has ResultSubscription rows
+    # Reject deleting an event_type that still has EventSubscription rows
     del_blocked = await client.delete(
-        "/api/v1/admin/task-types/biz-val/order.sync",
+        "/api/v1/admin/event-types/biz-val/order.sync",
         headers=admin_headers,
     )
     assert del_blocked.status_code == 409
@@ -218,26 +180,26 @@ async def test_dynamic_task_type_validation_conflicts_and_delete_protection(app_
     # Remove subscription and verify delete succeeds
     async with app.state.session_factory.begin() as session:
         await session.execute(
-            delete(ResultSubscription).where(
-                ResultSubscription.business_id == "biz-val",
-                ResultSubscription.task_type == "order.sync",
+            delete(EventSubscription).where(
+                EventSubscription.business_id == "biz-val",
+                EventSubscription.event_type == "order.sync",
             )
         )
     del_ok = await client.delete(
-        "/api/v1/admin/task-types/biz-val/order.sync",
+        "/api/v1/admin/event-types/biz-val/order.sync",
         headers=admin_headers,
     )
     assert del_ok.status_code == 200
     assert del_ok.json()["deleted"] is True
 
     after_get = await client.get(
-        "/api/v1/admin/task-types/biz-val/order.sync",
+        "/api/v1/admin/event-types/biz-val/order.sync",
         headers=admin_headers,
     )
     assert after_get.status_code == 404
 
 
-async def test_admin_cli_task_type_commands(app_bundle):
+async def test_admin_cli_event_type_commands(app_bundle):
     app, _, _, _ = app_bundle
 
     async with app.state.session_factory.begin() as session:
@@ -245,10 +207,9 @@ async def test_admin_cli_task_type_commands(app_bundle):
             session,
             parser().parse_args(
                 [
-                    "upsert-task-type",
+                    "upsert-event-type",
                     "biz-cli",
                     "doc.parse",
-                    "collect.docs",
                     "--artifact-retention-seconds",
                     "7200",
                     "--shared-grants-json",
@@ -265,26 +226,25 @@ async def test_admin_cli_task_type_commands(app_bundle):
             ),
         )
         assert created["business_id"] == "biz-cli"
-        assert created["queue"] == "collect.docs"
-        assert created["delivery_enabled"] is True
+        assert created["enabled"] is True
         assert created["artifact_retention_seconds"] == 7200
         assert len(created["shared_grants"]) == 1
 
         listed = await execute(
             session,
-            parser().parse_args(["list-task-types", "--business", "biz-cli"]),
+            parser().parse_args(["list-event-types", "--business", "biz-cli"]),
         )
         assert len(listed) == 1
-        assert listed[0]["task_type"] == "doc.parse"
+        assert listed[0]["event_type"] == "doc.parse"
 
         deleted = await execute(
             session,
-            parser().parse_args(["delete-task-type", "biz-cli", "doc.parse"]),
+            parser().parse_args(["delete-event-type", "biz-cli", "doc.parse"]),
         )
-        assert deleted == {"deleted": True, "business_id": "biz-cli", "task_type": "doc.parse"}
+        assert deleted == {"deleted": True, "business_id": "biz-cli", "event_type": "doc.parse"}
 
         empty = await execute(
             session,
-            parser().parse_args(["list-task-types", "--business", "biz-cli"]),
+            parser().parse_args(["list-event-types", "--business", "biz-cli"]),
         )
         assert empty == []

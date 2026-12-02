@@ -9,10 +9,9 @@ from app.api.deps import AuthenticatedRoute, get_dispatcher, get_identity, get_s
 from app.core.access import Identity, forbidden
 from app.models.tables import (
     CronJob,
+    EventSubscription,
     QueueRecord,
-    ResultSubscription,
     SubscriptionQueue,
-    TaskTypeConfigRecord,
 )
 from app.schemas.tasks import QueueStatsResponse
 from app.services.dispatcher import TaskDispatcher
@@ -265,15 +264,6 @@ async def delete_admin_queue(
             )
         if (
             await session.scalar(
-                select(TaskTypeConfigRecord.task_type)
-                .where(TaskTypeConfigRecord.queue == queue)
-                .limit(1)
-            )
-            is not None
-        ):
-            blockers.append("task_type_configs")
-        if (
-            await session.scalar(
                 select(CronJob.id).where(CronJob.queue == queue).limit(1)
             )
             is not None
@@ -281,13 +271,13 @@ async def delete_admin_queue(
             blockers.append("cron_jobs")
         if (
             await session.scalar(
-                select(ResultSubscription.step)
-                .where(ResultSubscription.queue == queue)
+                select(EventSubscription.step)
+                .where(EventSubscription.queue == queue)
                 .limit(1)
             )
             is not None
         ):
-            blockers.append("result_subscriptions")
+            blockers.append("event_subscriptions")
         if (
             await session.scalar(
                 select(SubscriptionQueue.queue)

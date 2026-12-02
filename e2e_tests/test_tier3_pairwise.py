@@ -9,7 +9,7 @@ from sqlalchemy import update
 
 from app.core.access import Grant
 from app.core.config import Settings
-from app.models.tables import CronJob, TaskCompletion
+from app.models.tables import CronJob, EventRecord
 from e2e_tests.conftest import seed_service
 from e2e_tests.helpers import (
     DOCKERFILE_PATH,
@@ -21,6 +21,8 @@ from e2e_tests.helpers import (
     complete_normal_task,
     create_cron_job,
     create_subscription,
+    emit_and_dispatch,
+    emit_event,
     flatten_i18n_keys,
     frontend_bundle_check,
     load_i18n_dict,
@@ -31,11 +33,10 @@ from e2e_tests.helpers import (
     register_worker_heartbeat,
     run_node_json,
     run_vite_build,
-    seed_source_and_dispatch,
     send_task_to_dlq,
     strip_ts_comments,
     submit_task,
-    upsert_task_type,
+    upsert_event_type,
 )
 
 pytestmark = pytest.mark.tier3
@@ -211,73 +212,62 @@ async def test_t3_03_f01_x_f05_worker_heartbeats_and_leases_sync_queue_and_admin
     assert mon_workers.status_code == 403
 
 
-async def test_t3_04_f02_x_f03_source_completion_and_source_rerun_preserve_lineage_in_tasks_and_deliveries(
+async def test_t3_04_f02_x_f03_step_rerun_preserves_event_lineage_in_tasks_and_deliveries(
     app_bundle,
 ):
-    """F2 x F3: Source completion & source rerun link processing_task_id & child_source_task_ids."""
+    """F2 x F3: Source completion & source rerun link target_task_id & child_source_task_ids."""
     app, client, _, _ = app_bundle
 
     await seed_service(app, "svc-p04")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p04",
         "doc.parse",
-        queue="q-p04-src",
-        delivery_enabled=True,
+        enabled=True,
     )
     await create_subscription(
         client,
         business_id="biz-p04",
-        task_type="doc.parse",
+        event_type="doc.parse",
         recipient_service="svc-p04",
         step="extract",
         queue="q-p04-proc",
     )
 
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="doc.parse",
+        event_type="doc.parse",
         business_id="biz-p04",
         summary={"p": 1},
         artifacts=[{"storage": "s3", "uri": "s3://p04/doc.json"}],
     )
-    s1 = seeded["task_id"]
+    s1 = seeded["event_id"]
 
-    deliv_resp = await client.get(f"/api/v1/tasks/{s1}/deliveries")
+    deliv_resp = await client.get(f"/api/v1/events/{s1}/deliveries")
     assert deliv_resp.status_code == 200
     deliv_data = deliv_resp.json()
     assert len(deliv_data["deliveries"]) == 1
-    proc_id = deliv_data["deliveries"][0]["processing_task_id"]
+    proc_id = deliv_data["deliveries"][0]["target_task_id"]
     assert proc_id
 
     proc_detail = await client.get(f"/api/v1/tasks/{proc_id}")
     assert proc_detail.status_code == 200
-    assert proc_detail.json()["task_kind"] == "processing"
-    assert proc_detail.json()["source_task_id"] == s1
-
-    rerun_resp = await client.post(
-        f"/api/v1/tasks/{s1}/rerun",
-        json={"idempotency_key": "r-1"},
-    )
-    assert rerun_resp.status_code == 200
-    s2 = rerun_resp.json()["task_id"]
-    assert s2 != s1
-
-    s2_detail = await client.get(f"/api/v1/tasks/{s2}")
-    assert s2_detail.status_code == 200
-    assert s2_detail.json()["parent_task_id"] == s1
-    assert s2_detail.json()["task_kind"] == "source"
-
-    await app.state.flusher.drain_once()
-    deliv_after = await client.get(f"/api/v1/tasks/{s1}/deliveries")
-    assert deliv_after.status_code == 200
-    assert s2 in deliv_after.json()["child_source_task_ids"]
+    assert proc_detail.json()["trigger_event_id"] == s1
+    rerun = await client.post(f"/api/v1/events/{s1}/deliveries/svc-p04/extract/rerun",
+                              json={"idempotency_key": "r-1"})
+    assert rerun.status_code == 200
+    s2 = rerun.json()["target_task_id"]
+    assert s2 != proc_id
+    detail = (await client.get(f"/api/v1/tasks/{s2}")).json()
+    assert detail["rerun_of_task_id"] == proc_id
+    assert detail["trigger_event_id"] == s1
+    assert detail["trace_id"] == seeded["trace_id"]
 
     listed = await client.get("/api/v1/tasks", params={"business_id": "biz-p04"})
     assert listed.status_code == 200
     ids = {item["task_id"] for item in listed.json()["items"]}
-    assert {s1, proc_id, s2}.issubset(ids)
+    assert ids == {proc_id, s2}
 
 
 async def test_t3_05_f03_x_f06_dashboard_metrics_correlate_queue_stats_delivery_stats_and_backlog(
@@ -287,31 +277,28 @@ async def test_t3_05_f03_x_f06_dashboard_metrics_correlate_queue_stats_delivery_
     app, client, _, _ = app_bundle
 
     _, svc_headers = await seed_service(app, "svc-p05")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p05",
         "evt.p05",
-        queue="q-p05-src",
-        delivery_enabled=True,
+        enabled=True,
     )
     await create_subscription(
         client,
         business_id="biz-p05",
-        task_type="evt.p05",
+        event_type="evt.p05",
         recipient_service="svc-p05",
         step="handle",
         queue="q-p05-proc",
     )
 
     # 1) Completed source + completed processing task
-    await seed_source_and_dispatch(
+    await emit_and_dispatch(
         app,
         client,
-        task_type="evt.p05",
+        event_type="evt.p05",
         business_id="biz-p05",
         dispatch=True,
-        priority=8,
-        batch_size=1,
     )
     pulled = await pull_tasks(
         client, queue="q-p05-proc", worker_id="wp-1", batch_size=1, headers=svc_headers
@@ -323,36 +310,33 @@ async def test_t3_05_f03_x_f06_dashboard_metrics_correlate_queue_stats_delivery_
         queue="q-p05-proc",
         worker_id="wp-1",
         lease_generation=pulled[0]["lease_generation"],
-        processing_result={"ok": True},
+        receipt={"ok": True},
         headers=svc_headers,
     )
 
     # 2) Completed source with pending dispatch (dispatch=False)
-    await seed_source_and_dispatch(
+    await emit_and_dispatch(
         app,
         client,
-        task_type="evt.p05",
+        event_type="evt.p05",
         business_id="biz-p05",
         dispatch=False,
-        priority=8,
-        batch_size=1,
     )
 
     # 3) Unpulled READY source task
-    await submit_task(client, task_type="evt.p05", business_id="biz-p05", priority=5, payload={"a": 1})
+    await submit_task(client, queue="q-p05-src", business_id="biz-p05", priority=5, payload={"a": 1})
     await app.state.flusher.drain_once()
 
     stats = await client.get("/api/v1/deliveries/stats", params={"business_id": "biz-p05"})
     assert stats.status_code == 200
-    assert stats.json()["source_succeeded_count"] == 2
-    assert stats.json()["processing_succeeded_count"] == 1
+    assert stats.json()["event_emitted_count"] == 2
+    assert stats.json()["target_succeeded_count"] == 1
 
     backlog = await client.get("/api/v1/deliveries/backlog", params={"business_id": "biz-p05"})
     assert backlog.status_code == 200
     bdata = backlog.json()
-    assert bdata["source_ready"]["count"] == 1
     assert bdata["dispatch_pending"]["count"] == 1
-    assert bdata["processing_ready"]["count"] == 0
+    assert bdata["target_ready"]["count"] == 0
 
     queues = await client.get("/api/v1/queues")
     assert queues.status_code == 200
@@ -371,12 +355,11 @@ async def test_t3_06_f02_x_f07_tasks_center_multidim_filter_cursor_and_retry_sta
     """F2 x F7: Tasks Center multi-dim filtering, cursor pagination, and retry status transitions."""
     app, client, _, _ = app_bundle
 
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p06",
         "order.sync",
-        queue="q-p06",
-        delivery_enabled=False,
+        enabled=False,
     )
 
     for i in range(3):
@@ -454,12 +437,11 @@ async def test_t3_07_f07_x_f08_submit_modal_payloads_surface_immediately_in_task
     app, client, _, _ = app_bundle
 
     await seed_service(app, "svc-opt")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p07",
         "report.gen",
-        queue="q-p07-src",
-        delivery_enabled=True,
+        enabled=True,
         shared_grants=[
             {
                 "recipient_service": "svc-opt",
@@ -496,9 +478,8 @@ async def test_t3_07_f07_x_f08_submit_modal_payloads_surface_immediately_in_task
     sub1 = await submit_task(
         client,
         headers=caller_headers,
-        task_type="report.gen",
+        queue="q-p07-src",
         business_id="biz-p07",
-        recipient_services=["svc-opt"],
         idempotency_key="sub-k1",
         delay_seconds=15,
         payload={"report": "q4"},
@@ -506,9 +487,8 @@ async def test_t3_07_f07_x_f08_submit_modal_payloads_surface_immediately_in_task
     sub2 = await submit_task(
         client,
         headers=caller_headers,
-        task_type="report.gen",
+        queue="q-p07-src",
         business_id="biz-p07",
-        recipient_services=["svc-opt"],
         idempotency_key="sub-k1",
         delay_seconds=15,
         payload={"report": "q4"},
@@ -525,7 +505,7 @@ async def test_t3_07_f07_x_f08_submit_modal_payloads_surface_immediately_in_task
     await app.state.flusher.drain_once()
     listed = await client.get(
         "/api/v1/tasks",
-        params={"business_id": "biz-p07", "task_type": "report.gen"},
+        params={"business_id": "biz-p07", "queue": "q-p07-src"},
         headers=caller_headers,
     )
     assert listed.status_code == 200
@@ -533,41 +513,40 @@ async def test_t3_07_f07_x_f08_submit_modal_payloads_surface_immediately_in_task
 
     submit_src = strip_ts_comments(read_frontend_file("src/features/tasks/SubmitTaskDialog.tsx"))
     tasks_src = strip_ts_comments(read_frontend_file("src/features/tasks/TasksPage.tsx"))
-    assert "mode === 'queue'" in submit_src and "req.task_type" in submit_src
+    assert "queue: trimmedQueue" in submit_src and "req.event_type" not in submit_src
     assert "hasPermission(identity, 'submit')" in tasks_src
 
 
 async def test_t3_08_f03_x_f09_drawer_step_rerun_idempotency_and_processing_drilldown(
     app_bundle,
 ):
-    """F3 x F9: Drawer step rerun idempotency, processing_task_id drilldown, and stats."""
+    """F3 x F9: Drawer step rerun idempotency, target_task_id drilldown, and stats."""
     app, client, _, _ = app_bundle
 
     _, svc_headers = await seed_service(app, "svc-p08")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p08",
         "mix.job",
-        queue="q-p08-src",
-        delivery_enabled=True,
+        enabled=True,
     )
     await create_subscription(
         client,
         business_id="biz-p08",
-        task_type="mix.job",
+        event_type="mix.job",
         recipient_service="svc-p08",
         step="mix",
         queue="q-p08-proc",
     )
 
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="mix.job",
+        event_type="mix.job",
         business_id="biz-p08",
         artifacts=[{"storage": "s3", "uri": "s3://p08/1"}],
     )
-    s_id = seeded["task_id"]
+    s_id = seeded["event_id"]
 
     pulled = await pull_tasks(
         client, queue="q-p08-proc", worker_id="wp-08", batch_size=1, headers=svc_headers
@@ -587,11 +566,11 @@ async def test_t3_08_f03_x_f09_drawer_step_rerun_idempotency_and_processing_dril
     )
     await app.state.flusher.drain_once()
 
-    deliv1 = await client.get(f"/api/v1/tasks/{s_id}/deliveries")
+    deliv1 = await client.get(f"/api/v1/events/{s_id}/deliveries")
     assert deliv1.status_code == 200
     d_item = deliv1.json()["deliveries"][0]
-    assert d_item["processing_status"] == "DEAD"
-    assert d_item["processing_task_id"] == p1
+    assert d_item["target_status"] == "DEAD"
+    assert d_item["target_task_id"] == p1
 
     drilldown = await client.get(f"/api/v1/tasks/{p1}")
     assert drilldown.status_code == 200
@@ -599,22 +578,22 @@ async def test_t3_08_f03_x_f09_drawer_step_rerun_idempotency_and_processing_dril
     assert drilldown.json()["receipt"]["error_code"] == "MIX_ERR"
 
     r1 = await client.post(
-        f"/api/v1/tasks/{s_id}/deliveries/svc-p08/mix/rerun",
+        f"/api/v1/events/{s_id}/deliveries/svc-p08/mix/rerun",
         json={"idempotency_key": "dr-1"},
     )
     r2 = await client.post(
-        f"/api/v1/tasks/{s_id}/deliveries/svc-p08/mix/rerun",
+        f"/api/v1/events/{s_id}/deliveries/svc-p08/mix/rerun",
         json={"idempotency_key": "dr-1"},
     )
     assert r1.status_code == 200
     assert r2.status_code == 200
     assert r1.json()["deduplicated"] is False
     assert r2.json()["deduplicated"] is True
-    p2 = r1.json()["processing_task_id"]
+    p2 = r1.json()["target_task_id"]
     assert p2 != p1
-    assert r2.json()["processing_task_id"] == p2
+    assert r2.json()["target_task_id"] == p2
 
-    deliv2 = await client.get(f"/api/v1/tasks/{s_id}/deliveries")
+    deliv2 = await client.get(f"/api/v1/events/{s_id}/deliveries")
     assert deliv2.status_code == 200
     items = deliv2.json()["deliveries"]
     assert [it["dispatch_kind"] for it in items] == ["normal", "rerun"]
@@ -625,7 +604,7 @@ async def test_t3_08_f03_x_f09_drawer_step_rerun_idempotency_and_processing_dril
     assert stats.json()["manual_rerun_count"] == 1
 
     drawer_src = strip_ts_comments(read_frontend_file("src/features/tasks/TaskDetailDrawer.tsx"))
-    for token in ("processing_task_id", "rerunDeliveryStep", "isSourceTask"):
+    for token in ("trigger_event_id", "TraceTimeline", "trace_id"):
         assert token in drawer_src
 
 
@@ -718,8 +697,8 @@ async def test_t3_10_f09_x_f10_dlq_drawer_inspection_and_single_task_payload_ret
     assert dlq_rows.json()[0]["receipt"]["error_code"] == "BAD_INPUT"
     assert dlq_rows.json()[0]["receipt"]["error_message"] == "missing x"
 
-    assert (await client.get(f"/api/v1/tasks/{tid}/artifacts")).status_code == 404
-    assert (await client.get(f"/api/v1/tasks/{tid}/deliveries")).status_code == 404
+    assert (await client.get(f"/api/v1/events/{tid}/artifacts")).status_code == 404
+    assert (await client.get(f"/api/v1/events/{tid}/deliveries")).status_code == 404
 
     retry = await client.post(
         f"/api/v1/tasks/{tid}/retry",
@@ -976,7 +955,7 @@ async def test_t3_14_f13_x_f02_cron_scheduler_triggers_due_job_into_tasks_and_re
     assert triggered_paused == 0
 
 
-async def test_t3_15_f14_x_f17_task_types_dual_mode_validation_and_409_delete_conflict(
+async def test_t3_15_f14_x_f17_event_types_dual_mode_validation_and_409_delete_conflict(
     app_bundle,
 ):
     """F14 x F17: Task Types API validation (HTTP/Kafka rules, 409 delete) matches UI dual editor."""
@@ -985,10 +964,9 @@ async def test_t3_15_f14_x_f17_task_types_dual_mode_validation_and_409_delete_co
     await seed_service(app, "tt-svc")
 
     bad_http = await client.put(
-        "/api/v1/admin/task-types/biz-p15/doc.v1",
+        "/api/v1/admin/event-types/biz-p15/doc.v1",
         json={
-            "queue": "q-p15-src",
-            "delivery_enabled": True,
+            "enabled": True,
             "default_services": [
                 {
                     "recipient_service": "tt-svc",
@@ -1004,10 +982,9 @@ async def test_t3_15_f14_x_f17_task_types_dual_mode_validation_and_409_delete_co
     assert bad_http.status_code == 400
 
     bad_kafka = await client.put(
-        "/api/v1/admin/task-types/biz-p15/doc.v1",
+        "/api/v1/admin/event-types/biz-p15/doc.v1",
         json={
-            "queue": "q-p15-src",
-            "delivery_enabled": True,
+            "enabled": True,
             "default_services": [
                 {
                     "recipient_service": "tt-svc",
@@ -1024,12 +1001,11 @@ async def test_t3_15_f14_x_f17_task_types_dual_mode_validation_and_409_delete_co
     )
     assert bad_kafka.status_code == 400
 
-    saved = await upsert_task_type(
+    saved = await upsert_event_type(
         client,
         "biz-p15",
         "doc.v1",
-        queue="q-p15-src",
-        delivery_enabled=True,
+        enabled=True,
         default_services=[
             {
                 "recipient_service": "tt-svc",
@@ -1054,29 +1030,29 @@ async def test_t3_15_f14_x_f17_task_types_dual_mode_validation_and_409_delete_co
     )
     assert saved["artifact_retention_seconds"] == 3600
 
-    listed = await client.get("/api/v1/admin/task-types", params={"business_id": "biz-p15"})
+    listed = await client.get("/api/v1/admin/event-types", params={"business_id": "biz-p15"})
     assert listed.status_code == 200
     assert len(listed.json()) == 1
 
     await create_subscription(
         client,
         business_id="biz-p15",
-        task_type="doc.v1",
+        event_type="doc.v1",
         recipient_service="tt-svc",
         step="s1",
         queue="q-p15-sub",
     )
-    conflict_del = await client.delete("/api/v1/admin/task-types/biz-p15/doc.v1")
+    conflict_del = await client.delete("/api/v1/admin/event-types/biz-p15/doc.v1")
     assert conflict_del.status_code == 409
 
     tt_combined = "\n".join(
-        strip_ts_comments(src) for src in read_feature_sources("task-types").values()
+        strip_ts_comments(src) for src in read_feature_sources("event-types").values()
     )
     for token in ("default_services", "shared_grants", "kafka_handoff_confirmed", "JsonEditor", "409"):
         assert token in tt_combined
 
 
-async def test_t3_16_f14_x_f15_task_type_and_subscription_route_isolation_and_delivery_snapshot(
+async def test_t3_16_f14_x_f15_event_type_and_subscription_route_isolation_and_delivery_snapshot(
     app_bundle,
 ):
     """F14 x F15: Queue collision guards (409) & delivery snapshot combines default + sub + shared."""
@@ -1086,12 +1062,11 @@ async def test_t3_16_f14_x_f15_task_type_and_subscription_route_isolation_and_de
     await seed_service(app, "svc-h2")
     await seed_service(app, "svc-k")
 
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p16",
         "order.ev",
-        queue="q-p16-src",
-        delivery_enabled=True,
+        enabled=True,
         default_services=[
             {
                 "recipient_service": "svc-k",
@@ -1114,23 +1089,11 @@ async def test_t3_16_f14_x_f15_task_type_and_subscription_route_isolation_and_de
         ],
     )
 
-    c_src = await client.post(
-        "/api/v1/admin/subscriptions",
-        json={
-            "business_id": "biz-p16",
-            "task_type": "order.ev",
-            "recipient_service": "svc-h1",
-            "step": "s1",
-            "queue": "q-p16-src",
-        },
-    )
-    assert c_src.status_code == 409
-
     c_shared = await client.post(
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz-p16",
-            "task_type": "order.ev",
+            "event_type": "order.ev",
             "recipient_service": "svc-h1",
             "step": "s1",
             "queue": "q-p16-enrich",
@@ -1141,32 +1104,31 @@ async def test_t3_16_f14_x_f15_task_type_and_subscription_route_isolation_and_de
     await create_subscription(
         client,
         business_id="biz-p16",
-        task_type="order.ev",
+        event_type="order.ev",
         recipient_service="svc-h1",
         step="s1",
         queue="q-p16-sub",
     )
 
     c_tt = await client.put(
-        "/api/v1/admin/task-types/biz-p16/other.ev",
+        "/api/v1/admin/event-types/biz-p16/other.ev",
         json={
-            "queue": "q-p16-sub",
-            "delivery_enabled": False,
+            "enabled": False,
             "default_services": [],
             "shared_grants": [],
         },
     )
-    assert c_tt.status_code == 409
+    assert c_tt.status_code == 200
 
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="order.ev",
+        event_type="order.ev",
         business_id="biz-p16",
         recipient_services=["svc-h2"],
         dispatch=False,
     )
-    deliv = await client.get(f"/api/v1/tasks/{seeded['task_id']}/deliveries")
+    deliv = await client.get(f"/api/v1/events/{seeded['event_id']}/deliveries")
     assert deliv.status_code == 200
     recipients = {(d["recipient_service"], d["delivery_mode"]) for d in deliv.json()["deliveries"]}
     assert recipients == {
@@ -1183,26 +1145,25 @@ async def test_t3_17_f15_x_f18_subscriptions_toggle_stops_future_dispatch_withou
     app, client, _, _ = app_bundle
 
     await seed_service(app, "svc-p17")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p17",
         "idx.job",
-        queue="q-p17-src",
-        delivery_enabled=True,
+        enabled=True,
     )
     await create_subscription(
         client,
         business_id="biz-p17",
-        task_type="idx.job",
+        event_type="idx.job",
         recipient_service="svc-p17",
         step="idx",
         queue="q-p17-dest",
     )
 
-    s1 = await seed_source_and_dispatch(
+    s1 = await emit_and_dispatch(
         app,
         client,
-        task_type="idx.job",
+        event_type="idx.job",
         business_id="biz-p17",
         dispatch=False,
     )
@@ -1216,10 +1177,10 @@ async def test_t3_17_f15_x_f18_subscriptions_toggle_stops_future_dispatch_withou
     dispatched = await app.state.delivery_dispatcher.dispatch_once()
     assert dispatched == 1
 
-    s2 = await seed_source_and_dispatch(
+    s2 = await emit_and_dispatch(
         app,
         client,
-        task_type="idx.job",
+        event_type="idx.job",
         business_id="biz-p17",
         dispatch=True,
     )
@@ -1231,17 +1192,17 @@ async def test_t3_17_f15_x_f18_subscriptions_toggle_stops_future_dispatch_withou
     assert on_resp.status_code == 200
     assert on_resp.json()["enabled"] is True
 
-    s3 = await seed_source_and_dispatch(
+    s3 = await emit_and_dispatch(
         app,
         client,
-        task_type="idx.job",
+        event_type="idx.job",
         business_id="biz-p17",
         dispatch=True,
     )
 
-    d1 = (await client.get(f"/api/v1/tasks/{s1['task_id']}/deliveries")).json()["deliveries"]
-    d2 = (await client.get(f"/api/v1/tasks/{s2['task_id']}/deliveries")).json()["deliveries"]
-    d3 = (await client.get(f"/api/v1/tasks/{s3['task_id']}/deliveries")).json()["deliveries"]
+    d1 = (await client.get(f"/api/v1/events/{s1['event_id']}/deliveries")).json()["deliveries"]
+    d2 = (await client.get(f"/api/v1/events/{s2['event_id']}/deliveries")).json()["deliveries"]
+    d3 = (await client.get(f"/api/v1/events/{s3['event_id']}/deliveries")).json()["deliveries"]
     assert len(d1) == 1 and d1[0]["status"] == "DISPATCHED"
     assert d2 == []
     assert len(d3) == 1 and d3[0]["status"] == "DISPATCHED"
@@ -1256,37 +1217,36 @@ async def test_t3_17_f15_x_f18_subscriptions_toggle_stops_future_dispatch_withou
 async def test_t3_18_f03_x_f14_artifact_retention_expiration_returns_410_on_step_rerun(
     app_bundle,
 ):
-    """F3 x F14: TaskType artifact_retention_seconds governs /artifacts expiry & 410 step rerun."""
+    """F3 x F14: EventType artifact_retention_seconds governs /artifacts expiry & 410 step rerun."""
     app, client, _, _ = app_bundle
 
     await seed_service(app, "svc-p18")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p18",
         "vid.thumb",
-        queue="q-p18-src",
-        delivery_enabled=True,
+        enabled=True,
         artifact_retention_seconds=60,
     )
     await create_subscription(
         client,
         business_id="biz-p18",
-        task_type="vid.thumb",
+        event_type="vid.thumb",
         recipient_service="svc-p18",
         step="thumb",
         queue="q-p18-proc",
     )
 
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="vid.thumb",
+        event_type="vid.thumb",
         business_id="biz-p18",
         artifacts=[{"storage": "s3", "uri": "s3://v/f.png"}],
     )
-    s_id = seeded["task_id"]
+    s_id = seeded["event_id"]
 
-    art1 = await client.get(f"/api/v1/tasks/{s_id}/artifacts")
+    art1 = await client.get(f"/api/v1/events/{s_id}/artifacts")
     assert art1.status_code == 200
     assert art1.json()["artifact_expires_at_ms"] is not None
     assert art1.json()["artifact_expired"] is False
@@ -1294,29 +1254,29 @@ async def test_t3_18_f03_x_f14_artifact_retention_expiration_returns_410_on_step
     now_ms = int(time.time() * 1000)
     async with app.state.session_factory.begin() as session:
         await session.execute(
-            update(TaskCompletion)
-            .where(TaskCompletion.source_task_id == s_id)
+            update(EventRecord)
+            .where(EventRecord.event_id == s_id)
             .values(artifact_expires_at_ms=now_ms - 5000)
         )
 
-    art2 = await client.get(f"/api/v1/tasks/{s_id}/artifacts")
+    art2 = await client.get(f"/api/v1/events/{s_id}/artifacts")
     assert art2.status_code == 200
     assert art2.json()["artifact_expired"] is True
 
     rerun = await client.post(
-        f"/api/v1/tasks/{s_id}/deliveries/svc-p18/thumb/rerun",
+        f"/api/v1/events/{s_id}/deliveries/svc-p18/thumb/rerun",
         json={"idempotency_key": "exp-k1"},
     )
     assert rerun.status_code == 410
     assert rerun.json()["detail"]["code"] == "ARTIFACT_EXPIRED"
 
     drawer_src = strip_ts_comments(read_frontend_file("src/features/tasks/TaskDetailDrawer.tsx"))
-    assert "410" in drawer_src
-    assert "ARTIFACT_EXPIRED" in drawer_src
-    assert "artifact_expired" in drawer_src
+    assert "TraceTimeline" in drawer_src
+    event_drawer = read_frontend_file("src/features/events/EventDetailDrawer.tsx")
+    assert "artifact_expired" in event_drawer and "artifact_deleted" in event_drawer
 
 
-async def test_t3_19_f08_x_f17_shared_grants_in_task_types_govern_submit_modal_recipient_services(
+async def test_t3_19_f08_x_f17_shared_grants_in_event_types_govern_submit_modal_recipient_services(
     app_bundle,
 ):
     """F8 x F17: shared_grants in Task Types govern Submit Modal recipient_services auth."""
@@ -1324,12 +1284,11 @@ async def test_t3_19_f08_x_f17_shared_grants_in_task_types_govern_submit_modal_r
 
     await seed_service(app, "svc-a")
     await seed_service(app, "svc-b")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p19",
         "img.pipe",
-        queue="q-p19-src",
-        delivery_enabled=True,
+        enabled=True,
         shared_grants=[
             {
                 "recipient_service": "svc-a",
@@ -1351,49 +1310,48 @@ async def test_t3_19_f08_x_f17_shared_grants_in_task_types_govern_submit_modal_r
         app,
         "caller-p19",
         business="biz-p19",
-        grants=[Grant("submit", "biz-p19")],
+        grants=[Grant("event_emit", "biz-p19")],
     )
 
-    ok_a = await submit_task(
+    ok_a = await emit_event(
         client,
         headers=caller_headers,
-        task_type="img.pipe",
+        event_type="img.pipe",
         business_id="biz-p19",
         recipient_services=["svc-a"],
-        payload={"img": 1},
+        summary={"img": 1},
     )
-    assert ok_a["task_kind"] == "source"
+    assert ok_a["dispatch_count"] == 1
 
     bad_b = await client.post(
-        "/api/v1/tasks",
+        "/api/v1/events",
         json={
-            "task_type": "img.pipe",
+            "event_type": "img.pipe",
             "business_id": "biz-p19",
             "recipient_services": ["svc-b"],
-            "payload": {"img": 2},
+            "summary": {"img": 2},
         },
         headers=caller_headers,
     )
     assert bad_b.status_code == 403
 
     bad_ghost = await client.post(
-        "/api/v1/tasks",
+        "/api/v1/events",
         json={
-            "task_type": "img.pipe",
+            "event_type": "img.pipe",
             "business_id": "biz-p19",
             "recipient_services": ["svc-ghost"],
-            "payload": {"img": 3},
+            "summary": {"img": 3},
         },
         headers=caller_headers,
     )
     assert bad_ghost.status_code == 403
 
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p19",
         "img.pipe",
-        queue="q-p19-src",
-        delivery_enabled=True,
+        enabled=True,
         shared_grants=[
             {
                 "recipient_service": "svc-a",
@@ -1411,18 +1369,18 @@ async def test_t3_19_f08_x_f17_shared_grants_in_task_types_govern_submit_modal_r
             },
         ],
     )
-    ok_b = await submit_task(
+    ok_b = await emit_event(
         client,
         headers=caller_headers,
-        task_type="img.pipe",
+        event_type="img.pipe",
         business_id="biz-p19",
         recipient_services=["svc-b"],
-        payload={"img": 4},
+        summary={"img": 4},
     )
-    assert ok_b["task_kind"] == "source"
+    assert ok_b["dispatch_count"] == 1
 
-    submit_src = strip_ts_comments(read_frontend_file("src/features/tasks/SubmitTaskDialog.tsx"))
-    assert "req.recipient_services" in submit_src
+    submit_src = strip_ts_comments(read_frontend_file("src/api/events.ts"))
+    assert "recipient_services?: string[]" in submit_src
 
 
 # ---------------------------------------------------------------------------
@@ -1544,7 +1502,7 @@ async def test_t3_22_f19_x_f20_vite_built_bundle_serves_all_8_spa_routes_with_wi
         "/queues",
         "/workers",
         "/cron-jobs",
-        "/admin/task-types",
+        "/admin/event-types",
         "/admin/subscriptions",
     )
     async with bundle_factory(web_dist_dir=out_dir) as (_, client, _, _):
@@ -1574,7 +1532,7 @@ async def test_t3_22_f19_x_f20_vite_built_bundle_serves_all_8_spa_routes_with_wi
         ("/queues", "QueuesPage"),
         ("/workers", "WorkersPage"),
         ("/cron-jobs", "CronJobsPage"),
-        ("/admin/task-types", "TaskTypesPage"),
+        ("/admin/event-types", "EventTypesPage"),
         ("/admin/subscriptions", "SubscriptionsPage"),
     )
     for route_path, comp_name in route_map:
@@ -1582,7 +1540,7 @@ async def test_t3_22_f19_x_f20_vite_built_bundle_serves_all_8_spa_routes_with_wi
 
 
 # ---------------------------------------------------------------------------
-# T3-23 .. T3-28: Serving/Container, Kafka, Queues->Tasks, Workers->Queues, Subs<->TaskTypes
+# T3-23 .. T3-28: Serving/Container, Kafka, Queues->Tasks, Workers->Queues, Subs<->EventTypes
 # ---------------------------------------------------------------------------
 
 
@@ -1666,12 +1624,11 @@ async def test_t3_25_f03_x_f14_kafka_delivery_rule_updates_delivery_stats_and_dr
     app, client, _, _ = app_bundle
 
     await seed_service(app, "svc-k25")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p25",
         "evt.order",
-        queue="q-p25-src",
-        delivery_enabled=True,
+        enabled=True,
         default_services=[
             {
                 "recipient_service": "svc-k25",
@@ -1684,29 +1641,29 @@ async def test_t3_25_f03_x_f14_kafka_delivery_rule_updates_delivery_stats_and_dr
             }
         ],
     )
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="evt.order",
+        event_type="evt.order",
         business_id="biz-p25",
         dispatch=False,
     )
     published = await app.state.kafka_publisher.publish_pending_once()
     assert published == 1
 
-    deliv = await client.get(f"/api/v1/tasks/{seeded['task_id']}/deliveries")
+    deliv = await client.get(f"/api/v1/events/{seeded['event_id']}/deliveries")
     assert deliv.status_code == 200
     d_item = deliv.json()["deliveries"][0]
     assert d_item["delivery_mode"] == "kafka"
     assert d_item["status"] == "KAFKA_PUBLISHED"
     assert d_item["kafka_topic"] == "orders.v1"
     assert d_item["kafka_delivery_id"]
-    assert d_item["processing_status"] == "UNKNOWN"
+    assert d_item["target_status"] == "UNKNOWN"
 
     stats = await client.get("/api/v1/deliveries/stats", params={"business_id": "biz-p25"})
     assert stats.status_code == 200
     assert stats.json()["kafka_published_count"] == 1
-    assert stats.json()["kafka_unknown_processing_count"] == 1
+    assert stats.json()["kafka_unknown_target_count"] == 1
 
 
 async def test_t3_26_f07_x_f11_queues_monitor_jump_to_tasks_center_preserves_scoped_rbac(
@@ -1793,26 +1750,25 @@ async def test_t3_27_f01_x_f12_workers_monitor_queue_filter_correlates_with_queu
     assert "fetchWorkers" in w_src and "fetchQueues" in w_src
 
 
-async def test_t3_28_f17_x_f18_subscriptions_create_and_toggle_govern_task_type_409_and_400_lifecycle(
+async def test_t3_28_f17_x_f18_subscriptions_create_and_toggle_govern_event_type_409_and_400_lifecycle(
     app_bundle,
 ):
-    """F17 x F18: Task Type delivery_enabled gates subscriptions (400); disabled sub still guards 409."""
+    """F17 x F18: Task Type enabled gates subscriptions (400); disabled sub still guards 409."""
     app, client, _, _ = app_bundle
 
     await seed_service(app, "svc-p28")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p28",
         "doc.p28",
-        queue="q-p28-src",
-        delivery_enabled=False,
+        enabled=False,
     )
 
     blocked_sub = await client.post(
         "/api/v1/admin/subscriptions",
         json={
             "business_id": "biz-p28",
-            "task_type": "doc.p28",
+            "event_type": "doc.p28",
             "recipient_service": "svc-p28",
             "step": "s1",
             "queue": "q-p28-dest",
@@ -1820,23 +1776,22 @@ async def test_t3_28_f17_x_f18_subscriptions_create_and_toggle_govern_task_type_
     )
     assert blocked_sub.status_code == 400
 
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-p28",
         "doc.p28",
-        queue="q-p28-src",
-        delivery_enabled=True,
+        enabled=True,
     )
     await create_subscription(
         client,
         business_id="biz-p28",
-        task_type="doc.p28",
+        event_type="doc.p28",
         recipient_service="svc-p28",
         step="s1",
         queue="q-p28-dest",
     )
 
-    del1 = await client.delete("/api/v1/admin/task-types/biz-p28/doc.p28")
+    del1 = await client.delete("/api/v1/admin/event-types/biz-p28/doc.p28")
     assert del1.status_code == 409
 
     toggled = await client.patch(
@@ -1846,10 +1801,10 @@ async def test_t3_28_f17_x_f18_subscriptions_create_and_toggle_govern_task_type_
     assert toggled.status_code == 200
     assert toggled.json()["enabled"] is False
 
-    del2 = await client.delete("/api/v1/admin/task-types/biz-p28/doc.p28")
+    del2 = await client.delete("/api/v1/admin/event-types/biz-p28/doc.p28")
     assert del2.status_code == 409
 
-    tt_src = strip_ts_comments(read_frontend_file("src/features/task-types/TaskTypesPage.tsx"))
+    tt_src = strip_ts_comments(read_frontend_file("src/features/event-types/EventTypesPage.tsx"))
     sub_dlg = strip_ts_comments(
         read_frontend_file("src/features/subscriptions/CreateSubscriptionDialog.tsx")
     )

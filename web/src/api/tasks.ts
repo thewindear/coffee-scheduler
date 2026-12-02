@@ -1,7 +1,5 @@
 import { apiClient } from './client'
 
-export type TaskKind = 'normal' | 'source' | 'processing'
-
 export interface TaskDetailResponse {
   task_id: string
   queue: string
@@ -16,18 +14,14 @@ export interface TaskDetailResponse {
   finished_at_ms: number | null
   created_at: string | null
   source: string
-  task_kind: TaskKind
   business_id: string | null
-  business_request_id: string | null
-  task_type: string | null
+  trigger_event_id: string | null
+  trace_id: string | null
+  depth: number
   lease_generation: number
-  source_task_id: string | null
-  completion_id: string | null
   recipient_service: string | null
   step: string | null
-  parent_task_id: string | null
   rerun_of_task_id: string | null
-  processing_result: Record<string, unknown> | null
 }
 
 export interface TaskListResponse {
@@ -40,7 +34,8 @@ export interface TaskListParams {
   status?: string
   worker_id?: string
   business_id?: string
-  task_type?: string
+  trace_id?: string
+  trigger_event_id?: string
   start_time?: string
   end_time?: string
   cursor?: string
@@ -48,7 +43,8 @@ export interface TaskListParams {
 }
 
 export interface TaskSubmitRequest {
-  queue?: string
+  trace_id?: string
+  queue: string
   payload?: Record<string, unknown>
   priority?: number
   delay_seconds?: number
@@ -56,20 +52,16 @@ export interface TaskSubmitRequest {
   max_retries?: number
   lease_seconds?: number
   idempotency_key?: string
-  task_type?: string
   business_id?: string
-  business_request_id?: string
-  recipient_services?: string[]
 }
 
 export interface TaskSubmitResponse {
   task_id: string
   queue: string
   status: string
+  trace_id: string | null
   deduplicated: boolean
-  task_kind: TaskKind
   business_id: string | null
-  task_type: string | null
 }
 
 export interface TaskRetryRequest {

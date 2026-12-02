@@ -35,10 +35,10 @@ def test_pool_defaults_and_config():
 async def test_hot_path_metadata_cache_avoids_repeated_db_reads(app_bundle):
     app, client, _, engine = app_bundle
 
-    # Setup task type and worker service via admin API
+    # Setup event type and worker service via admin API
     res = await client.put(
-        "/api/v1/admin/task-types/biz-cache/video",
-        json={"queue": "source_q", "delivery_enabled": True},
+        "/api/v1/admin/event-types/biz-cache/video",
+        json={"enabled": True},
     )
     assert res.status_code == 200
 
@@ -47,14 +47,13 @@ async def test_hot_path_metadata_cache_avoids_repeated_db_reads(app_bundle):
         "cache-worker",
         business="biz-cache",
         grants=[
-            Grant("submit", "biz-cache", "source_q", "video"),
-            Grant("pull", "biz-cache", "source_q", "video"),
+            Grant("event_emit", "biz-cache", "", "video"),
             Grant("submit", "biz-cache", "normal_q"),
             Grant("pull", "biz-cache", "normal_q"),
         ],
     )
 
-    # Warm up caches with 1 submit + 1 pull on normal_q and 1 submit on task_type
+    # Warm up caches with 1 submit + 1 pull on normal_q and 1 emit on event_type
     r1 = await client.post(
         "/api/v1/tasks",
         headers=worker_headers,
@@ -62,9 +61,9 @@ async def test_hot_path_metadata_cache_avoids_repeated_db_reads(app_bundle):
     )
     assert r1.status_code == 200
     r2 = await client.post(
-        "/api/v1/tasks",
+        "/api/v1/events",
         headers=worker_headers,
-        json={"task_type": "video", "business_id": "biz-cache", "payload": {"k": 2}},
+        json={"event_type": "video", "business_id": "biz-cache", "summary": {"k": 2}},
     )
     assert r2.status_code == 200
     p1 = await client.post(
@@ -96,7 +95,7 @@ async def test_hot_path_metadata_cache_avoids_repeated_db_reads(app_bundle):
         assert pull.status_code == 200
 
     # Zero queries to auth/routing metadata tables!
-    meta_tables = ("service_credentials", "service_identities", "service_grants", "task_type_configs", "subscription_queues")
+    meta_tables = ("service_credentials", "service_identities", "service_grants", "event_type_configs", "subscription_queues")
     assert not any(any(tbl in q for tbl in meta_tables) for q in queries), queries
 
     # Unknown / invalid-signature credentials are negative-cached after 1st miss
@@ -170,7 +169,7 @@ async def test_multi_instance_pubsub_invalidation_on_revoke_and_grant(tmp_path):
             rev_grant = await c1.post(
                 "/api/v1/admin/services/worker-svc/grants/revoke",
                 headers=admin_headers,
-                json={"operation": "submit", "business_id": "biz-1", "queue": "q1", "task_type": ""},
+                json={"operation": "submit", "business_id": "biz-1", "queue": "q1", "event_type": ""},
             )
             assert rev_grant.status_code == 204
             await asyncio.sleep(0.05)
@@ -182,39 +181,38 @@ async def test_multi_instance_pubsub_invalidation_on_revoke_and_grant(tmp_path):
             )
             assert r_forbidden.status_code == 403
 
-            # Update task type via app1 -> app2 should see updated route immediately
+            # Update event type via app1 -> app2 should see updated config immediately
             await c1.put(
-                "/api/v1/admin/task-types/biz-1/doc",
+                "/api/v1/admin/event-types/biz-1/doc",
                 headers=admin_headers,
-                json={"queue": "q_doc_v1", "delivery_enabled": True},
+                json={"enabled": True},
             )
             await c1.post(
                 "/api/v1/admin/services/worker-svc/grants",
                 headers=admin_headers,
-                json={"operation": "submit", "business_id": "biz-1", "queue": "", "task_type": "doc"},
+                json={"operation": "event_emit", "business_id": "biz-1", "queue": "", "event_type": "doc"},
             )
             await asyncio.sleep(0.05)
             r_v1 = await c2.post(
-                "/api/v1/tasks",
+                "/api/v1/events",
                 headers=worker_headers,
-                json={"task_type": "doc", "business_id": "biz-1", "payload": {"d": 1}},
+                json={"event_type": "doc", "business_id": "biz-1", "summary": {"d": 1}},
             )
             assert r_v1.status_code == 200
-            assert r_v1.json()["queue"] == "q_doc_v1"
 
+            # Disable event type via app1 -> app2 should reject immediately via Pub/Sub
             await c1.put(
-                "/api/v1/admin/task-types/biz-1/doc",
+                "/api/v1/admin/event-types/biz-1/doc",
                 headers=admin_headers,
-                json={"queue": "q_doc_v2", "delivery_enabled": True},
+                json={"enabled": False},
             )
             await asyncio.sleep(0.05)
             r_v2 = await c2.post(
-                "/api/v1/tasks",
+                "/api/v1/events",
                 headers=worker_headers,
-                json={"task_type": "doc", "business_id": "biz-1", "payload": {"d": 2}},
+                json={"event_type": "doc", "business_id": "biz-1", "summary": {"d": 2}},
             )
-            assert r_v2.status_code == 200
-            assert r_v2.json()["queue"] == "q_doc_v2"
+            assert r_v2.status_code == 403
 
             # Revoke credential via app1 -> app2 should return 401 immediately via Pub/Sub
             rev_cred = await c1.post(

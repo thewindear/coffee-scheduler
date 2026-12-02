@@ -11,7 +11,7 @@ class GrantResponse(BaseModel):
     operation: str
     business_id: str
     queue: str
-    task_type: str
+    event_type: str
 
 
 class AuthMeResponse(BaseModel):
@@ -34,11 +34,11 @@ async def get_auth_me(identity: Identity = Depends(get_identity)) -> AuthMeRespo
                 operation=grant.operation,
                 business_id=grant.business_id,
                 queue=grant.queue,
-                task_type=grant.task_type,
+                event_type=grant.event_type,
             )
             for grant in sorted(
                 identity.grants,
-                key=lambda g: (g.operation, g.business_id, g.queue, g.task_type),
+                key=lambda g: (g.operation, g.business_id, g.queue, g.event_type),
             )
         ],
     )

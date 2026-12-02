@@ -4,15 +4,40 @@ Build the independent wheel from the repository root with `uv build --wheel sdk/
 Install the resulting `coffee_scheduler_worker-0.1.0-py3-none-any.whl` in the Worker
 environment. The package uses the public JSON API and depends on HTTPX.
 
+## Model
+
+There is a single kind of `Task`. A task is either submitted directly to a queue, or
+dispatched to a subscriber's queue when an `Event` is emitted. Events are emitted either
+autonomously (`emit_event` / `emit_events_batch`) or by any Worker as part of its ACK.
+Events and tasks of one chain share a `trace_id`; each dispatched task exposes its
+lineage:
+
+| `Task` field | Meaning |
+| --- | --- |
+| `trace_id` | Chain identifier shared by every event and task in the pipeline |
+| `trigger_event_id` | Event that dispatched this task (`None` for directly submitted tasks) |
+| `depth` | Hop count from the first event (`0` for directly submitted tasks) |
+| `step`, `recipient_service` | Subscription that received the event |
+| `artifacts` | Artifact references of the triggering event |
+| `payload` | Submitted payload, or the event envelope (`summary`, `extra`, `event_type`, ...) |
+
+## Worker
+
 ```python
 import asyncio
 import os
 
-from coffee_scheduler_worker import SchedulerClient, Worker
+from coffee_scheduler_worker import EmitEvent, SchedulerClient, Worker
 
 
-async def handle(task):
-    return {"summary": {"pages": task.payload["pages"]}}
+async def clean(task):
+    rows = transform(task.payload["summary"])  # commit business writes first
+    # Intermediate hop: ACK this task and publish feed.cleaned in the same commit.
+    return EmitEvent(
+        "feed.cleaned",
+        summary={"rows": len(rows)},
+        artifacts=[{"storage": "oss", "uri": f"oss://clean/{task.task_id}.parquet"}],
+    )
 
 
 async def main():
@@ -20,20 +45,30 @@ async def main():
         os.environ["SCHEDULER_URL"], os.environ["SCHEDULER_TOKEN"]
     ) as client:
         await Worker(
-            client,
-            "document.inspect",
-            "worker-1",
-            capacity=4,
-            auto_renew=True,
-            execution_timeout=120,
-        ).run(handle)
+            client, "feed.etl", "etl-1", capacity=4, auto_renew=True, execution_timeout=120
+        ).run(clean)
 
 
 asyncio.run(main())
 ```
 
-Use a stable instance ID for each independently polling process. A handler returns ACK
-fields such as `summary`, `artifacts`, `extra`, or `processing_result`. Raise
+What a handler returns decides what the ACK carries:
+
+| Return value | ACK |
+| --- | --- |
+| `None` or `{}` | Complete the task, no receipt, no event |
+| any other `dict` (e.g. `{"rows": 3}`) | The dict is stored as the `receipt`; no event |
+| `EmitEvent(...)` | Complete the task and emit the event |
+| `{"receipt": {...}, "emit_event": EmitEvent(...) or {...}}` | Both (either key optional) |
+
+`EmitEvent` accepts `event_type`, `summary`, `artifacts`, `extra`, `recipient_services`,
+`business_id` and `business_request_id`. The scheduler inherits `trace_id` and depth
+from the acknowledged task and enforces `MAX_EVENT_DEPTH`. If it rejects the event with
+HTTP 422, the Worker NACKs the task as non-retryable with `EMIT_EVENT_REJECTED`. A dict
+that mixes `emit_event` with unknown keys is NACKed as non-retryable `INVALID_RESULT`.
+The emitting service needs the `event_emit` grant for that event type.
+
+Use a stable instance ID for each independently polling process. Raise
 `JobError(code, message, retryable=False)` for permanent failures.
 
 Handlers are asynchronous. Use cancellable I/O with its own timeouts and release
@@ -45,5 +80,56 @@ Fixed mode uses the lease set at submission. Keep host clocks synchronized, sinc
 the API returns absolute expiration timestamps.
 
 Use the processing `task_id` as the idempotency key for any business write. Commit
-the write before returning the ACK fields. An identical ACK is retried if its HTTP
-response is lost. A retry of the ACK uses the same task ID and lease generation.
+the write before returning from the handler. An identical ACK (same receipt and
+`emit_event`) is retried if its HTTP response is lost, so the event is emitted once.
+
+## Autonomous producers
+
+Collectors that are not driven by a task report events directly:
+
+```python
+from coffee_scheduler_worker import EventEmitItem
+
+result = await client.emit_event(
+    "feed.raw",
+    summary={"item_id": "B0001"},
+    artifacts=[{"storage": "oss", "uri": "oss://raw/B0001.json"}],
+    idempotency_key="feed.raw:B0001",
+)
+print(result.event_id, result.trace_id, result.dispatch_count, result.deduplicated)
+
+results = await client.emit_events_batch(  # one POST /api/v1/events/batch, up to 500
+    [
+        EventEmitItem("feed.raw", summary=item, idempotency_key=f"feed.raw:{item['id']}")
+        for item in items
+    ]
+    # plain dicts with the same fields are accepted too
+)
+```
+
+Reusing an `idempotency_key` with identical content returns the original event with
+`deduplicated=True`; different content raises `httpx.HTTPStatusError` (409).
+
+## Client reference
+
+| Method | Endpoint |
+| --- | --- |
+| `submit_task(queue, payload, ...)` → `TaskSubmitResult` | `POST /tasks` |
+| `submit_tasks_batch([TaskSubmitItem or dict])` → `list[TaskSubmitResult]` | `POST /tasks/batch` |
+| `pull(queue, worker_id, batch_size=1)` → `list[Task]` | `POST /tasks/pull` |
+| `heartbeat(task, worker_id, extend_seconds=None)` | `POST /tasks/{id}/heartbeat` |
+| `ack_task(task_id, queue=, worker_id=, lease_generation=, duration_ms=, receipt=, emit_event=)` → `TaskAckResult` | `POST /tasks/{id}/ack` |
+| `ack(task, worker_id, receipt=, emit_event=)` → `TaskAckResult` | same, from a pulled `Task` |
+| `nack(task, worker_id, error_code=, error_message=, retryable=)` → `TaskNackResult` | `POST /tasks/{id}/nack` |
+| `get_task(task_id)` | `GET /tasks/{id}` |
+| `emit_event(event_type, ...)` → `EventEmitResult` | `POST /events` |
+| `emit_events_batch([EventEmitItem or dict])` → `list[EventEmitResult]` | `POST /events/batch` |
+| `get_event(event_id)` | `GET /events/{id}` |
+| `get_event_deliveries(event_id)` | `GET /events/{id}/deliveries` |
+| `get_event_artifacts(event_id)` | `GET /events/{id}/artifacts` |
+| `rerun_event_delivery(event_id, recipient_service, step, idempotency_key=)` | `POST /events/{id}/deliveries/{svc}/{step}/rerun` |
+| `get_trace(trace_id)` | `GET /traces/{trace_id}` |
+
+`TaskAckResult` carries `event_id`, `trace_id` and `dispatch_count` when the ACK emitted
+an event. See [`examples/`](../../examples/README.md) for a complete collector → ETL / QA
+pipeline.

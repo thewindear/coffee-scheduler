@@ -1,7 +1,7 @@
 from sqlalchemy import event, select
 
 from app.core.access import Grant
-from app.models.tables import TaskRecord
+from app.models.tables import EventRecord, TaskRecord
 from tests.conftest import seed_service
 
 
@@ -20,8 +20,8 @@ async def test_batch_submission_single_transaction_mixed_and_dedup(app_bundle):
 
     assert (
         await client.put(
-            "/api/v1/admin/task-types/biz-batch/video",
-            json={"queue": "batch_src_q", "delivery_enabled": True},
+            "/api/v1/admin/event-types/biz-batch/video",
+            json={"enabled": True},
         )
     ).status_code == 200
 
@@ -30,24 +30,24 @@ async def test_batch_submission_single_transaction_mixed_and_dedup(app_bundle):
         "batch-sub",
         business="biz-batch",
         grants=[
-            Grant("submit", "biz-batch", "batch_src_q", "video"),
+            Grant("event_emit", "biz-batch", "", "video"),
             Grant("submit", "biz-batch", "batch_norm_q"),
         ],
     )
 
-    # Pre-seed 1 existing source task and 1 existing normal task for DB/Redis dedup checks
-    pre_src = await client.post(
-        "/api/v1/tasks",
+    # Pre-seed 1 existing event and 1 existing task for DB/Redis dedup checks
+    pre_ev = await client.post(
+        "/api/v1/events",
         headers=headers,
         json={
-            "task_type": "video",
+            "event_type": "video",
             "business_id": "biz-batch",
-            "idempotency_key": "existing-src",
-            "payload": {"v": 0},
+            "idempotency_key": "existing-ev",
+            "summary": {"v": 0},
         },
     )
-    assert pre_src.status_code == 200
-    pre_src_id = pre_src.json()["task_id"]
+    assert pre_ev.status_code == 200
+    pre_ev_id = pre_ev.json()["event_id"]
 
     pre_norm = await client.post(
         "/api/v1/tasks",
@@ -61,107 +61,86 @@ async def test_batch_submission_single_transaction_mixed_and_dedup(app_bundle):
     assert pre_norm.status_code == 200
     pre_norm_id = pre_norm.json()["task_id"]
 
-    # Stop background flusher loop so flusher upserts don't race with SQL counter
-    await app.state.flusher.stop()
-    queries = _attach_sql_counter(engine)
+    # 1) Batch task submission (pipeline + AsyncFlusher)
+    task_items = [
+        {"queue": "batch_norm_q", "idempotency_key": "nk1", "payload": {"idx": 0}},
+        {"queue": "batch_norm_q", "idempotency_key": "existing-norm", "payload": {"idx": 1}},
+        {"queue": "batch_norm_q", "idempotency_key": "nk1", "payload": {"idx": 2}},
+    ]
+    task_resp = await client.post("/api/v1/tasks/batch", headers=headers, json={"tasks": task_items})
+    assert task_resp.status_code == 200
+    task_results = task_resp.json()
+    assert task_results[0]["deduplicated"] is False
+    assert task_results[1]["deduplicated"] is True
+    assert task_results[1]["task_id"] == pre_norm_id
+    assert task_results[2]["deduplicated"] is True
+    assert task_results[2]["task_id"] == task_results[0]["task_id"]
 
-    # Mixed batch:
-    # 0: new source (key=k1)
-    # 1: existing source (key=existing-src) -> dedup=True
-    # 2: intra-batch dup source (key=k1) -> dedup=True, same task_id as #0
-    # 3: new normal (key=nk1)
-    # 4: existing normal (key=existing-norm) -> dedup=True
-    # 5: intra-batch dup normal (key=nk1) -> dedup=True, same task_id as #3
-    # 6..35: 30 new source tasks without idempotency keys
-    batch_items = [
+    await app.state.flusher.drain_once()
+    assert await fake_redis.zcard(app.state.redis_mgr.ready_key("batch_norm_q")) == 2
+
+    async with app.state.session_factory() as session:
+        norm_count = len(
+            (
+                await session.scalars(
+                    select(TaskRecord.task_id).where(TaskRecord.queue == "batch_norm_q")
+                )
+            ).all()
+        )
+        assert norm_count == 2
+
+    # 2) Batch event emission in a single DB transaction (with dedup)
+    queries = _attach_sql_counter(engine)
+    event_items = [
         {
-            "task_type": "video",
+            "event_type": "video",
             "business_id": "biz-batch",
             "idempotency_key": "k1",
-            "payload": {"idx": 0},
+            "summary": {"idx": 0},
         },
         {
-            "task_type": "video",
+            "event_type": "video",
             "business_id": "biz-batch",
-            "idempotency_key": "existing-src",
-            "payload": {"idx": 1},
+            "idempotency_key": "existing-ev",
+            "summary": {"v": 0},
         },
         {
-            "task_type": "video",
+            "event_type": "video",
             "business_id": "biz-batch",
             "idempotency_key": "k1",
-            "payload": {"idx": 2},
-        },
-        {
-            "queue": "batch_norm_q",
-            "idempotency_key": "nk1",
-            "payload": {"idx": 3},
-        },
-        {
-            "queue": "batch_norm_q",
-            "idempotency_key": "existing-norm",
-            "payload": {"idx": 4},
-        },
-        {
-            "queue": "batch_norm_q",
-            "idempotency_key": "nk1",
-            "payload": {"idx": 5},
+            "summary": {"idx": 0},
         },
         *[
             {
-                "task_type": "video",
+                "event_type": "video",
                 "business_id": "biz-batch",
-                "payload": {"idx": 6 + i},
+                "summary": {"idx": 3 + i},
             }
             for i in range(30)
         ],
     ]
-
     queries.clear()
-    resp = await client.post("/api/v1/tasks/batch", headers=headers, json={"tasks": batch_items})
-    assert resp.status_code == 200, resp.text
-    results = resp.json()
-    assert len(results) == 36
+    ev_resp = await client.post("/api/v1/events/batch", headers=headers, json={"events": event_items})
+    assert ev_resp.status_code == 200, ev_resp.text
+    ev_results = ev_resp.json()
+    assert len(ev_results) == 33
+    assert ev_results[0]["deduplicated"] is False
+    assert ev_results[1]["deduplicated"] is True
+    assert ev_results[1]["event_id"] == pre_ev_id
+    assert ev_results[2]["deduplicated"] is True
+    assert ev_results[2]["event_id"] == ev_results[0]["event_id"]
+    for i in range(3, 33):
+        assert ev_results[i]["deduplicated"] is False
 
-    # Check exact ordering & deduplication flags
-    assert results[0]["deduplicated"] is False
-    assert results[0]["task_kind"] == "source"
-
-    assert results[1]["deduplicated"] is True
-    assert results[1]["task_id"] == pre_src_id
-
-    assert results[2]["deduplicated"] is True
-    assert results[2]["task_id"] == results[0]["task_id"]
-
-    assert results[3]["deduplicated"] is False
-    assert results[3]["task_kind"] == "normal"
-
-    assert results[4]["deduplicated"] is True
-    assert results[4]["task_id"] == pre_norm_id
-
-    assert results[5]["deduplicated"] is True
-    assert results[5]["task_id"] == results[3]["task_id"]
-
-    for i in range(6, 36):
-        assert results[i]["deduplicated"] is False
-        assert results[i]["task_kind"] == "source"
-
-    # Constant-number SQL statements for 31 new source tasks (single transaction, not 31 transactions!)
-    begin_like = [q for q in queries if "INSERT INTO task_records" in q]
-    assert len(begin_like) == 1
-
-    await app.state.flusher.drain_once()
-
-    # Verify Redis ready queues and DB persistence
-    assert await fake_redis.zcard(app.state.redis_mgr.ready_key("batch_src_q")) == 32
-    assert await fake_redis.zcard(app.state.redis_mgr.ready_key("batch_norm_q")) == 2
+    begin_count = sum(1 for q in queries if q.strip().upper().startswith("BEGIN"))
+    assert begin_count <= 1
 
     async with app.state.session_factory() as session:
-        src_count = len(
+        ev_count = len(
             (
                 await session.scalars(
-                    select(TaskRecord.task_id).where(TaskRecord.queue == "batch_src_q")
+                    select(EventRecord.event_id).where(EventRecord.business_id == "biz-batch")
                 )
             ).all()
         )
-        assert src_count == 32
+        assert ev_count == 32

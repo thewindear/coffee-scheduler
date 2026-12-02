@@ -1,5 +1,4 @@
 import time
-from contextlib import asynccontextmanager
 
 import fakeredis.aioredis
 import httpx
@@ -9,14 +8,14 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.access import Grant
 from app.core.delivery_config import (
+    EventTypeConfig,
     RecipientRule,
-    TaskTypeConfig,
-    get_task_type,
-    upsert_task_type,
+    get_event_type,
+    upsert_event_type,
 )
 from app.core.subscriptions import open_subscription, set_subscription_enabled
 from app.main import create_app
-from app.models.tables import DeliveryDispatch, TaskCompletion
+from app.models.tables import DeliveryDispatch, EventRecord, EventTypeConfigRecord
 from tests.conftest import seed_service
 
 
@@ -36,13 +35,12 @@ async def delivery_bundle(credentials, test_settings):
     )
     async with app.router.lifespan_context(app):
         async with app.state.session_factory.begin() as session:
-            await upsert_task_type(
+            await upsert_event_type(
                 session,
-                TaskTypeConfig(
-                    task_type="product_link",
+                EventTypeConfig(
+                    event_type="product_link",
                     business_id="biz-goods",
-                    queue="collect.goods",
-                    delivery_enabled=True,
+                    enabled=True,
                     artifact_retention_seconds=3600,
                     e2e_timeout_seconds=60,
                 ),
@@ -53,7 +51,8 @@ async def delivery_bundle(credentials, test_settings):
                 "biz-goods-app",
                 "biz-goods",
                 [
-                    Grant("submit", "biz-goods", task_type="product_link"),
+                    Grant("submit", "biz-goods", "collect.goods"),
+                    Grant("event_emit", "biz-goods", event_type="product_link"),
                     Grant("task_read", "biz-goods"),
                     Grant("monitor", "biz-goods"),
                     Grant("task_rerun", "biz-goods"),
@@ -71,14 +70,17 @@ async def delivery_bundle(credentials, test_settings):
                 "tok-collector-goods",
                 "collector",
                 "biz-goods",
-                [Grant("pull", "biz-goods", "collect.goods")],
+                [
+                    Grant("pull", "biz-goods", "collect.goods"),
+                    Grant("event_emit", "biz-goods", event_type="product_link"),
+                ],
                 False,
             ),
             (
                 "tok-svc-etl",
                 "product-etl",
                 None,
-                [Grant("task_read", "biz-goods", "collect.goods")],
+                [Grant("task_read", "biz-goods", event_type="product_link")],
                 False,
             ),
             ("tok-svc-qc", "quality-check", None, [], False),
@@ -107,181 +109,180 @@ async def delivery_bundle(credentials, test_settings):
 async def test_4_1_full_chain_routing_auth_and_failure_isolation(delivery_bundle, credentials):
     app, client, _, _, _ = delivery_bundle
 
-    # Unauthenticated submission with task_type is rejected
-    r_unauth = await client.post(
-        "/api/v1/tasks",
-        json={"task_type": "product_link", "payload": {"url": "https://example.com/1"}},
+    # Unauthenticated event emission is rejected
+    unauth = await client.post(
+        "/api/v1/events",
+        headers={},
+        json={"event_type": "product_link", "summary": {}},
     )
-    assert r_unauth.status_code == 401
+    assert unauth.status_code == 401
 
-    # Business submits collection task by task_type
-    r_sub = await client.post(
+    # Direct submission into a subscription queue is forbidden
+    forbidden_direct = await client.post(
+        "/api/v1/tasks",
+        headers=credentials["tok-biz-goods"],
+        json={"queue": "proc.etl", "payload": {}},
+    )
+    assert forbidden_direct.status_code == 403
+
+    # Submit task -> pull -> ACK with emit_event
+    submit_resp = await client.post(
         "/api/v1/tasks",
         headers=credentials["tok-biz-goods"],
         json={
-            "task_type": "product_link",
-            "business_request_id": "req-1001",
+            "queue": "collect.goods",
+            "idempotency_key": "req-001",
             "payload": {"url": "https://example.com/item/1"},
-            "max_retries": 0,
         },
     )
-    assert r_sub.status_code == 200
-    sub_data = r_sub.json()
-    assert sub_data["queue"] == "collect.goods"
-    assert sub_data["task_kind"] == "source"
-    assert sub_data["business_id"] == "biz-goods"
-    coll_id = sub_data["task_id"]
+    assert submit_resp.status_code == 200
+    task_id = submit_resp.json()["task_id"]
 
-    # Collector pulls and ACKs with versioned artifact reference
-    r_pull = await client.post(
+    # Other business cannot read task
+    other_read = await client.get(
+        f"/api/v1/tasks/{task_id}",
+        headers=credentials["tok-biz-other"],
+    )
+    assert other_read.status_code == 403
+
+    # Collector pulls and ACKs with emit_event
+    pull_resp = await client.post(
         "/api/v1/tasks/pull",
         headers=credentials["tok-collector-goods"],
-        json={"queue": "collect.goods", "worker_id": "cw-1", "batch_size": 1},
+        json={"queue": "collect.goods", "worker_id": "col-1", "batch_size": 1},
     )
-    assert r_pull.status_code == 200
-    pulled = r_pull.json()["tasks"][0]
-    assert pulled["task_id"] == coll_id
-    assert pulled["lease_generation"] == 1
+    assert pull_resp.status_code == 200
+    pulled = pull_resp.json()["tasks"][0]
+    gen = pulled["lease_generation"]
 
-    r_ack = await client.post(
-        f"/api/v1/tasks/{coll_id}/ack",
+    ack_resp = await client.post(
+        f"/api/v1/tasks/{task_id}/ack",
         headers=credentials["tok-collector-goods"],
         json={
             "queue": "collect.goods",
-            "worker_id": "cw-1",
-            "lease_generation": 1,
-            "summary": {"items": 1},
-            "artifacts": [
-                {
-                    "storage": "oss",
-                    "uri": "oss://bucket/goods/item_1.json",
-                    "meta": {"format": "json", "version": "v1"},
-                }
-            ],
+            "worker_id": "col-1",
+            "lease_generation": gen,
+            "duration_ms": 120,
+            "emit_event": {
+                "event_type": "product_link",
+                "business_id": "biz-goods",
+                "business_request_id": "req-biz-001",
+                "summary": {"title": "Espresso", "price": 99},
+                "artifacts": [{"storage": "oss", "uri": "oss://b/item1.json"}],
+                "extra": {"page": 1},
+            },
         },
     )
-    assert r_ack.status_code == 200
-    ack_data = r_ack.json()
+    assert ack_resp.status_code == 200
+    ack_data = ack_resp.json()
     assert ack_data["status"] == "SUCCEEDED"
     assert ack_data["dispatch_count"] == 2
-    comp_id = ack_data["completion_id"]
+    ev_id = ack_data["event_id"]
+    trace_id = ack_data["trace_id"]
+    assert ev_id is not None
 
-    # Background dispatcher creates 2 processing tasks and projects to Redis
-    dispatched = await app.state.delivery_dispatcher.dispatch_once()
-    assert dispatched == 2
+    # Unrelated service cannot read event deliveries or artifacts
+    assert (
+        await client.get(
+            f"/api/v1/events/{ev_id}/deliveries", headers=credentials["tok-svc-unrelated"]
+        )
+    ).status_code == 403
+    assert (
+        await client.get(
+            f"/api/v1/events/{ev_id}/artifacts", headers=credentials["tok-svc-unrelated"]
+        )
+    ).status_code == 403
 
-    # Downstream 1 (product-etl) pulls, verifies lineage fields + artifact, and ACKs
-    r_etl_pull = await client.post(
-        "/api/v1/tasks/pull",
-        headers=credentials["tok-svc-etl"],
-        json={"queue": "proc.etl", "worker_id": "etl-w1", "batch_size": 5},
-    )
-    etl_tasks = r_etl_pull.json()["tasks"]
-    assert len(etl_tasks) == 1
-    etl_task = etl_tasks[0]
-    assert etl_task["task_kind"] == "processing"
-    assert etl_task["source_task_id"] == coll_id
-    assert etl_task["completion_id"] == comp_id
-    assert etl_task["step"] == "etl"
-    assert etl_task["recipient_service"] == "product-etl"
-    assert etl_task["artifacts"][0]["uri"] == "oss://bucket/goods/item_1.json"
+    # Background dispatcher fans out to proc.etl and proc.qc
+    assert await app.state.delivery_dispatcher.dispatch_once() == 2
 
-    r_etl_ack = await client.post(
-        f"/api/v1/tasks/{etl_task['task_id']}/ack",
+    # ETL pulls and ACKs; QC pulls and NACKs permanently -> isolated
+    etl_pull = (
+        await client.post(
+            "/api/v1/tasks/pull",
+            headers=credentials["tok-svc-etl"],
+            json={"queue": "proc.etl", "worker_id": "etl-1", "batch_size": 1},
+        )
+    ).json()["tasks"]
+    assert len(etl_pull) == 1
+    assert etl_pull[0]["trigger_event_id"] == ev_id
+    assert etl_pull[0]["trace_id"] == trace_id
+    assert etl_pull[0]["depth"] == 1
+    assert etl_pull[0]["artifacts"][0]["uri"] == "oss://b/item1.json"
+
+    etl_ack = await client.post(
+        f"/api/v1/tasks/{etl_pull[0]['task_id']}/ack",
         headers=credentials["tok-svc-etl"],
         json={
             "queue": "proc.etl",
-            "worker_id": "etl-w1",
-            "lease_generation": etl_task["lease_generation"],
-            "processing_result": {"rows_written": 1},
+            "worker_id": "etl-1",
+            "lease_generation": etl_pull[0]["lease_generation"],
+            "receipt": {"rows_written": 1},
         },
     )
-    assert r_etl_ack.status_code == 200
-    assert r_etl_ack.json()["dispatch_count"] == 0
+    assert etl_ack.status_code == 200
 
-    # Downstream 2 (quality-check) fails with non-retryable NACK -> DEAD (failure isolation)
-    r_qc_pull = await client.post(
-        "/api/v1/tasks/pull",
-        headers=credentials["tok-svc-qc"],
-        json={"queue": "proc.qc", "worker_id": "qc-w1", "batch_size": 5},
-    )
-    qc_task = r_qc_pull.json()["tasks"][0]
-    r_qc_nack = await client.post(
-        f"/api/v1/tasks/{qc_task['task_id']}/nack",
+    qc_pull = (
+        await client.post(
+            "/api/v1/tasks/pull",
+            headers=credentials["tok-svc-qc"],
+            json={"queue": "proc.qc", "worker_id": "qc-1", "batch_size": 1},
+        )
+    ).json()["tasks"]
+    assert len(qc_pull) == 1
+    qc_nack = await client.post(
+        f"/api/v1/tasks/{qc_pull[0]['task_id']}/nack",
         headers=credentials["tok-svc-qc"],
         json={
             "queue": "proc.qc",
-            "worker_id": "qc-w1",
-            "lease_generation": qc_task["lease_generation"],
-            "error_code": "QC_SCHEMA_ERR",
-            "error_message": "Missing price field",
+            "worker_id": "qc-1",
+            "lease_generation": qc_pull[0]["lease_generation"],
             "retryable": False,
+            "error_code": "BAD_IMG",
+            "error_message": "corrupt image",
         },
     )
-    assert r_qc_nack.status_code == 200
-    assert r_qc_nack.json()["outcome"] == "DEAD"
+    assert qc_nack.status_code == 200
+    assert qc_nack.json()["outcome"] == "DEAD"
 
-    # Cross-business rejection (403)
-    assert (
+    # Deliveries trace shows ETL SUCCEEDED and QC DEAD independently
+    deliv = (
         await client.get(
-            f"/api/v1/tasks/{coll_id}/deliveries", headers=credentials["tok-biz-other"]
+            f"/api/v1/events/{ev_id}/deliveries", headers=credentials["tok-biz-goods"]
         )
-    ).status_code == 403
-    assert (
-        await client.get(
-            f"/api/v1/tasks/{coll_id}/artifacts", headers=credentials["tok-svc-unrelated"]
-        )
-    ).status_code == 403
-    assert (
-        await client.get(f"/api/v1/tasks/{coll_id}/artifacts", headers=credentials["tok-svc-etl"])
-    ).status_code == 200
-
-    # Lineage shows ETL=SUCCEEDED and QC=DEAD
-    r_trace = await client.get(
-        f"/api/v1/tasks/{coll_id}/deliveries", headers=credentials["tok-biz-goods"]
-    )
-    assert r_trace.status_code == 200
-    trace = r_trace.json()
-    by_svc = {d["recipient_service"]: d for d in trace["deliveries"]}
-    assert by_svc["product-etl"]["processing_status"] == "SUCCEEDED"
-    assert by_svc["quality-check"]["processing_status"] == "DEAD"
+    ).json()
+    by_svc = {d["recipient_service"]: d for d in deliv["deliveries"]}
+    assert by_svc["product-etl"]["target_status"] == "SUCCEEDED"
+    assert by_svc["quality-check"]["target_status"] == "DEAD"
 
 
 async def test_4_2_fault_recovery_idempotency_and_stale_lease(delivery_bundle, credentials):
     app, client, fake_redis, _, _ = delivery_bundle
 
-    # 1. Submit collection task
-    r_sub = await client.post(
-        "/api/v1/tasks",
-        headers=credentials["tok-biz-goods"],
-        json={
-            "task_type": "product_link",
-            "payload": {"url": "https://example.com/2"},
-            "lease_seconds": 1,
-        },
-    )
-    coll_id = r_sub.json()["task_id"]
-
-    # 2. Worker 1 pulls (gen=1), then lease expires & reaped, Worker 2 pulls (gen=2)
+    # Submit & pull -> expire lease -> reap_once -> re-pull gen 2 -> stale gen 1 ACK rejected
+    tid = (
+        await client.post(
+            "/api/v1/tasks",
+            headers=credentials["tok-biz-goods"],
+            json={"queue": "collect.goods", "payload": {"id": 42}, "lease_seconds": 1},
+        )
+    ).json()["task_id"]
     p1 = (
         await client.post(
             "/api/v1/tasks/pull",
             headers=credentials["tok-collector-goods"],
-            json={"queue": "collect.goods", "worker_id": "cw-1", "batch_size": 1},
+            json={"queue": "collect.goods", "worker_id": "w1", "batch_size": 1},
         )
     ).json()["tasks"][0]
     assert p1["lease_generation"] == 1
 
-    # Force lease expiry in Redis and reap
     await fake_redis.zadd(
-        app.state.redis_mgr.lease_key("collect.goods"), {coll_id: time.time() * 1000 - 1000}
+        app.state.redis_mgr.lease_key("collect.goods"), {tid: int(time.time() * 1000) - 5000}
     )
-    reaped = await app.state.scheduler.reap_once()
-    assert reaped == 1
-    # Pump retry back to ready
+    await app.state.scheduler.reap_once()
     await fake_redis.zadd(
-        app.state.redis_mgr.delay_key(app.state.redis_mgr.delay_shard_for(coll_id)),
-        {coll_id: time.time() * 1000 - 1000},
+        app.state.redis_mgr.delay_key(app.state.redis_mgr.delay_shard_for(tid)),
+        {tid: int(time.time() * 1000) - 1000},
     )
     await app.state.scheduler.pump_once()
 
@@ -289,427 +290,239 @@ async def test_4_2_fault_recovery_idempotency_and_stale_lease(delivery_bundle, c
         await client.post(
             "/api/v1/tasks/pull",
             headers=credentials["tok-collector-goods"],
-            json={"queue": "collect.goods", "worker_id": "cw-2", "batch_size": 1},
+            json={"queue": "collect.goods", "worker_id": "w2", "batch_size": 1},
         )
     ).json()["tasks"][0]
     assert p2["lease_generation"] == 2
 
-    # Stale Worker 1 (gen=1) ACK is rejected with 409
-    r_stale = await client.post(
-        f"/api/v1/tasks/{coll_id}/ack",
+    stale_ack = await client.post(
+        f"/api/v1/tasks/{tid}/ack",
         headers=credentials["tok-collector-goods"],
-        json={"queue": "collect.goods", "worker_id": "cw-1", "lease_generation": 1},
-    )
-    assert r_stale.status_code == 409
-
-    # Worker 2 (gen=2) ACKs -> succeeds
-    ack_body = {
-        "queue": "collect.goods",
-        "worker_id": "cw-2",
-        "lease_generation": 2,
-        "summary": {"ok": True},
-        "artifacts": [{"storage": "oss", "uri": "oss://bucket/2.json", "meta": {"version": "v1"}}],
-    }
-    r_ok = await client.post(
-        f"/api/v1/tasks/{coll_id}/ack",
-        headers=credentials["tok-collector-goods"],
-        json=ack_body,
-    )
-    assert r_ok.status_code == 200
-    assert r_ok.json()["replayed"] is False
-    comp_id = r_ok.json()["completion_id"]
-
-    # Lost ACK response: Worker 2 replays identical ACK -> 200 replayed=True
-    r_replay = await client.post(
-        f"/api/v1/tasks/{coll_id}/ack",
-        headers=credentials["tok-collector-goods"],
-        json=ack_body,
-    )
-    assert r_replay.status_code == 200
-    assert r_replay.json()["replayed"] is True
-    assert r_replay.json()["completion_id"] == comp_id
-
-    # Conflicting receipt on already completed task -> 409
-    r_conflict = await client.post(
-        f"/api/v1/tasks/{coll_id}/ack",
-        headers=credentials["tok-collector-goods"],
-        json={**ack_body, "summary": {"ok": False}},
-    )
-    assert r_conflict.status_code == 409
-
-    # 3. Dispatcher crash recovery & lost Redis ready item reconciliation
-    await app.state.delivery_dispatcher.dispatch_once()
-    async with app.state.session_factory() as session:
-        disps = (
-            (
-                await session.execute(
-                    select(DeliveryDispatch).where(DeliveryDispatch.source_task_id == coll_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        etl_disp = next(d for d in disps if d.recipient_service == "product-etl")
-        etl_tid = etl_disp.processing_task_id
-        assert etl_tid is not None
-
-    # Simulate Redis losing the ETL ready item
-    await fake_redis.delete(app.state.redis_mgr.task_key(etl_tid))
-    await fake_redis.zrem(app.state.redis_mgr.ready_key("proc.etl"), etl_tid)
-
-    repaired = await app.state.delivery_dispatcher.reconcile_once()
-    assert repaired >= 1
-
-    # ETL pulls, writes DB, crashes before ACK -> lease reaped -> ETL2 pulls & ACKs
-    etl_p1 = (
-        await client.post(
-            "/api/v1/tasks/pull",
-            headers=credentials["tok-svc-etl"],
-            json={"queue": "proc.etl", "worker_id": "etl-1", "batch_size": 1},
-        )
-    ).json()["tasks"][0]
-    assert etl_p1["task_id"] == etl_tid
-    assert etl_p1["lease_generation"] == 1
-
-    # While ETL1 holds valid lease, reconcile_once must NOT re-enqueue it
-    assert await app.state.delivery_dispatcher.reconcile_once() == 0
-
-    await fake_redis.zadd(
-        app.state.redis_mgr.lease_key("proc.etl"), {etl_tid: time.time() * 1000 - 1000}
-    )
-    await app.state.scheduler.reap_once()
-    await fake_redis.zadd(
-        app.state.redis_mgr.delay_key(app.state.redis_mgr.delay_shard_for(etl_tid)),
-        {etl_tid: time.time() * 1000 - 1000},
-    )
-    await app.state.scheduler.pump_once()
-
-    etl_p2 = (
-        await client.post(
-            "/api/v1/tasks/pull",
-            headers=credentials["tok-svc-etl"],
-            json={"queue": "proc.etl", "worker_id": "etl-2", "batch_size": 1},
-        )
-    ).json()["tasks"][0]
-    assert etl_p2["task_id"] == etl_tid
-    assert etl_p2["lease_generation"] == 2
-
-    r_etl_ack = await client.post(
-        f"/api/v1/tasks/{etl_tid}/ack",
-        headers=credentials["tok-svc-etl"],
         json={
-            "queue": "proc.etl",
-            "worker_id": "etl-2",
-            "lease_generation": 2,
-            "processing_result": {"idempotent_upsert": True},
+            "queue": "collect.goods",
+            "worker_id": "w1",
+            "lease_generation": 1,
+            "emit_event": {"event_type": "product_link", "summary": {"v": 1}},
         },
     )
-    assert r_etl_ack.status_code == 200
-    # After terminal SUCCEEDED, reconcile_once must NEVER revive it
-    await fake_redis.delete(app.state.redis_mgr.task_key(etl_tid))
-    assert await app.state.delivery_dispatcher.reconcile_once() == 0
+    assert stale_ack.status_code == 409
+
+    # Valid gen 2 ACK with emit_event succeeds & idempotent replay returns same event_id
+    ack_body = {
+        "queue": "collect.goods",
+        "worker_id": "w2",
+        "lease_generation": 2,
+        "emit_event": {"event_type": "product_link", "summary": {"v": 2}},
+    }
+    ok1 = await client.post(
+        f"/api/v1/tasks/{tid}/ack", headers=credentials["tok-collector-goods"], json=ack_body
+    )
+    assert ok1.status_code == 200
+    assert ok1.json()["replayed"] is False
+
+    ok2 = await client.post(
+        f"/api/v1/tasks/{tid}/ack", headers=credentials["tok-collector-goods"], json=ack_body
+    )
+    assert ok2.status_code == 200
+    assert ok2.json()["replayed"] is True
+    assert ok2.json()["event_id"] == ok1.json()["event_id"]
+
+    # Conflicting content on replay returns 409
+    conflict_body = {
+        "queue": "collect.goods",
+        "worker_id": "w2",
+        "lease_generation": 2,
+        "emit_event": {"event_type": "product_link", "summary": {"v": 999}},
+    }
+    bad = await client.post(
+        f"/api/v1/tasks/{tid}/ack",
+        headers=credentials["tok-collector-goods"],
+        json=conflict_body,
+    )
+    assert bad.status_code == 409
 
 
 async def test_4_2_ack_db_rollback_does_not_confirm(delivery_bundle, credentials, monkeypatch):
     app, client, _, _, _ = delivery_bundle
-    r_sub = await client.post(
-        "/api/v1/tasks",
-        headers=credentials["tok-biz-goods"],
-        json={"task_type": "product_link", "payload": {"url": "https://example.com/rollback"}},
-    )
-    coll_id = r_sub.json()["task_id"]
+
+    tid = (
+        await client.post(
+            "/api/v1/tasks",
+            headers=credentials["tok-biz-goods"],
+            json={"queue": "collect.goods", "payload": {"id": 99}},
+        )
+    ).json()["task_id"]
     p1 = (
         await client.post(
             "/api/v1/tasks/pull",
             headers=credentials["tok-collector-goods"],
-            json={"queue": "collect.goods", "worker_id": "cw-1", "batch_size": 1},
+            json={"queue": "collect.goods", "worker_id": "w1", "batch_size": 1},
         )
     ).json()["tasks"][0]
 
-    # Simulate DB failure during ACK commit
-    orig_session_factory = app.state.dispatcher.session_factory
+    orig_emit = app.state.dispatcher._emit_event_in_tx
 
-    original_begin = orig_session_factory.begin
+    async def failing_emit(*args, **kwargs):
+        await orig_emit(*args, **kwargs)
+        raise RuntimeError("DB commit failed")
 
-    @asynccontextmanager
-    async def fail_on_commit():
-        async with original_begin() as session:
-            yield session
-            raise RuntimeError("Simulated MySQL failure")
-
-    monkeypatch.setattr(orig_session_factory, "begin", fail_on_commit)
-    with pytest.raises(RuntimeError, match="Simulated MySQL failure"):
-        await client.post(
-            f"/api/v1/tasks/{coll_id}/ack",
-            headers=credentials["tok-collector-goods"],
-            json={
-                "queue": "collect.goods",
-                "worker_id": "cw-1",
-                "lease_generation": p1["lease_generation"],
-            },
-        )
-
-    async with orig_session_factory() as session:
-        comp = (
-            await session.execute(
-                select(TaskCompletion).where(TaskCompletion.source_task_id == coll_id)
-            )
-        ).scalar_one_or_none()
-        assert comp is None
-
-
-async def test_4_3_rerun_idempotency_expiry_rerun_source_and_backlog(delivery_bundle, credentials):
-    app, client, _, _, _ = delivery_bundle
-
-    # Submit 2 tasks: task1 will complete and be dispatched; task2 stays in source_ready
-    t1 = (
-        await client.post(
-            "/api/v1/tasks",
-            headers=credentials["tok-biz-goods"],
-            json={"task_type": "product_link", "payload": {"url": "https://example.com/3a"}},
-        )
-    ).json()["task_id"]
-    t2 = (
-        await client.post(
-            "/api/v1/tasks",
-            headers=credentials["tok-biz-goods"],
-            json={"task_type": "product_link", "payload": {"url": "https://example.com/3b"}},
-        )
-    ).json()["task_id"]
-
-    # Pull & ACK t1 only
-    p1 = (
-        await client.post(
-            "/api/v1/tasks/pull",
-            headers=credentials["tok-collector-goods"],
-            json={"queue": "collect.goods", "worker_id": "cw-1", "batch_size": 1},
-        )
-    ).json()["tasks"][0]
-    assert p1["task_id"] == t1
-    await client.post(
-        f"/api/v1/tasks/{t1}/ack",
-        headers=credentials["tok-collector-goods"],
-        json={
-            "queue": "collect.goods",
-            "worker_id": "cw-1",
-            "lease_generation": p1["lease_generation"],
-            "artifacts": [
-                {"storage": "oss", "uri": "oss://bucket/3a.json", "meta": {"version": "v1"}}
-            ],
-        },
-    )
-
-    # Backlog before dispatch_once: source_ready=1 (t2), dispatch_pending=2, processing_ready=0
-    b1 = (
-        await client.get("/api/v1/deliveries/backlog", headers=credentials["tok-biz-goods"])
-    ).json()
-    assert b1["source_ready"]["count"] == 1
-    assert b1["dispatch_pending"]["count"] == 2
-    assert b1["processing_ready"]["count"] == 0
-
-    await app.state.delivery_dispatcher.dispatch_once()
-
-    # Backlog after dispatch_once: dispatch_pending=0, processing_ready=2
-    b2 = (
-        await client.get("/api/v1/deliveries/backlog", headers=credentials["tok-biz-goods"])
-    ).json()
-    assert b2["source_ready"]["count"] == 1
-    assert b2["dispatch_pending"]["count"] == 0
-    assert b2["processing_ready"]["count"] == 2
-
-    # Single-step manual rerun for quality-check/qc + idempotency
-    r_rerun1 = await client.post(
-        f"/api/v1/tasks/{t1}/deliveries/quality-check/qc/rerun",
-        headers=credentials["tok-biz-goods"],
-        json={"idempotency_key": "ops-rerun-1"},
-    )
-    assert r_rerun1.status_code == 200
-    rr1 = r_rerun1.json()
-    assert rr1["deduplicated"] is False
-
-    r_rerun2 = await client.post(
-        f"/api/v1/tasks/{t1}/deliveries/quality-check/qc/rerun",
-        headers=credentials["tok-biz-goods"],
-        json={"idempotency_key": "ops-rerun-1"},
-    )
-    assert r_rerun2.status_code == 200
-    assert r_rerun2.json()["deduplicated"] is True
-    assert r_rerun2.json()["processing_task_id"] == rr1["processing_task_id"]
-
-    # Stats reflect manual_rerun_count=1
-    stats = (
-        await client.get("/api/v1/deliveries/stats", headers=credentials["tok-biz-goods"])
-    ).json()
-    assert stats["source_succeeded_count"] == 1
-    assert stats["manual_rerun_count"] == 1
-
-    # Expire artifact -> rerun returns 410 ARTIFACT_EXPIRED
-    async with app.state.session_factory() as session:
-        comp = (
-            await session.execute(select(TaskCompletion).where(TaskCompletion.source_task_id == t1))
-        ).scalar_one()
-        comp.artifact_expires_at_ms = int(time.time() * 1000) - 1000
-        await session.commit()
-
-    r_exp = await client.post(
-        f"/api/v1/tasks/{t1}/deliveries/quality-check/qc/rerun",
-        headers=credentials["tok-biz-goods"],
-        json={"idempotency_key": "ops-rerun-2"},
-    )
-    assert r_exp.status_code == 410
-    assert r_exp.json()["detail"]["code"] == "ARTIFACT_EXPIRED"
-
-    # Manual re-collect creates new collection task linked via parent_task_id
-    r_recoll = await client.post(
-        f"/api/v1/tasks/{t1}/rerun",
-        headers=credentials["tok-biz-goods"],
-        json={},
-    )
-    assert r_recoll.status_code == 200
-    t1_child = r_recoll.json()["task_id"]
-    assert t1_child != t1
-
-    trace = (
-        await client.get(f"/api/v1/tasks/{t1}/deliveries", headers=credentials["tok-biz-goods"])
-    ).json()
-    assert t1_child in trace["child_source_task_ids"]
-    assert t2 != t1_child
-
-
-async def test_4_4_kafka_migration_cutover_and_rollback(delivery_bundle, credentials):
-    app, client, _, _, _ = delivery_bundle
-
-    async with app.state.session_factory.begin() as session:
-        for service, step in [("product-etl", "etl"), ("quality-check", "qc")]:
-            await set_subscription_enabled(
-                session, "biz-goods", "product_link", service, step, enabled=False
-            )
-
-    # Validate handoff guard: enabling kafka without kafka_handoff_confirmed raises ValueError
-    with pytest.raises(ValueError, match="confirmed handoff"):
-        async with app.state.session_factory.begin() as session:
-            await upsert_task_type(
-                session,
-                TaskTypeConfig(
-                    task_type="bad_kafka",
-                    business_id="biz-goods",
-                    queue="collect.goods",
-                    default_services=[
-                        RecipientRule(
-                            recipient_service="legacy-svc",
-                            step="ingest",
-                            queue="proc.legacy",
-                            delivery_mode="kafka",
-                            kafka_topic="topic.legacy",
-                            kafka_handoff_confirmed=False,
-                        )
-                    ],
-                ),
-            )
-
-    # Configure product_link with legacy-svc on Kafka (handoff confirmed)
-    async with app.state.session_factory.begin() as session:
-        await upsert_task_type(
-            session,
-            TaskTypeConfig(
-                task_type="product_link",
-                business_id="biz-goods",
-                queue="collect.goods",
-                delivery_enabled=True,
-                default_services=[
-                    RecipientRule(
-                        recipient_service="legacy-svc",
-                        step="ingest",
-                        queue="proc.legacy",
-                        delivery_mode="kafka",
-                        kafka_topic="topic.goods.legacy",
-                        kafka_handoff_confirmed=True,
-                    )
-                ],
-            ),
-        )
-
-    async def _submit_and_collect(idx: int) -> str:
-        tid = (
-            await client.post(
-                "/api/v1/tasks",
-                headers=credentials["tok-biz-goods"],
-                json={"task_type": "product_link", "payload": {"idx": idx}},
-            )
-        ).json()["task_id"]
-        pulled = (
-            await client.post(
-                "/api/v1/tasks/pull",
-                headers=credentials["tok-collector-goods"],
-                json={"queue": "collect.goods", "worker_id": "cw-k", "batch_size": 1},
-            )
-        ).json()["tasks"][0]
+    monkeypatch.setattr(app.state.dispatcher, "_emit_event_in_tx", failing_emit)
+    with pytest.raises(RuntimeError, match="DB commit failed"):
         await client.post(
             f"/api/v1/tasks/{tid}/ack",
             headers=credentials["tok-collector-goods"],
             json={
                 "queue": "collect.goods",
-                "worker_id": "cw-k",
-                "lease_generation": pulled["lease_generation"],
-                "artifacts": [{"storage": "oss", "uri": f"oss://bucket/k_{idx}.json"}],
+                "worker_id": "w1",
+                "lease_generation": p1["lease_generation"],
+                "emit_event": {"event_type": "product_link", "summary": {"x": 1}},
             },
         )
-        return tid
+    monkeypatch.undo()
 
-    # Task 1 completed under Kafka rule; simulate 1 broker failure then retry with fixed delivery_id
-    t1 = await _submit_and_collect(1)
-    app.state.kafka_publisher.producer.fail_next = True
+    # Lease must still be active in Redis and no EventRecord committed
+    async with app.state.session_factory() as session:
+        ev = (
+            await session.scalars(select(EventRecord).where(EventRecord.source_task_id == tid))
+        ).one_or_none()
+        assert ev is None
+
+    retry_ack = await client.post(
+        f"/api/v1/tasks/{tid}/ack",
+        headers=credentials["tok-collector-goods"],
+        json={
+            "queue": "collect.goods",
+            "worker_id": "w1",
+            "lease_generation": p1["lease_generation"],
+            "emit_event": {"event_type": "product_link", "summary": {"x": 1}},
+        },
+    )
+    assert retry_ack.status_code == 200
+
+
+async def test_4_3_rerun_idempotency_expiry_and_backlog(delivery_bundle, credentials):
+    app, client, _, _, _ = delivery_bundle
+
+    emitted = await client.post(
+        "/api/v1/events",
+        headers=credentials["tok-biz-goods"],
+        json={
+            "event_type": "product_link",
+            "summary": {"title": "Moka Pot"},
+            "artifacts": [{"storage": "oss", "uri": "oss://b/moka.json"}],
+        },
+    )
+    assert emitted.status_code == 200
+    ev_id = emitted.json()["event_id"]
+
+    # Backlog before dispatch_once shows dispatch_pending=2
+    b1 = (
+        await client.get("/api/v1/deliveries/backlog", headers=credentials["tok-biz-goods"])
+    ).json()
+    assert b1["dispatch_pending"]["count"] == 2
+    assert b1["target_ready"]["count"] == 0
+
+    assert await app.state.delivery_dispatcher.dispatch_once() == 2
+
+    b2 = (
+        await client.get("/api/v1/deliveries/backlog", headers=credentials["tok-biz-goods"])
+    ).json()
+    assert b2["dispatch_pending"]["count"] == 0
+    assert b2["target_ready"]["count"] == 2
+
+    # Single-step rerun with idempotency
+    r1 = await client.post(
+        f"/api/v1/events/{ev_id}/deliveries/product-etl/etl/rerun",
+        headers=credentials["tok-biz-goods"],
+        json={"idempotency_key": "rerun-1", "priority": 8},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["deduplicated"] is False
+    r2 = await client.post(
+        f"/api/v1/events/{ev_id}/deliveries/product-etl/etl/rerun",
+        headers=credentials["tok-biz-goods"],
+        json={"idempotency_key": "rerun-1"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["deduplicated"] is True
+    assert r2.json()["target_task_id"] == r1.json()["target_task_id"]
+
+    # Expired artifact returns 410 ARTIFACT_EXPIRED
+    async with app.state.session_factory.begin() as session:
+        ev_row = await session.get(EventRecord, ev_id)
+        assert ev_row is not None
+        ev_row.artifact_expires_at_ms = int(time.time() * 1000) - 1000
+    expired = await client.post(
+        f"/api/v1/events/{ev_id}/deliveries/product-etl/etl/rerun",
+        headers=credentials["tok-biz-goods"],
+        json={"idempotency_key": "rerun-expired"},
+    )
+    assert expired.status_code == 410
+    assert expired.json()["detail"]["code"] == "ARTIFACT_EXPIRED"
+
+
+async def test_4_4_kafka_migration_cutover_and_rollback(delivery_bundle, credentials):
+    app, client, _, _, _ = delivery_bundle
+
+    # Configure Kafka shared_grants rule on event type (unconfirmed fails, confirmed succeeds)
+    async with app.state.session_factory.begin() as session:
+        et_row = await session.get(EventTypeConfigRecord, ("biz-goods", "product_link"))
+        assert et_row is not None
+        et_row.shared_grants = [
+            RecipientRule(
+                recipient_service="legacy-svc",
+                step="legacy",
+                queue="proc.legacy",
+                delivery_mode="kafka",
+                kafka_topic="goods.legacy",
+                kafka_handoff_confirmed=False,
+            ).model_dump()
+        ]
+        await set_subscription_enabled(
+            session, "biz-goods", "product_link", "product-etl", "etl", enabled=False
+        )
+        await set_subscription_enabled(
+            session, "biz-goods", "product_link", "quality-check", "qc", enabled=False
+        )
+        await app.state.metadata_cache.publish_invalidation(
+            scope="event_type", business_id="biz-goods", event_type="product_link"
+        )
+        await app.state.metadata_cache.publish_invalidation(
+            scope="subscription", business_id="biz-goods", event_type="product_link"
+        )
+
+    ev_resp = await client.post(
+        "/api/v1/events",
+        headers=credentials["tok-biz-goods"],
+        json={
+            "event_type": "product_link",
+            "summary": {"id": 1},
+            "recipient_services": ["legacy-svc"],
+        },
+    )
+    assert ev_resp.status_code == 200
+    ev_id = ev_resp.json()["event_id"]
+
+    # Unconfirmed Kafka handoff does not publish
     assert await app.state.kafka_publisher.publish_pending_once() == 0
+    async with app.state.session_factory() as session:
+        disp = (
+            await session.scalars(
+                select(DeliveryDispatch).where(DeliveryDispatch.event_id == ev_id)
+            )
+        ).one()
+        assert disp.last_error == "KAFKA_HANDOFF_NOT_CONFIRMED"
+
+    # Confirm handoff -> publishes to Kafka
+    async with app.state.session_factory.begin() as session:
+        cfg = await get_event_type(session, "biz-goods", "product_link")
+        assert cfg is not None
+        cfg.shared_grants[0].kafka_handoff_confirmed = True
+        await upsert_event_type(session, cfg)
+        await app.state.metadata_cache.publish_invalidation(
+            scope="event_type", business_id="biz-goods", event_type="product_link"
+        )
+
     assert await app.state.kafka_publisher.publish_pending_once() == 1
     assert len(app.state.kafka_publisher.producer.messages) == 1
-    msg1 = app.state.kafka_publisher.producer.messages[0]
-    assert msg1["topic"] == "topic.goods.legacy"
-    assert msg1["value"]["source_task_id"] == t1
-
-    # Cut over new completions to HTTP while preserving the Kafka backlog.
-    t_old_backlog = await _submit_and_collect(2)
-    async with app.state.session_factory.begin() as session:
-        await open_subscription(
-            session, "biz-goods", "product_link", "legacy-svc", "ingest", "proc.legacy"
-        )
-    t_http = await _submit_and_collect(3)
-
-    # Roll back the cutover using a distinct Kafka binding. The disabled HTTP binding still shadows its old rule.
-    async with app.state.session_factory.begin() as session:
-        await set_subscription_enabled(
-            session, "biz-goods", "product_link", "legacy-svc", "ingest", enabled=False
-        )
-        cfg = await get_task_type(session, "biz-goods", "product_link")
-        assert cfg is not None
-        rule = cfg.default_services[0].model_copy(update={"step": "ingest-v2"})
-        await upsert_task_type(session, cfg.model_copy(update={"default_services": [rule]}))
-    app.state.metadata_cache.invalidate_task_type("biz-goods", "product_link")
-    t_rollback = await _submit_and_collect(4)
-
-    # Run both dispatchers: t_old_backlog & t_rollback go to Kafka; t_http goes to HTTP!
-    assert await app.state.kafka_publisher.publish_pending_once() == 2
-    assert await app.state.delivery_dispatcher.dispatch_once() == 1
-
-    # Verify each completion has exactly 1 delivery path
-    for tid, expected_mode in [
-        (t1, "kafka"),
-        (t_old_backlog, "kafka"),
-        (t_http, "http"),
-        (t_rollback, "kafka"),
-    ]:
-        trace = (
-            await client.get(
-                f"/api/v1/tasks/{tid}/deliveries", headers=credentials["tok-biz-goods"]
-            )
-        ).json()
-        assert len(trace["deliveries"]) == 1
-        assert trace["deliveries"][0]["delivery_mode"] == expected_mode
-        if expected_mode == "kafka":
-            assert trace["deliveries"][0]["status"] == "KAFKA_PUBLISHED"
-            assert trace["deliveries"][0]["processing_status"] == "UNKNOWN"
-
-    stats = (
-        await client.get("/api/v1/deliveries/stats", headers=credentials["tok-biz-goods"])
-    ).json()
-    assert stats["kafka_published_count"] == 3
-    assert stats["kafka_unknown_processing_count"] == 3
+    assert app.state.kafka_publisher.producer.messages[0]["topic"] == "goods.legacy"

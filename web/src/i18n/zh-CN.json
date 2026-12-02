@@ -29,9 +29,10 @@
     "queues": "队列监控",
     "workers": "Worker 监控",
     "cronJobs": "Cron 定时任务",
-    "taskTypes": "任务类型配置",
-    "subscriptions": "结果订阅管理",
-    "services": "服务与权限管理"
+    "eventTypes": "事件类型配置",
+    "subscriptions": "事件订阅管理",
+    "services": "服务与权限管理",
+    "events": "事件"
   },
   "auth": {
     "title": "登录 Coffee Scheduler 控制台",
@@ -116,24 +117,23 @@
       "deliveryStatsTitle": "投递状态分布",
       "deliveryStatsSubtitle": "各阶段处理与投递结果计数汇总",
       "deliveryBacklogTitle": "投递积压水位",
-      "deliveryBacklogSubtitle": "源任务就绪、待派发及下游处理积压对比",
+      "deliveryBacklogSubtitle": "待派发步骤与就绪目标任务的数量和等待时长",
       "count": "数量",
       "oldestWait": "最长等待",
       "metrics": {
-        "sourceSucceeded": "源任务成功",
-        "processingSucceeded": "处理成功",
-        "processingFailed": "处理失败",
         "autoRetry": "自动重试",
         "manualRerun": "手动补跑",
         "kafkaPublished": "Kafka 已发",
         "kafkaFailed": "Kafka 失败",
         "kafkaUnknown": "Kafka 未知",
-        "e2eTimeout": "端到端超时"
+        "e2eTimeout": "端到端超时",
+        "eventEmitted": "已发射事件",
+        "targetSucceeded": "目标任务成功",
+        "targetFailed": "目标任务失败"
       },
       "buckets": {
-        "sourceReady": "源任务就绪",
         "dispatchPending": "待派发",
-        "processingReady": "处理就绪"
+        "targetReady": "目标任务就绪"
       }
     },
     "backlogTable": {
@@ -270,8 +270,6 @@
       "status": "状态",
       "businessId": "业务 ID (business_id)",
       "businessIdPlaceholder": "精确 business_id...",
-      "taskType": "任务类型 (task_type)",
-      "taskTypePlaceholder": "精确 task_type...",
       "workerId": "Worker ID",
       "workerIdPlaceholder": "精确 worker_id...",
       "range": "时间范围",
@@ -286,7 +284,9 @@
       "startTime": "开始时间",
       "endTime": "结束时间",
       "apply": "查询",
-      "reset": "重置"
+      "reset": "重置",
+      "traceId": "链路 ID",
+      "traceIdPlaceholder": "输入完整链路 ID…"
     },
     "errors": {
       "customRangeRequired": "自定义时间范围必须同时填写开始和结束时间",
@@ -298,9 +298,7 @@
     "columns": {
       "taskId": "Task ID",
       "status": "状态",
-      "kind": "类型",
       "queue": "队列",
-      "businessType": "任务类型 / 业务",
       "priorityRetry": "优先级 / 重试",
       "workerId": "执行 Worker",
       "scheduledAt": "调度时间",
@@ -314,19 +312,11 @@
     "submitDialog": {
       "button": "提交测试任务",
       "title": "提交测试任务",
-      "description": "选择目标队列（普通任务）或动态任务类型（源任务），附带 JSON Payload 进行投递测试。",
-      "targetMode": "目标模式",
-      "modeQueue": "指定队列 (queue)",
-      "modeTaskType": "动态任务类型 (task_type)",
+      "description": "将 JSON 载荷提交到指定执行队列。",
       "queue": "队列名称",
       "queuePlaceholder": "输入目标队列名称...",
       "pickQueue": "快速选择已知队列",
-      "taskType": "任务类型 (task_type)",
-      "taskTypePlaceholder": "输入 task_type...",
-      "recipientServices": "附加下游服务 (recipient_services)",
-      "recipientServicesPlaceholder": "逗号分隔，如 svc_a, svc_b（可选）",
       "businessId": "业务 ID (business_id)",
-      "businessRequestId": "业务请求号 (business_request_id)",
       "idempotencyKey": "幂等键 (idempotency_key)",
       "optionalPlaceholder": "可选",
       "priority": "优先级 (0-9)",
@@ -349,9 +339,7 @@
       "invalidMaxRetries": "最大重试次数必须为 0 到 20 的整数",
       "invalidLeaseSeconds": "租约时长必须为 1 到 86400 之间的整数",
       "invalidQueue": "队列名称不能为空且不超过 64 个字符",
-      "invalidTaskType": "任务类型不能为空且不超过 64 个字符",
       "invalidBusinessId": "business_id 不能超过 64 个字符",
-      "invalidBusinessRequestId": "business_request_id 不能超过 128 个字符",
       "invalidIdempotencyKey": "idempotency_key 不能超过 128 个字符"
     },
     "drawer": {
@@ -359,31 +347,22 @@
       "back": "返回上一任务",
       "tabs": {
         "overview": "概览与 Payload",
-        "receipt": "回执与错误",
-        "artifacts": "产物 Artifacts",
-        "deliveries": "投递追踪 Deliveries"
+        "receipt": "回执与错误"
       },
       "retry": "重试任务",
-      "rerunSource": "重跑源任务",
       "fields": {
         "taskId": "Task ID",
-        "taskKind": "任务分类 (task_kind)",
         "queue": "所属队列",
-        "taskType": "任务类型 (task_type)",
         "businessId": "业务 ID",
-        "businessRequestId": "业务请求号",
         "priority": "优先级",
         "retryCount": "已重试次数",
         "leaseGeneration": "租约代次 (lease_generation)",
         "workerId": "Worker ID",
         "source": "来源",
-        "completionId": "Completion ID",
         "scheduledAt": "计划调度时间",
         "pulledAt": "拉取时间",
         "finishedAt": "完成时间",
         "createdAt": "创建时间",
-        "sourceTaskId": "源任务 (source_task_id)",
-        "parentTaskId": "父任务 (parent_task_id)",
         "rerunOfTaskId": "重跑自 (rerun_of_task_id)",
         "recipientStep": "下游服务 / 步骤"
       },
@@ -395,43 +374,19 @@
         "summary": "摘要",
         "errorMessage": "错误信息",
         "rawTitle": "完整回执 (Receipt)",
-        "empty": "暂无回执记录",
-        "processingResultTitle": "下游处理结果 (processing_result)"
+        "empty": "暂无回执记录"
       },
-      "artifactsNotSource": "仅源任务（task_kind = source）会产生交付产物记录。",
-      "artifactsNotCompleted": "源任务尚未完成或暂无产物记录。",
       "artifactsExpiresAt": "过期时间",
       "artifactExpired": "产物已过期",
       "artifactDeleted": "产物已清理删除",
-      "artifactsEmpty": "本次完成未附带产物引用",
-      "deliveriesNotSource": "仅源任务（task_kind = source）包含下游投递追踪链路。",
-      "completionTitle": "源任务完成摘要",
-      "completedAt": "完成时间",
-      "childSourceTasks": "衍生重跑子源任务",
       "deliveriesEmpty": "暂无下游投递记录",
-      "targetQueue": "目标队列",
-      "stepRerun": "补跑该步骤",
-      "processingTaskLink": "下游处理任务",
       "retryConfirmTitle": "确认重试任务",
       "retryConfirmDesc": "将为任务 {{taskId}} 创建或重新入队执行，可按需调整延迟与优先级。",
       "optionalPriority": "覆盖优先级 (0-9，可选)",
       "overridePayload": "同时修改并覆盖 Payload",
-      "rerunSourceConfirmTitle": "确认重跑源任务",
-      "rerunSourceConfirmDesc": "将基于源任务 {{taskId}} 克隆并生成新的源任务执行。",
-      "stepRerunConfirmTitle": "确认补跑投递步骤",
-      "stepRerunConfirmDesc": "将基于原产物重新派发步骤：{{service}} / {{step}}。",
-      "artifactGoneGuidance": "源任务产物已过期或已删除，无法单独补跑步骤，请重跑源任务重新生成产物。",
-      "stepIdempotencyKey": "幂等键 (idempotency_key，必填 1..128 字符)",
-      "idempotencyKeyRequired": "幂等键不能为空且长度不能超过 128 个字符",
       "toast": {
         "retrySuccess": "已发起任务重试：{{taskId}}",
-        "retryFailed": "任务重试失败",
-        "sourceRerunSuccess": "已发起源任务重跑：{{taskId}}",
-        "sourceRerunDeduplicated": "源任务重跑命中幂等去重：{{taskId}}",
-        "sourceRerunFailed": "源任务重跑失败",
-        "stepRerunSuccess": "已创建补跑处理任务：{{taskId}}",
-        "stepRerunDeduplicated": "步骤补跑命中幂等去重：{{taskId}}",
-        "stepRerunFailed": "步骤补跑失败"
+        "retryFailed": "任务重试失败"
       }
     }
   },
@@ -451,7 +406,6 @@
     "selectRow": "选择任务 {{taskId}}",
     "columns": {
       "taskId": "Task ID",
-      "kindType": "任务类型 / 业务",
       "retryCount": "重试次数",
       "errorCode": "错误码",
       "errorMessage": "错误原因",
@@ -551,27 +505,26 @@
       "deleted": "定时任务「{{name}}」已删除"
     }
   },
-  "taskTypes": {
-    "title": "动态任务类型配置",
-    "subtitle": "管理员配置 (business_id, task_type) 队列路由、产物保留与多方投递规则",
-    "create": "新建任务类型",
-    "edit": "编辑任务类型",
+  "eventTypes": {
+    "title": "动态事件类型配置",
+    "subtitle": "按业务和事件类型配置产物保留时间与下游投递规则",
+    "create": "新建事件类型",
+    "edit": "编辑事件类型",
     "editAction": "编辑",
     "permissionDeniedTitle": "仅管理员可访问",
-    "permissionDeniedDesc": "任务类型配置仅对 administrator 身份开放。",
-    "errorBanner": "加载任务类型配置失败，请重试。",
+    "permissionDeniedDesc": "事件类型配置仅对 administrator 身份开放。",
+    "errorBanner": "加载事件类型配置失败，请重试。",
     "retry": "重试",
     "filters": {
       "businessIdPlaceholder": "按 business_id 筛选...",
-      "taskTypePlaceholder": "按 task_type 筛选...",
+      "eventTypePlaceholder": "按 event_type 筛选...",
       "search": "筛选",
       "reset": "重置"
     },
     "columns": {
       "businessId": "业务线 ID",
-      "taskType": "任务类型",
-      "queue": "源任务队列",
-      "deliveryEnabled": "结果投递",
+      "eventType": "事件类型",
+      "enabled": "启用状态",
       "rulesSummary": "派发规则",
       "retention": "产物保留(秒)",
       "e2eTimeout": "E2E 超时(秒)",
@@ -581,16 +534,14 @@
     "form": {
       "businessId": "业务线 ID",
       "businessIdPlaceholder": "例如 ecommerce",
-      "taskType": "任务类型",
-      "taskTypePlaceholder": "例如 order.export",
-      "queue": "源队列",
-      "queuePlaceholder": "例如 source.order.export",
-      "deliveryEnabled": "启用结果投递",
+      "eventType": "事件类型",
+      "eventTypePlaceholder": "例如 order.export",
+      "enabled": "启用事件类型",
       "artifactRetentionSeconds": "产物保留时长（秒，可选）",
       "e2eTimeoutSeconds": "端到端超时时间（秒，可选）",
       "optionalPlaceholder": "留空使用系统默认值",
       "defaultServices": "默认派发服务 (default_services)",
-      "defaultServicesHint": "默认 HTTP 订阅请使用结果订阅管理；此处仅允许 Kafka 默认规则。",
+      "defaultServicesHint": "默认 HTTP 订阅请使用事件订阅管理；此处仅允许 Kafka 默认规则。",
       "sharedGrants": "按需共享授权 (shared_grants)",
       "modeStructured": "结构化表单",
       "modeJson": "JSON 编辑",
@@ -612,10 +563,9 @@
     },
     "validation": {
       "businessIdRequired": "请输入 business_id",
-      "taskTypeRequired": "请输入 task_type",
-      "keySegmentInvalid": "business_id 与 task_type 长度须为 1–64，不能包含 '/'，且不能为 '.' 或 '..'",
-      "queueRequired": "请输入源队列",
-      "defaultHttpForbidden": "default_services 不允许配置 HTTP 模式，请改用「结果订阅管理」开通默认 HTTP 订阅",
+      "eventTypeRequired": "请输入 event_type",
+      "keySegmentInvalid": "business_id 与 event_type 长度须为 1–64，不能包含 '/'，且不能为 '.' 或 '..'",
+      "defaultHttpForbidden": "default_services 不允许配置 HTTP 模式，请改用「事件订阅管理」开通默认 HTTP 订阅",
       "duplicateRecipientStep": "存在重复的 (recipient_service, step) 组合：{{service}} / {{step}}",
       "kafkaRequiresTopicAndConfirm": "已启用的 Kafka 规则必须填写 kafka_topic 且勾选交接确认（{{service}} / {{step}}）",
       "ruleFieldsRequired": "每条规则的 recipient_service、step 与 queue 均不能为空（1–64 字符）",
@@ -624,47 +574,47 @@
       "fixJsonBeforeSwitch": "当前 JSON 内容无法解析为有效规则数组，请先修正后再切换回结构化模式"
     },
     "deleteDialog": {
-      "title": "确认删除任务类型配置",
-      "description": "确定要删除 {{businessId}} / {{taskType}} 的任务类型配置吗？此操作不可撤销。",
-      "conflictTitle": "存在关联的结果订阅，无法删除（409）",
-      "conflictGuide": "请先前往「结果订阅管理」清理或删除 {{businessId}} / {{taskType}} 下的全部结果订阅记录后，再重试删除。",
-      "goToSubscriptions": "前往结果订阅管理"
+      "title": "确认删除事件类型配置",
+      "description": "确定要删除 {{businessId}} / {{eventType}} 的事件类型配置吗？此操作不可撤销。",
+      "conflictTitle": "存在关联的事件订阅，无法删除（409）",
+      "conflictGuide": "请先前往「事件订阅管理」清理或删除 {{businessId}} / {{eventType}} 下的全部事件订阅记录后，再重试删除。",
+      "goToSubscriptions": "前往事件订阅管理"
     },
     "toast": {
-      "saved": "任务类型配置已保存",
-      "deleted": "任务类型配置已删除"
+      "saved": "事件类型配置已保存",
+      "deleted": "事件类型配置已删除"
     }
   },
   "subscriptions": {
-    "title": "结果订阅管理",
-    "subtitle": "管理下游服务对源任务产物的持久化 HTTP 订阅",
+    "title": "事件订阅管理",
+    "subtitle": "管理事件的下游订阅",
     "create": "开通订阅",
     "permissionDeniedTitle": "仅管理员可访问",
-    "permissionDeniedDesc": "结果订阅管理仅对 administrator 身份开放。",
-    "errorBanner": "加载结果订阅列表失败，请重试。",
+    "permissionDeniedDesc": "事件订阅管理仅对 administrator 身份开放。",
+    "errorBanner": "加载事件订阅列表失败，请重试。",
     "retry": "重试",
-    "notice": "提示：停用订阅仅停止后续新完成任务的派发，不影响已确认任务的领取。",
+    "notice": "停用后，此订阅不再自动接收新事件。已派发的任务仍可拉取。",
     "filters": {
       "businessIdPlaceholder": "按 business_id 筛选...",
-      "taskTypePlaceholder": "按 task_type 筛选...",
+      "eventTypePlaceholder": "按 event_type 筛选...",
       "search": "筛选",
       "reset": "重置"
     },
     "columns": {
       "businessId": "业务线 ID",
-      "taskType": "任务类型",
+      "eventType": "事件类型",
       "recipientService": "接收服务",
       "step": "步骤名",
       "queue": "投递队列",
       "enabled": "启用状态"
     },
     "dialog": {
-      "title": "开通结果订阅",
-      "description": "为已开启结果投递的任务类型绑定下游接收服务与专属投递队列。",
+      "title": "开通事件订阅",
+      "description": "为已开启结果投递的事件类型绑定下游接收服务与专属投递队列。",
       "businessId": "业务线 ID",
       "businessIdPlaceholder": "例如 ecommerce",
-      "taskType": "任务类型",
-      "taskTypePlaceholder": "例如 order.export",
+      "eventType": "事件类型",
+      "eventTypePlaceholder": "选择已启用的事件类型",
       "recipientService": "接收服务 (recipient_service)",
       "recipientServicePlaceholder": "例如 billing-service",
       "step": "步骤名 (step)",
@@ -674,7 +624,7 @@
     },
     "validation": {
       "allFieldsRequired": "请填写全部必填字段",
-      "noSlashAllowed": "business_id、task_type、recipient_service 与 step 不能包含 '/'，且不能为 '.' 或 '..'",
+      "noSlashAllowed": "business_id、event_type、recipient_service 与 step 不能包含 '/'，且不能为 '.' 或 '..'",
       "maxLength64": "所有字段长度不能超过 64 个字符"
     },
     "toast": {
@@ -744,12 +694,12 @@
       "operation": "操作类型",
       "scopeBusiness": "业务范围",
       "scopeQueue": "队列范围",
-      "scopeTaskType": "任务类型",
+      "scopeEventType": "事件类型",
       "scopeAnyPlaceholder": "留空表示不限 (*)",
       "addGrant": "添加授权",
       "noGrants": "暂无操作授权",
-      "metricsScopeHint": "metrics 权限为部署级全局权限，不可限定业务/队列/任务类型",
-      "noTaskTypeScopeHint": "该操作仅支持按业务与队列维度授权",
+      "metricsScopeHint": "metrics 权限为部署级全局权限，不可限定业务/队列/事件类型",
+      "noEventTypeScopeHint": "该操作仅支持按业务与队列维度授权",
       "scopeBlankHint": "留空字段表示对该维度不限制（通配）"
     },
     "tokenDialog": {
@@ -774,5 +724,27 @@
       "grantAdded": "已添加操作授权",
       "grantRevoked": "已撤销操作授权"
     }
+  },
+  "events": {
+    "event": "事件",
+    "task": "任务",
+    "id": "事件 ID",
+    "traceId": "链路 ID",
+    "sourceTask": "发射任务",
+    "trigger": "触发事件",
+    "parent": "父事件",
+    "depth": "深度",
+    "trace": "多跳链路",
+    "emit": "发射测试事件",
+    "emitted": "事件已发射",
+    "emittedAt": "发射时间",
+    "summary": "事件摘要",
+    "artifacts": "产物",
+    "deliveries": "派发步骤",
+    "rerun": "单步补跑",
+    "rerunQueued": "已提交单步补跑",
+    "detail": "事件详情",
+    "producer": "生产者",
+    "readPermission": "查看事件需要 task_read 权限。"
   }
 }

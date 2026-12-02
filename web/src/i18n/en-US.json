@@ -29,9 +29,10 @@
     "queues": "Queues",
     "workers": "Workers",
     "cronJobs": "Cron Jobs",
-    "taskTypes": "Task Types",
+    "eventTypes": "Event Types",
     "subscriptions": "Subscriptions",
-    "services": "Services & Access"
+    "services": "Services & Access",
+    "events": "Events"
   },
   "auth": {
     "title": "Sign in to Coffee Scheduler",
@@ -116,24 +117,23 @@
       "deliveryStatsTitle": "Delivery Statistics",
       "deliveryStatsSubtitle": "Aggregated counts across processing, retries, and Kafka deliveries",
       "deliveryBacklogTitle": "Delivery Backlog",
-      "deliveryBacklogSubtitle": "Pending backlog counts and oldest wait duration by stage",
+      "deliveryBacklogSubtitle": "Pending dispatches and ready target tasks",
       "count": "Count",
       "oldestWait": "Oldest Wait",
       "metrics": {
-        "sourceSucceeded": "Source OK",
-        "processingSucceeded": "Proc OK",
-        "processingFailed": "Proc Failed",
         "autoRetry": "Auto Retry",
         "manualRerun": "Manual Rerun",
         "kafkaPublished": "Kafka Sent",
         "kafkaFailed": "Kafka Failed",
         "kafkaUnknown": "Kafka Unknown",
-        "e2eTimeout": "E2E Timeout"
+        "e2eTimeout": "E2E Timeout",
+        "eventEmitted": "Events emitted",
+        "targetSucceeded": "Targets succeeded",
+        "targetFailed": "Targets failed"
       },
       "buckets": {
-        "sourceReady": "Source Ready",
         "dispatchPending": "Dispatch Pending",
-        "processingReady": "Processing Ready"
+        "targetReady": "Targets ready"
       }
     },
     "backlogTable": {
@@ -270,8 +270,6 @@
       "status": "Status",
       "businessId": "Business ID",
       "businessIdPlaceholder": "Exact business_id...",
-      "taskType": "Task Type",
-      "taskTypePlaceholder": "Exact task_type...",
       "workerId": "Worker ID",
       "workerIdPlaceholder": "Exact worker_id...",
       "range": "Time Range",
@@ -286,7 +284,9 @@
       "startTime": "Start Time",
       "endTime": "End Time",
       "apply": "Apply",
-      "reset": "Reset"
+      "reset": "Reset",
+      "traceId": "Trace ID",
+      "traceIdPlaceholder": "Exact trace_id…"
     },
     "errors": {
       "customRangeRequired": "Both start and end times are required for a custom range",
@@ -298,9 +298,7 @@
     "columns": {
       "taskId": "Task ID",
       "status": "Status",
-      "kind": "Kind",
       "queue": "Queue",
-      "businessType": "Task Type / Business",
       "priorityRetry": "Priority / Retries",
       "workerId": "Worker",
       "scheduledAt": "Scheduled At",
@@ -314,19 +312,11 @@
     "submitDialog": {
       "button": "Submit Test Task",
       "title": "Submit Test Task",
-      "description": "Dispatch a normal task by queue or a source task by task_type with a JSON payload.",
-      "targetMode": "Target Mode",
-      "modeQueue": "By Queue (queue)",
-      "modeTaskType": "By Task Type (task_type)",
+      "description": "Submit a JSON payload to an execution queue.",
       "queue": "Queue",
       "queuePlaceholder": "Enter target queue...",
       "pickQueue": "Pick a known queue",
-      "taskType": "Task Type",
-      "taskTypePlaceholder": "Enter task_type...",
-      "recipientServices": "Recipient Services",
-      "recipientServicesPlaceholder": "Comma-separated, e.g. svc_a, svc_b (optional)",
       "businessId": "Business ID",
-      "businessRequestId": "Business Request ID",
       "idempotencyKey": "Idempotency Key",
       "optionalPlaceholder": "Optional",
       "priority": "Priority (0-9)",
@@ -349,9 +339,7 @@
       "invalidMaxRetries": "Max retries must be an integer between 0 and 20",
       "invalidLeaseSeconds": "Lease seconds must be an integer between 1 and 86400",
       "invalidQueue": "Queue is required and must be <= 64 characters",
-      "invalidTaskType": "Task type is required and must be <= 64 characters",
       "invalidBusinessId": "business_id must be <= 64 characters",
-      "invalidBusinessRequestId": "business_request_id must be <= 128 characters",
       "invalidIdempotencyKey": "idempotency_key must be <= 128 characters"
     },
     "drawer": {
@@ -359,31 +347,22 @@
       "back": "Back",
       "tabs": {
         "overview": "Overview & Payload",
-        "receipt": "Receipt & Error",
-        "artifacts": "Artifacts",
-        "deliveries": "Deliveries"
+        "receipt": "Receipt & Error"
       },
       "retry": "Retry Task",
-      "rerunSource": "Rerun Source",
       "fields": {
         "taskId": "Task ID",
-        "taskKind": "Task Kind",
         "queue": "Queue",
-        "taskType": "Task Type",
         "businessId": "Business ID",
-        "businessRequestId": "Business Request ID",
         "priority": "Priority",
         "retryCount": "Retry Count",
         "leaseGeneration": "Lease Generation",
         "workerId": "Worker ID",
         "source": "Source",
-        "completionId": "Completion ID",
         "scheduledAt": "Scheduled At",
         "pulledAt": "Pulled At",
         "finishedAt": "Finished At",
         "createdAt": "Created At",
-        "sourceTaskId": "Source Task ID",
-        "parentTaskId": "Parent Task ID",
         "rerunOfTaskId": "Rerun Of Task ID",
         "recipientStep": "Recipient / Step"
       },
@@ -395,43 +374,19 @@
         "summary": "Summary",
         "errorMessage": "Error Message",
         "rawTitle": "Raw Receipt",
-        "empty": "No receipt recorded",
-        "processingResultTitle": "Processing Result"
+        "empty": "No receipt recorded"
       },
-      "artifactsNotSource": "Only source tasks (task_kind = source) produce completion artifacts.",
-      "artifactsNotCompleted": "Source task has not completed yet or has no artifact record.",
       "artifactsExpiresAt": "Expires At",
       "artifactExpired": "Artifact Expired",
       "artifactDeleted": "Artifact Deleted",
-      "artifactsEmpty": "No artifacts attached to this completion",
-      "deliveriesNotSource": "Only source tasks (task_kind = source) have downstream delivery traces.",
-      "completionTitle": "Source Completion",
-      "completedAt": "Completed At",
-      "childSourceTasks": "Child Rerun Source Tasks",
       "deliveriesEmpty": "No downstream dispatches recorded",
-      "targetQueue": "Target Queue",
-      "stepRerun": "Rerun Step",
-      "processingTaskLink": "Processing Task",
       "retryConfirmTitle": "Confirm Task Retry",
       "retryConfirmDesc": "Re-enqueue task {{taskId}} with optional delay, priority, or payload override.",
       "optionalPriority": "Override Priority (0-9, optional)",
       "overridePayload": "Override payload JSON",
-      "rerunSourceConfirmTitle": "Confirm Source Task Rerun",
-      "rerunSourceConfirmDesc": "Clone and submit a new source task execution from {{taskId}}.",
-      "stepRerunConfirmTitle": "Confirm Delivery Step Rerun",
-      "stepRerunConfirmDesc": "Re-dispatch step {{service}} / {{step}} using the stored completion artifacts.",
-      "artifactGoneGuidance": "The source artifacts have expired or been deleted. Please rerun the source task to regenerate them.",
-      "stepIdempotencyKey": "Idempotency Key (required, 1..128 chars)",
-      "idempotencyKeyRequired": "Idempotency key is required and must be <= 128 characters",
       "toast": {
         "retrySuccess": "Task retry queued: {{taskId}}",
-        "retryFailed": "Failed to retry task",
-        "sourceRerunSuccess": "Source task rerun queued: {{taskId}}",
-        "sourceRerunDeduplicated": "Source rerun deduplicated: {{taskId}}",
-        "sourceRerunFailed": "Failed to rerun source task",
-        "stepRerunSuccess": "Step rerun queued: {{taskId}}",
-        "stepRerunDeduplicated": "Step rerun deduplicated: {{taskId}}",
-        "stepRerunFailed": "Failed to rerun delivery step"
+        "retryFailed": "Failed to retry task"
       }
     }
   },
@@ -451,7 +406,6 @@
     "selectRow": "Select task {{taskId}}",
     "columns": {
       "taskId": "Task ID",
-      "kindType": "Kind / Type / Business",
       "retryCount": "Retries",
       "errorCode": "Error Code",
       "errorMessage": "Error Message",
@@ -551,27 +505,26 @@
       "deleted": "Cron job \"{{name}}\" deleted"
     }
   },
-  "taskTypes": {
-    "title": "Task Type Configs",
-    "subtitle": "Admin configuration for (business_id, task_type) routing, artifact retention, and delivery rules",
-    "create": "Create Task Type",
-    "edit": "Edit Task Type",
+  "eventTypes": {
+    "title": "Event Type Configs",
+    "subtitle": "Admin configuration for (business_id, event_type) routing, artifact retention, and delivery rules",
+    "create": "Create Event Type",
+    "edit": "Edit Event Type",
     "editAction": "Edit",
     "permissionDeniedTitle": "Administrator Access Required",
-    "permissionDeniedDesc": "Task type configuration is restricted to administrator tokens.",
-    "errorBanner": "Failed to load task type configs. Please try again.",
+    "permissionDeniedDesc": "Event type configuration is restricted to administrator tokens.",
+    "errorBanner": "Failed to load event type configs. Please try again.",
     "retry": "Retry",
     "filters": {
       "businessIdPlaceholder": "Filter by business_id...",
-      "taskTypePlaceholder": "Filter by task_type...",
+      "eventTypePlaceholder": "Filter by event_type...",
       "search": "Filter",
       "reset": "Reset"
     },
     "columns": {
       "businessId": "Business ID",
-      "taskType": "Task Type",
-      "queue": "Source Queue",
-      "deliveryEnabled": "Result Delivery",
+      "eventType": "Event Type",
+      "enabled": "Enabled",
       "rulesSummary": "Rules",
       "retention": "Retention (s)",
       "e2eTimeout": "E2E Timeout (s)",
@@ -581,16 +534,14 @@
     "form": {
       "businessId": "Business ID",
       "businessIdPlaceholder": "e.g. ecommerce",
-      "taskType": "Task Type",
-      "taskTypePlaceholder": "e.g. order.export",
-      "queue": "Source Queue",
-      "queuePlaceholder": "e.g. source.order.export",
-      "deliveryEnabled": "Enable Result Delivery",
+      "eventType": "Event Type",
+      "eventTypePlaceholder": "e.g. order.export",
+      "enabled": "Enable event type",
       "artifactRetentionSeconds": "Artifact Retention Seconds (Optional)",
       "e2eTimeoutSeconds": "E2E Timeout Seconds (Optional)",
       "optionalPlaceholder": "Leave empty for system default",
       "defaultServices": "Default Services (default_services)",
-      "defaultServicesHint": "Default HTTP recipients must use Result Subscriptions; only Kafka rules are allowed here.",
+      "defaultServicesHint": "Default HTTP recipients must use Event Subscriptions; only Kafka rules are allowed here.",
       "sharedGrants": "Shared Grants (shared_grants)",
       "modeStructured": "Structured Rows",
       "modeJson": "JSON Editor",
@@ -612,10 +563,9 @@
     },
     "validation": {
       "businessIdRequired": "business_id is required",
-      "taskTypeRequired": "task_type is required",
-      "keySegmentInvalid": "business_id and task_type must be 1–64 chars, cannot contain '/', and cannot be '.' or '..'",
-      "queueRequired": "Source queue is required",
-      "defaultHttpForbidden": "HTTP delivery_mode is not allowed in default_services; use Result Subscriptions instead",
+      "eventTypeRequired": "event_type is required",
+      "keySegmentInvalid": "business_id and event_type must be 1–64 chars, cannot contain '/', and cannot be '.' or '..'",
+      "defaultHttpForbidden": "HTTP delivery_mode is not allowed in default_services; use Event Subscriptions instead",
       "duplicateRecipientStep": "Duplicate (recipient_service, step): {{service}} / {{step}}",
       "kafkaRequiresTopicAndConfirm": "Enabled Kafka rule requires kafka_topic and handoff confirmation ({{service}} / {{step}})",
       "ruleFieldsRequired": "recipient_service, step, and queue are required (1–64 chars) for every rule",
@@ -624,47 +574,47 @@
       "fixJsonBeforeSwitch": "Current JSON is not a valid array of rules; fix it before switching back to structured rows"
     },
     "deleteDialog": {
-      "title": "Delete Task Type Config",
-      "description": "Are you sure you want to delete task type config {{businessId}} / {{taskType}}? This action cannot be undone.",
+      "title": "Delete Event Type Config",
+      "description": "Are you sure you want to delete event type config {{businessId}} / {{eventType}}? This action cannot be undone.",
       "conflictTitle": "Cannot delete while subscriptions exist (409)",
-      "conflictGuide": "Please clean up or disable all related result subscriptions for {{businessId}} / {{taskType}} in Result Subscriptions first, then retry deletion.",
+      "conflictGuide": "Please clean up or disable all related result subscriptions for {{businessId}} / {{eventType}} in Event Subscriptions first, then retry deletion.",
       "goToSubscriptions": "Go to Subscriptions"
     },
     "toast": {
-      "saved": "Task type config saved",
-      "deleted": "Task type config deleted"
+      "saved": "Event type config saved",
+      "deleted": "Event type config deleted"
     }
   },
   "subscriptions": {
-    "title": "Result Subscriptions",
-    "subtitle": "Manage persistent downstream HTTP subscriptions for source task artifacts",
+    "title": "Event Subscriptions",
+    "subtitle": "Manage downstream event subscriptions",
     "create": "Create Subscription",
     "permissionDeniedTitle": "Administrator Access Required",
     "permissionDeniedDesc": "Result subscription management is restricted to administrator tokens.",
     "errorBanner": "Failed to load subscriptions. Please try again.",
     "retry": "Retry",
-    "notice": "Note: Disabling a subscription only stops dispatch for newly completed source tasks and does not affect pulling already confirmed tasks.",
+    "notice": "Disabled subscriptions stop receiving new events automatically. Previously dispatched tasks can still be pulled.",
     "filters": {
       "businessIdPlaceholder": "Filter by business_id...",
-      "taskTypePlaceholder": "Filter by task_type...",
+      "eventTypePlaceholder": "Filter by event_type...",
       "search": "Filter",
       "reset": "Reset"
     },
     "columns": {
       "businessId": "Business ID",
-      "taskType": "Task Type",
+      "eventType": "Event Type",
       "recipientService": "Recipient Service",
       "step": "Step",
       "queue": "Delivery Queue",
       "enabled": "Enabled"
     },
     "dialog": {
-      "title": "Create Result Subscription",
-      "description": "Bind a downstream recipient service and dedicated delivery queue to a delivery-enabled task type.",
+      "title": "Create Event Subscription",
+      "description": "Bind a downstream recipient service and dedicated delivery queue to a delivery-enabled event type.",
       "businessId": "Business ID",
       "businessIdPlaceholder": "e.g. ecommerce",
-      "taskType": "Task Type",
-      "taskTypePlaceholder": "e.g. order.export",
+      "eventType": "Event Type",
+      "eventTypePlaceholder": "Select an enabled event type",
       "recipientService": "Recipient Service",
       "recipientServicePlaceholder": "e.g. billing-service",
       "step": "Step",
@@ -674,7 +624,7 @@
     },
     "validation": {
       "allFieldsRequired": "All fields are required",
-      "noSlashAllowed": "business_id, task_type, recipient_service, and step must not contain '/' and cannot be '.' or '..'",
+      "noSlashAllowed": "business_id, event_type, recipient_service, and step must not contain '/' and cannot be '.' or '..'",
       "maxLength64": "All fields must be at most 64 characters"
     },
     "toast": {
@@ -744,12 +694,12 @@
       "operation": "Operation",
       "scopeBusiness": "Business ID",
       "scopeQueue": "Queue",
-      "scopeTaskType": "Task Type",
+      "scopeEventType": "Event Type",
       "scopeAnyPlaceholder": "Blank for any (*)",
       "addGrant": "Add Grant",
       "noGrants": "No grants configured",
       "metricsScopeHint": "Metrics access is deployment-wide and cannot be scoped",
-      "noTaskTypeScopeHint": "This operation is scoped by business and queue only",
+      "noEventTypeScopeHint": "This operation is scoped by business and queue only",
       "scopeBlankHint": "Leave scope fields blank to allow any value"
     },
     "tokenDialog": {
@@ -774,5 +724,27 @@
       "grantAdded": "Grant added",
       "grantRevoked": "Grant revoked"
     }
+  },
+  "events": {
+    "event": "Event",
+    "task": "Task",
+    "id": "Event ID",
+    "traceId": "Trace ID",
+    "sourceTask": "Emitting task",
+    "trigger": "Trigger event",
+    "parent": "Parent event",
+    "depth": "Depth",
+    "trace": "Trace",
+    "emit": "Emit test event",
+    "emitted": "Event emitted",
+    "emittedAt": "Emitted at",
+    "summary": "Summary",
+    "artifacts": "Artifacts",
+    "deliveries": "Deliveries",
+    "rerun": "Rerun step",
+    "rerunQueued": "Step rerun requested",
+    "detail": "Event details",
+    "producer": "Producer",
+    "readPermission": "The task_read permission is required to view events."
   }
 }

@@ -11,17 +11,18 @@ from e2e_tests.helpers import (
     complete_normal_task,
     create_cron_job,
     create_subscription,
+    emit_and_dispatch,
+    emit_event,
     heartbeat_leased_task,
     nack_task,
     pull_tasks,
     read_feature_sources,
     read_frontend_file,
     register_worker_heartbeat,
-    seed_source_and_dispatch,
     send_task_to_dlq,
     strip_ts_comments,
     submit_task,
-    upsert_task_type,
+    upsert_event_type,
 )
 
 pytestmark = pytest.mark.tier1
@@ -35,12 +36,11 @@ pytestmark = pytest.mark.tier1
 async def test_f01_list_queues_aggregates_redis_and_mysql_sorted(app_bundle):
     app, client, _, _ = app_bundle
 
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-q",
         "doc.alpha",
-        queue="q-alpha",
-        delivery_enabled=False,
+        enabled=False,
     )
     await submit_task(client, queue="q-beta", payload={"item": 1})
     await create_cron_job(client, name="cron-gamma", queue="q-gamma")
@@ -48,7 +48,7 @@ async def test_f01_list_queues_aggregates_redis_and_mysql_sorted(app_bundle):
     resp = await client.get("/api/v1/queues")
     assert resp.status_code == 200
     data = resp.json()
-    assert [item["queue"] for item in data] == ["q-alpha", "q-beta", "q-gamma"]
+    assert [item["queue"] for item in data] == ["q-beta", "q-gamma"]
     expected_keys = {"queue", "ready_count", "running_count", "dlq_count", "worker_count"}
     for item in data:
         assert set(item.keys()) == expected_keys
@@ -161,7 +161,7 @@ async def test_f02_submit_and_get_task_detail_lifecycle(app_bundle):
 
     sub = await submit_task(client, queue="q-crud", payload={"job": "test"}, priority=7)
     assert sub["status"] == "READY"
-    assert sub["task_kind"] == "normal"
+    assert sub["trace_id"] == sub["task_id"]
     assert sub["deduplicated"] is False
     assert sub["queue"] == "q-crud"
 
@@ -179,12 +179,11 @@ async def test_f02_submit_and_get_task_detail_lifecycle(app_bundle):
 async def test_f02_list_tasks_multidim_filter_and_cursor_pagination(app_bundle):
     app, client, _, _ = app_bundle
 
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-x",
         "doc.crawl",
-        queue="q-list",
-        delivery_enabled=False,
+        enabled=False,
     )
     _, sub_x = await seed_service(
         app,
@@ -198,7 +197,7 @@ async def test_f02_list_tasks_multidim_filter_and_cursor_pagination(app_bundle):
         sub = await submit_task(
             client,
             headers=sub_x,
-            task_type="doc.crawl",
+            queue="q-crawl", trace_id="crawl-trace",
             payload={"seq": i},
         )
         submitted_ids.add(sub["task_id"])
@@ -207,7 +206,7 @@ async def test_f02_list_tasks_multidim_filter_and_cursor_pagination(app_bundle):
 
     p1_resp = await client.get(
         "/api/v1/tasks",
-        params={"business_id": "biz-x", "task_type": "doc.crawl", "limit": 2},
+        params={"business_id": "biz-x", "trace_id": "crawl-trace", "limit": 2},
     )
     assert p1_resp.status_code == 200
     p1 = p1_resp.json()
@@ -218,7 +217,7 @@ async def test_f02_list_tasks_multidim_filter_and_cursor_pagination(app_bundle):
         "/api/v1/tasks",
         params={
             "business_id": "biz-x",
-            "task_type": "doc.crawl",
+            "trace_id": "crawl-trace",
             "limit": 2,
             "cursor": p1["next_cursor"],
         },
@@ -280,11 +279,11 @@ def test_f02_frontend_tasks_api_module_exports_and_types():
     assert "apiClient" in content
     for field in (
         "task_id",
-        "task_kind",
+        "depth",
         "business_id",
-        "task_type",
+        "trigger_event_id",
+        "trace_id",
         "receipt",
-        "processing_result",
         "next_cursor",
     ):
         assert field in content, f"Missing field {field!r} in src/api/tasks.ts"
@@ -297,29 +296,28 @@ def test_f02_frontend_tasks_api_module_exports_and_types():
 # ---------------------------------------------------------------------------
 
 
-async def _setup_source_pipeline(
+async def _setup_event_pipeline(
     app,
     client,
     *,
     biz: str = "biz-vid",
-    task_type: str = "video.transcode",
+    event_type: str = "video.transcode",
     src_queue: str = "q-src",
     proc_queue: str = "q-proc",
     recipient_service: str = "worker-svc",
     step: str = "encode",
 ) -> dict[str, str]:
     _, recipient_headers = await seed_service(app, recipient_service)
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         biz,
-        task_type,
-        queue=src_queue,
-        delivery_enabled=True,
+        event_type,
+        enabled=True,
     )
     await create_subscription(
         client,
         business_id=biz,
-        task_type=task_type,
+        event_type=event_type,
         recipient_service=recipient_service,
         step=step,
         queue=proc_queue,
@@ -327,160 +325,140 @@ async def _setup_source_pipeline(
     return recipient_headers
 
 
-async def test_f03_source_completion_populates_artifacts_and_deliveries_with_processing_task_id(
+async def test_f03_source_completion_populates_artifacts_and_deliveries_with_target_task_id(
     app_bundle,
 ):
     app, client, _, _ = app_bundle
-    await _setup_source_pipeline(app, client)
+    await _setup_event_pipeline(app, client)
 
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="video.transcode",
+        event_type="video.transcode",
         business_id="biz-vid",
-        payload={"video": "raw.mp4"},
         summary={"duration": 12},
         artifacts=[{"storage": "s3", "uri": "s3://b/v.mp4", "meta": {"size": 42}}],
     )
     assert seeded["dispatched_count"] == 1
-    task_id = seeded["task_id"]
+    task_id = seeded["event_id"]
 
-    artifacts_resp = await client.get(f"/api/v1/tasks/{task_id}/artifacts")
+    artifacts_resp = await client.get(f"/api/v1/events/{task_id}/artifacts")
     assert artifacts_resp.status_code == 200
     artifacts = artifacts_resp.json()["artifacts"]
     assert len(artifacts) == 1
     assert artifacts[0]["uri"] == "s3://b/v.mp4"
     assert artifacts[0]["meta"] == {"size": 42}
 
-    deliv_resp = await client.get(f"/api/v1/tasks/{task_id}/deliveries")
+    deliv_resp = await client.get(f"/api/v1/events/{task_id}/deliveries")
     assert deliv_resp.status_code == 200
     deliveries = deliv_resp.json()["deliveries"]
     assert len(deliveries) == 1
     d0 = deliveries[0]
-    assert d0["processing_task_id"]
+    assert d0["target_task_id"]
     assert d0["status"] == "DISPATCHED"
-    assert d0["processing_task"]["task_id"] == d0["processing_task_id"]
+    assert d0["target_task"]["task_id"] == d0["target_task_id"]
 
 
 async def test_f03_rerun_delivery_step_and_idempotency_deduplication(app_bundle):
     app, client, _, _ = app_bundle
-    await _setup_source_pipeline(app, client)
+    await _setup_event_pipeline(app, client)
 
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="video.transcode",
+        event_type="video.transcode",
         business_id="biz-vid",
         artifacts=[{"storage": "s3", "uri": "s3://b/v.mp4"}],
     )
-    task_id = seeded["task_id"]
+    task_id = seeded["event_id"]
 
     r1 = await client.post(
-        f"/api/v1/tasks/{task_id}/deliveries/worker-svc/encode/rerun",
+        f"/api/v1/events/{task_id}/deliveries/worker-svc/encode/rerun",
         json={"idempotency_key": "step-key-1", "priority": 8},
     )
     assert r1.status_code == 200
     j1 = r1.json()
     assert j1["deduplicated"] is False
     assert j1["status"] == "DISPATCHED"
-    assert j1["processing_task_id"]
+    assert j1["target_task_id"]
 
     r2 = await client.post(
-        f"/api/v1/tasks/{task_id}/deliveries/worker-svc/encode/rerun",
+        f"/api/v1/events/{task_id}/deliveries/worker-svc/encode/rerun",
         json={"idempotency_key": "step-key-1", "priority": 8},
     )
     assert r2.status_code == 200
     j2 = r2.json()
     assert j2["deduplicated"] is True
-    assert j2["processing_task_id"] == j1["processing_task_id"]
+    assert j2["target_task_id"] == j1["target_task_id"]
 
 
-async def test_f03_rerun_source_task_creates_child_source_with_parent_link(app_bundle):
+async def test_f03_derived_event_retains_task_and_parent_event_in_trace(app_bundle):
     app, client, _, _ = app_bundle
-    await _setup_source_pipeline(app, client)
-
-    seeded = await seed_source_and_dispatch(
-        app,
-        client,
-        task_type="video.transcode",
-        business_id="biz-vid",
-        payload={"clip": 1},
-    )
-    s1 = seeded["task_id"]
-
-    rerun_resp = await client.post(
-        f"/api/v1/tasks/{s1}/rerun",
-        json={"idempotency_key": "src-rerun-1"},
-    )
-    assert rerun_resp.status_code == 200
-    rerun = rerun_resp.json()
-    s2 = rerun["task_id"]
-    assert s2 != s1
-    assert rerun["task_kind"] == "source"
-
-    deliv = await client.get(f"/api/v1/tasks/{s1}/deliveries")
-    assert deliv.status_code == 200
-    assert s2 in deliv.json()["child_source_task_ids"]
-
-    s2_detail = await client.get(f"/api/v1/tasks/{s2}")
-    assert s2_detail.status_code == 200
-    assert s2_detail.json()["parent_task_id"] == s1
+    worker = await _setup_event_pipeline(app, client)
+    grant = await client.post("/api/v1/admin/services/worker-svc/grants",
+                              json={"operation": "event_emit", "business_id": "biz-vid", "event_type": "video.done"})
+    assert grant.status_code == 201
+    await upsert_event_type(client, "biz-vid", "video.done")
+    root = await emit_and_dispatch(app, client, event_type="video.transcode", business_id="biz-vid")
+    task, = await pull_tasks(client, queue="q-proc", worker_id="worker", headers=worker)
+    ack = await ack_task(client, task["task_id"], queue="q-proc", worker_id="worker",
+                         lease_generation=task["lease_generation"], emit_event={"event_type": "video.done"}, headers=worker)
+    trace = (await client.get(f"/api/v1/traces/{root['trace_id']}")).json()
+    child = next(e for e in trace["events"] if e["event_id"] == ack["event_id"])
+    assert child["source_task_id"] == task["task_id"]
+    assert child["parent_event_id"] == root["event_id"]
+    assert trace["tasks"][0]["trigger_event_id"] == root["event_id"]
 
 
 async def test_f03_delivery_stats_and_backlog_aggregation(app_bundle):
     app, client, _, _ = app_bundle
-    await _setup_source_pipeline(app, client)
+    await _setup_event_pipeline(app, client)
 
-    await seed_source_and_dispatch(
+    await emit_and_dispatch(
         app,
         client,
-        task_type="video.transcode",
+        event_type="video.transcode",
         business_id="biz-vid",
-        payload={"completed_source": True},
+        summary={"completed_source": True},
         dispatch=True,
     )
-    await submit_task(
-        client,
-        task_type="video.transcode",
-        business_id="biz-vid",
-        payload={"pending_source": True},
+    await emit_and_dispatch(
+        app, client, event_type="video.transcode", business_id="biz-vid", dispatch=False,
     )
 
     stats_resp = await client.get("/api/v1/deliveries/stats")
     assert stats_resp.status_code == 200
     stats = stats_resp.json()
     expected_counters = {
-        "source_succeeded_count",
-        "processing_succeeded_count",
-        "processing_failed_count",
+        "event_emitted_count",
+        "target_succeeded_count",
+        "target_failed_count",
         "auto_retry_count",
         "manual_rerun_count",
         "kafka_published_count",
         "kafka_failed_count",
-        "kafka_unknown_processing_count",
+        "kafka_unknown_target_count",
         "e2e_timeout_count",
     }
     assert expected_counters.issubset(stats.keys())
-    assert stats["source_succeeded_count"] >= 1
+    assert stats["event_emitted_count"] >= 1
 
     backlog_resp = await client.get("/api/v1/deliveries/backlog")
     assert backlog_resp.status_code == 200
     backlog = backlog_resp.json()
-    assert backlog["source_ready"]["count"] >= 1
-    assert backlog["processing_ready"]["count"] >= 1
-    assert backlog["dispatch_pending"]["count"] >= 0
+    assert backlog["target_ready"]["count"] >= 1
+    assert backlog["dispatch_pending"]["count"] == 1
 
 
-def test_f03_frontend_deliveries_api_module_uses_processing_task_id():
+def test_f03_frontend_deliveries_api_module_uses_target_task_id():
     content = read_frontend_file("src/api/deliveries.ts")
     stripped = strip_ts_comments(content)
     assert "apiClient" in stripped
-    assert re.search(r"\bprocessing_task_id\s*[?:]", stripped), (
-        "deliveries.ts must declare processing_task_id in a TypeScript interface/type field"
+    assert re.search(r"\btarget_task_id\s*[?:]", stripped), (
+        "deliveries.ts must declare target_task_id in a TypeScript interface/type field"
     )
-    assert "target_task_id" not in stripped, (
-        "Frontend deliveries module must use processing_task_id, not target_task_id"
-    )
+    assert "processing_task_id" not in stripped
+    stripped += strip_ts_comments(read_frontend_file("src/api/events.ts"))
     for path_frag in (
         "/artifacts",
         "/deliveries",
@@ -734,17 +712,17 @@ def test_f05_frontend_workers_api_module_exports_and_types():
 async def test_f06_dashboard_backend_endpoints_power_kpis_and_charts(app_bundle):
     app, client, _, _ = app_bundle
 
-    await _setup_source_pipeline(app, client, biz="biz-dash", task_type="dash.job")
+    await _setup_event_pipeline(app, client, biz="biz-dash", event_type="dash.job")
     await submit_task(client, queue="q-dash-normal", payload={"k": 1})
-    await seed_source_and_dispatch(
+    await emit_and_dispatch(
         app,
         client,
-        task_type="dash.job",
+        event_type="dash.job",
         business_id="biz-dash",
-        worker_id="w-dash",
         dispatch=True,
     )
 
+    await pull_tasks(client, queue="idle", worker_id="monitor-test")
     q_resp = await client.get("/api/v1/queues")
     s_resp = await client.get("/api/v1/deliveries/stats")
     b_resp = await client.get("/api/v1/deliveries/backlog")
@@ -756,8 +734,8 @@ async def test_f06_dashboard_backend_endpoints_power_kpis_and_charts(app_bundle)
     assert w_resp.status_code == 200
 
     assert sum(q["ready_count"] for q in q_resp.json()) >= 2
-    assert s_resp.json()["source_succeeded_count"] >= 1
-    assert b_resp.json()["processing_ready"]["count"] >= 1
+    assert s_resp.json()["event_emitted_count"] >= 1
+    assert b_resp.json()["target_ready"]["count"] >= 1
     assert w_resp.json()["online_count"] >= 1
 
 
@@ -809,12 +787,11 @@ async def test_f06_dashboard_non_admin_monitor_can_fetch_all_non_admin_metrics(a
 async def test_f07_tasks_backend_supports_all_filter_dimensions_and_time_window(app_bundle):
     app, client, _, _ = app_bundle
 
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-pay",
         "order.pay",
-        queue="q-orders",
-        delivery_enabled=False,
+        enabled=False,
     )
     _, sub_pay = await seed_service(
         app,
@@ -825,7 +802,7 @@ async def test_f07_tasks_backend_supports_all_filter_dimensions_and_time_window(
     sub = await submit_task(
         client,
         headers=sub_pay,
-        task_type="order.pay",
+        queue="q-orders",
         payload={"order": 1001},
     )
     pulled = await pull_tasks(
@@ -849,7 +826,7 @@ async def test_f07_tasks_backend_supports_all_filter_dimensions_and_time_window(
             "status": "SUCCEEDED",
             "worker_id": "w-pay",
             "business_id": "biz-pay",
-            "task_type": "order.pay",
+            "trace_id": sub["trace_id"],
             "start_time": (now - timedelta(hours=1)).isoformat(),
             "end_time": (now + timedelta(minutes=5)).isoformat(),
         },
@@ -916,20 +893,19 @@ async def test_f08_submit_normal_task_with_queue_delay_and_priority(app_bundle):
         lease_seconds=120,
     )
     assert sub["status"] == "DELAYED"
-    assert sub["task_kind"] == "normal"
+    assert sub["trace_id"] == sub["task_id"]
     assert sub["queue"] == "q-modal"
 
 
-async def test_f08_submit_source_task_with_task_type_and_recipient_services(app_bundle):
+async def test_f08_submit_source_task_with_event_type_and_recipient_services(app_bundle):
     app, client, _, _ = app_bundle
 
     await seed_service(app, "worker-opt")
-    await upsert_task_type(
+    await upsert_event_type(
         client,
         "biz-m",
         "img.resize",
-        queue="q-img",
-        delivery_enabled=True,
+        enabled=True,
         shared_grants=[
             {
                 "recipient_service": "worker-opt",
@@ -943,19 +919,19 @@ async def test_f08_submit_source_task_with_task_type_and_recipient_services(app_
         app,
         "img-caller",
         business="biz-m",
-        grants=[Grant("submit", "biz-m")],
+        grants=[Grant("event_emit", "biz-m")],
     )
 
-    sub = await submit_task(
+    sub = await emit_event(
         client,
         headers=biz_m_sub,
-        task_type="img.resize",
-        payload={"img": "a.png"},
+        event_type="img.resize",
+        summary={"img": "a.png"},
         recipient_services=["worker-opt"],
     )
-    assert sub["task_kind"] == "source"
+    assert sub["dispatch_count"] == 1
     assert sub["business_id"] == "biz-m"
-    assert sub["task_type"] == "img.resize"
+    assert sub["event_type"] == "img.resize"
 
 
 def test_f08_submit_modal_component_and_submit_permission_gating():
@@ -965,8 +941,8 @@ def test_f08_submit_modal_component_and_submit_permission_gating():
     assert "hasPermission" in sources
     assert "delay_seconds" in sources
     assert "idempotency_key" in sources
-    assert "recipient_services" in sources
-    assert "task_type" in sources and "queue" in sources
+    assert "recipient_services" not in sources
+    assert "queue: trimmedQueue" in sources
 
 
 async def test_f08_submit_forbidden_for_task_read_only_token(app_bundle):
@@ -986,12 +962,12 @@ async def test_f08_submit_forbidden_for_task_read_only_token(app_bundle):
     assert resp.status_code == 403
 
 
-async def test_f08_submit_rejects_both_queue_and_task_type(app_bundle):
+async def test_f08_submit_rejects_both_queue_and_event_type(app_bundle):
     _, client, _, _ = app_bundle
 
     resp = await client.post(
         "/api/v1/tasks",
-        json={"queue": "q-both", "task_type": "t.both", "payload": {}},
+        json={"queue": "q-both", "event_type": "t.both", "payload": {}},
     )
     assert resp.status_code == 422
 
@@ -1003,27 +979,26 @@ async def test_f08_submit_rejects_both_queue_and_task_type(app_bundle):
 
 async def test_f09_drawer_backend_flow_overview_receipt_artifacts_deliveries_drilldown(app_bundle):
     app, client, _, _ = app_bundle
-    nlp_headers = await _setup_source_pipeline(
+    nlp_headers = await _setup_event_pipeline(
         app,
         client,
         biz="biz-draw",
-        task_type="doc.extract",
+        event_type="doc.extract",
         src_queue="q-doc-src",
         proc_queue="q-doc-proc",
         recipient_service="svc-nlp",
         step="extract",
     )
 
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="doc.extract",
+        event_type="doc.extract",
         business_id="biz-draw",
-        payload={"doc": "f.pdf"},
         summary={"pages": 3},
         artifacts=[{"storage": "s3", "uri": "s3://docs/f.pdf"}],
     )
-    s_id = seeded["task_id"]
+    s_id = seeded["event_id"]
 
     pulled_proc = await pull_tasks(
         client,
@@ -1040,24 +1015,24 @@ async def test_f09_drawer_backend_flow_overview_receipt_artifacts_deliveries_dri
         queue="q-doc-proc",
         worker_id="w-nlp",
         lease_generation=pulled_proc[0]["lease_generation"],
-        processing_result={"entities": 12},
+        receipt={"entities": 12},
         headers=nlp_headers,
     )
 
-    s_detail = await client.get(f"/api/v1/tasks/{s_id}")
-    s_artifacts = await client.get(f"/api/v1/tasks/{s_id}/artifacts")
-    s_deliveries = await client.get(f"/api/v1/tasks/{s_id}/deliveries")
+    s_detail = await client.get(f"/api/v1/events/{s_id}")
+    s_artifacts = await client.get(f"/api/v1/events/{s_id}/artifacts")
+    s_deliveries = await client.get(f"/api/v1/events/{s_id}/deliveries")
     assert s_detail.status_code == 200
     assert s_artifacts.status_code == 200
     assert s_deliveries.status_code == 200
 
-    proc_trace_id = s_deliveries.json()["deliveries"][0]["processing_task_id"]
+    proc_trace_id = s_deliveries.json()["deliveries"][0]["target_task_id"]
     assert proc_trace_id == p_id
 
     p_detail = await client.get(f"/api/v1/tasks/{proc_trace_id}")
     assert p_detail.status_code == 200
-    assert p_detail.json()["source_task_id"] == s_id
-    assert p_detail.json()["processing_result"] == {"entities": 12}
+    assert p_detail.json()["trigger_event_id"] == s_id
+    assert p_detail.json()["receipt"]["receipt"] == {"entities": 12}
 
 
 async def test_f09_drawer_artifacts_and_deliveries_404_on_normal_task(app_bundle):
@@ -1066,22 +1041,19 @@ async def test_f09_drawer_artifacts_and_deliveries_404_on_normal_task(app_bundle
     sub = await submit_task(client, queue="q-norm-404", payload={"a": 1})
     task_id = sub["task_id"]
 
-    art_resp = await client.get(f"/api/v1/tasks/{task_id}/artifacts")
-    deliv_resp = await client.get(f"/api/v1/tasks/{task_id}/deliveries")
+    art_resp = await client.get(f"/api/v1/events/{task_id}/artifacts")
+    deliv_resp = await client.get(f"/api/v1/events/{task_id}/deliveries")
     assert art_resp.status_code == 404
     assert deliv_resp.status_code == 404
 
 
-def test_f09_drawer_component_has_4_tabs_and_lazy_gates_source_queries():
-    sources = "\n".join(read_feature_sources("tasks").values())
-    assert "JsonViewer" in sources
-    assert "processing_task_id" in sources
-    assert re.search(r"task_kind\s*[!=]==?\s*['\"]source['\"]", sources), (
-        "TaskDetailDrawer must gate source queries on task_kind === 'source' (or !== 'source')"
-    )
-    assert "task_retry" in sources
-    assert "task_rerun" in sources
-    assert "<Tabs" in sources or "TabsList" in sources
+def test_f09_drawers_share_multi_hop_trace_and_event_actions():
+    tasks = read_frontend_file("src/features/tasks/TaskDetailDrawer.tsx")
+    events = read_frontend_file("src/features/events/EventDetailDrawer.tsx")
+    for drawer in (tasks, events):
+        assert "<TraceTimeline" in drawer
+    assert "task_retry" in tasks and "trigger_event_id" in tasks
+    assert "fetchEventArtifacts" in events and "fetchEventDeliveries" in events
 
 
 def test_f09_status_badge_supports_extended_delivery_statuses():
@@ -1092,26 +1064,26 @@ def test_f09_status_badge_supports_extended_delivery_statuses():
         )
 
 
-async def test_f09_step_rerun_from_deliveries_tab_creates_new_processing_task(app_bundle):
+async def test_f09_step_rerun_from_deliveries_tab_creates_new_target_task(app_bundle):
     app, client, _, _ = app_bundle
-    await _setup_source_pipeline(app, client, biz="biz-sr", task_type="sr.job")
+    await _setup_event_pipeline(app, client, biz="biz-sr", event_type="sr.job")
 
-    seeded = await seed_source_and_dispatch(
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="sr.job",
+        event_type="sr.job",
         business_id="biz-sr",
         artifacts=[{"storage": "s3", "uri": "s3://sr/1"}],
     )
-    s_id = seeded["task_id"]
+    s_id = seeded["event_id"]
 
     rerun = await client.post(
-        f"/api/v1/tasks/{s_id}/deliveries/worker-svc/encode/rerun",
+        f"/api/v1/events/{s_id}/deliveries/worker-svc/encode/rerun",
         json={"idempotency_key": "rerun-ui-1"},
     )
     assert rerun.status_code == 200
 
-    deliv = await client.get(f"/api/v1/tasks/{s_id}/deliveries")
+    deliv = await client.get(f"/api/v1/events/{s_id}/deliveries")
     assert deliv.status_code == 200
     items = deliv.json()["deliveries"]
     assert len(items) == 2
@@ -1122,11 +1094,11 @@ async def test_f09_step_rerun_from_deliveries_tab_creates_new_processing_task(ap
 
 async def test_f09_retry_and_rerun_forbidden_for_task_read_only_token(app_bundle):
     app, client, _, _ = app_bundle
-    await _setup_source_pipeline(app, client, biz="biz-perm", task_type="perm.job")
-    seeded = await seed_source_and_dispatch(
+    await _setup_event_pipeline(app, client, biz="biz-perm", event_type="perm.job")
+    seeded = await emit_and_dispatch(
         app,
         client,
-        task_type="perm.job",
+        event_type="perm.job",
         business_id="biz-perm",
         artifacts=[{"storage": "s3", "uri": "s3://perm/1"}],
     )
@@ -1143,11 +1115,8 @@ async def test_f09_retry_and_rerun_forbidden_for_task_read_only_token(app_bundle
         await client.post(f"/api/v1/tasks/{dead['task_id']}/retry", headers=ro, json={})
     ).status_code == 403
     assert (
-        await client.post(f"/api/v1/tasks/{seeded['task_id']}/rerun", headers=ro, json={})
-    ).status_code == 403
-    assert (
         await client.post(
-            f"/api/v1/tasks/{seeded['task_id']}/deliveries/worker-svc/encode/rerun",
+            f"/api/v1/events/{seeded['event_id']}/deliveries/worker-svc/encode/rerun",
             headers=ro,
             json={"idempotency_key": "denied-1"},
         )

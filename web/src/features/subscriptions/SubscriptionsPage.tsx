@@ -21,7 +21,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { CreateSubscriptionDialog } from './CreateSubscriptionDialog'
 
 function subscriptionRowKey(row: SubscriptionResponse): string {
-  return `${row.business_id}\u0000${row.task_type}\u0000${row.recipient_service}\u0000${row.step}`
+  return `${row.business_id}\u0000${row.event_type}\u0000${row.recipient_service}\u0000${row.step}`
 }
 
 export function SubscriptionsPage() {
@@ -31,18 +31,18 @@ export function SubscriptionsPage() {
   const admin = isAdmin(identity)
 
   const [businessInput, setBusinessInput] = useState('')
-  const [taskTypeInput, setTaskTypeInput] = useState('')
+  const [eventTypeInput, setEventTypeInput] = useState('')
   const [appliedBusiness, setAppliedBusiness] = useState('')
-  const [appliedTaskType, setAppliedTaskType] = useState('')
+  const [appliedEventType, setAppliedEventType] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
   const [togglingKey, setTogglingKey] = useState<string | null>(null)
 
   const queryParams = useMemo(() => {
-    const params: { business_id?: string; task_type?: string } = {}
+    const params: { business_id?: string; event_type?: string } = {}
     if (appliedBusiness.trim()) params.business_id = appliedBusiness.trim()
-    if (appliedTaskType.trim()) params.task_type = appliedTaskType.trim()
+    if (appliedEventType.trim()) params.event_type = appliedEventType.trim()
     return params
-  }, [appliedBusiness, appliedTaskType])
+  }, [appliedBusiness, appliedEventType])
 
   const subscriptionsQuery = useQuery({
     queryKey: ['subscriptions', queryParams],
@@ -52,7 +52,7 @@ export function SubscriptionsPage() {
 
   const toggleMutation = useMutation({
     mutationFn: ({ sub, nextEnabled }: { sub: SubscriptionResponse; nextEnabled: boolean }) =>
-      updateSubscriptionEnabled(sub.business_id, sub.task_type, sub.recipient_service, sub.step, {
+      updateSubscriptionEnabled(sub.business_id, sub.event_type, sub.recipient_service, sub.step, {
         enabled: nextEnabled,
       }),
     onMutate: ({ sub }) => {
@@ -83,14 +83,14 @@ export function SubscriptionsPage() {
   const handleFilterSubmit = (e: FormEvent) => {
     e.preventDefault()
     setAppliedBusiness(businessInput)
-    setAppliedTaskType(taskTypeInput)
+    setAppliedEventType(eventTypeInput)
   }
 
   const handleResetFilters = () => {
     setBusinessInput('')
-    setTaskTypeInput('')
+    setEventTypeInput('')
     setAppliedBusiness('')
-    setAppliedTaskType('')
+    setAppliedEventType('')
   }
 
   const columns = useMemo<ColumnDef<SubscriptionResponse>[]>(
@@ -101,10 +101,10 @@ export function SubscriptionsPage() {
         cell: ({ row }) => <span className="font-mono text-xs">{row.original.business_id}</span>,
       },
       {
-        accessorKey: 'task_type',
-        header: t('subscriptions.columns.taskType'),
+        accessorKey: 'event_type',
+        header: t('subscriptions.columns.eventType'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{row.original.task_type}</span>
+          <span className="font-mono text-xs font-medium">{row.original.event_type}</span>
         ),
       },
       {
@@ -217,15 +217,15 @@ export function SubscriptionsPage() {
           className="h-9 w-52"
         />
         <Input
-          value={taskTypeInput}
-          onChange={(e) => setTaskTypeInput(e.target.value)}
-          placeholder={t('subscriptions.filters.taskTypePlaceholder')}
+          value={eventTypeInput}
+          onChange={(e) => setEventTypeInput(e.target.value)}
+          placeholder={t('subscriptions.filters.eventTypePlaceholder')}
           className="h-9 w-52"
         />
         <Button type="submit" variant="secondary" size="sm">
           {t('subscriptions.filters.search')}
         </Button>
-        {(appliedBusiness || appliedTaskType) && (
+        {(appliedBusiness || appliedEventType) && (
           <Button type="button" variant="ghost" size="sm" onClick={handleResetFilters}>
             {t('subscriptions.filters.reset')}
           </Button>
@@ -259,7 +259,7 @@ export function SubscriptionsPage() {
         data={subscriptionsQuery.data ?? []}
         isLoading={subscriptionsQuery.isLoading}
         getRowId={(row) =>
-          `${row.business_id}:${row.task_type}:${row.recipient_service}:${row.step}`
+          `${row.business_id}:${row.event_type}:${row.recipient_service}:${row.step}`
         }
       />
 

@@ -1,29 +1,33 @@
-"""Document inspection and two independent subscribers over the public API."""
+"""Document inspection that emits an event consumed by two independent subscribers."""
 
 import argparse
 import asyncio
 import json
 import os
 import sqlite3
+from dataclasses import asdict
 from pathlib import Path
 
-from coffee_scheduler_worker import SchedulerClient, Task, Worker
+from coffee_scheduler_worker import EmitEvent, SchedulerClient, Task, Worker
 
-TASK_TYPE = "document.inspect"
+INSPECT_QUEUE = "documents.inspect"
+EVENT_TYPE = "document.inspected"
 
 
-async def inspect_document(task: Task) -> dict:
+async def inspect_document(task: Task) -> EmitEvent:
     pages = task.payload["pages"]
     summary = {"title": task.payload["title"], "page_count": len(pages)}
     artifact = task.payload.get("rendered_pdf")
-    return {
-        "summary": summary,
-        "artifacts": [
+    # ACK the inspection and publish document.inspected to its subscribers atomically.
+    return EmitEvent(
+        EVENT_TYPE,
+        summary=summary,
+        artifacts=[
             {"storage": "https", "uri": artifact["uri"], "meta": {"version": artifact["version"]}},
         ]
         if artifact
         else [],
-    }
+    )
 
 
 def write_result(database: Path, task: Task) -> dict:
@@ -35,13 +39,13 @@ def write_result(database: Path, task: Task) -> dict:
     with sqlite3.connect(database) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS processed_results (
-                task_id TEXT PRIMARY KEY, source_task_id TEXT NOT NULL,
-                completion_id TEXT NOT NULL, output TEXT NOT NULL
+                task_id TEXT PRIMARY KEY, trace_id TEXT NOT NULL,
+                trigger_event_id TEXT NOT NULL, output TEXT NOT NULL
             )
         """)
         cursor = conn.execute(
             "INSERT INTO processed_results VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO NOTHING",
-            (task.task_id, task.source_task_id, task.completion_id, json.dumps(output)),
+            (task.task_id, task.trace_id, task.trigger_event_id, json.dumps(output)),
         )
         inserted = cursor.rowcount == 1
     return {"inserted": inserted}
@@ -53,7 +57,7 @@ async def main() -> None:
     submit = subparsers.add_parser("submit")
     submit.add_argument("--with-artifact", action="store_true")
     for name, queue in [
-        ("inspect", "documents.inspect"),
+        ("inspect", INSPECT_QUEUE),
         ("archive", "documents.archive"),
         ("preview", "documents.preview"),
     ]:
@@ -74,15 +78,13 @@ async def main() -> None:
                     "uri": "https://example.com/documents/report.pdf",
                     "version": "v1",
                 }
-            print(
-                json.dumps(
-                    await client.submit(task_type=TASK_TYPE, payload=payload, lease_seconds=30)
-                )
-            )
+            submitted = await client.submit_task(INSPECT_QUEUE, payload, lease_seconds=30)
+            print(json.dumps(asdict(submitted)))
             return
 
         async def consume(task: Task) -> dict:
-            return {"processing_result": write_result(args.database, task)}
+            # Terminal subscriber: the returned dict becomes the ACK receipt.
+            return write_result(args.database, task)
 
         handler = inspect_document if args.command == "inspect" else consume
         worker = Worker(client, args.queue, args.worker_id, auto_renew=True, execution_timeout=15)
@@ -90,7 +92,8 @@ async def main() -> None:
             tasks = await client.pull(args.queue, args.worker_id)
             if not tasks:
                 raise SystemExit("No task was available")
-            print(json.dumps(await worker.execute(tasks[0], handler)))
+            result = await worker.execute(tasks[0], handler)
+            print(json.dumps(None if result is None else asdict(result)))
         else:
             await worker.run(handler)
 

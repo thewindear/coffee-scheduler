@@ -1,62 +1,122 @@
-# 示例：文档检查、归档与预览
+# 示例
 
-这个示例使用自定义类型 `document.inspect`。检查服务返回页数，归档服务保留版本化 PDF 引用，预览服务只使用页数和标题。两个接收方用各自的队列和业务库。业务写入以处理任务的 `task_id` 为主键，提交事务后再 ACK。
+两个示例都只使用公开 HTTP/JSON API 与 Python Worker SDK（`coffee_scheduler_worker`）。统一模型下只有一种 `Task`：要么由业务直接按队列提交，要么由事件（`Event`）按订阅派发；任何 Worker 都可以在 ACK 时顺带发射一个下游事件，从而串成多层流水线。同一条链路上的事件与任务共享 `trace_id`。
 
-## 开通
+- [`feed_pipeline.py`](feed_pipeline.py)：自驱采集服务批量上报 `feed.raw` → 并行 ETL（ACK 时再发射 `feed.cleaned`）与质检 → 入库。
+- [`document_worker.py`](document_worker.py)：业务提交检查任务 → 检查服务 ACK 发射 `document.inspected` → 归档与预览两个独立订阅方。
 
-用 Alembic 初始化或升级 MySQL 后，在部署环境执行以下命令动态注册任务类型、服务授权与下游订阅（无需重启服务；也可以通过管理员接口 `PUT /api/v1/admin/task-types/editorial/document.inspect` 完成任务类型配置）：
+从仓库根目录构建独立 wheel，并安装到业务环境：
 
 ```bash
-python -m app.admin upsert-task-type editorial document.inspect documents.inspect
-
-python -m app.admin create-service author --business editorial
-python -m app.admin grant author submit --business editorial --task-type document.inspect
-python -m app.admin grant author task_read --business editorial
-python -m app.admin create-service inspector
-python -m app.admin grant inspector pull --business editorial --queue documents.inspect
-python -m app.admin create-service archive
-python -m app.admin create-service preview
-python -m app.admin open-subscription editorial document.inspect archive archive documents.archive
-python -m app.admin open-subscription editorial document.inspect preview preview documents.preview
+uv build --wheel sdk/python
+python -m pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
 ```
 
-分别运行 `python -m app.admin issue <service>`，将输出中的 `token` 保存到对应服务的部署 Secret。以下示例使用 `AUTHOR_TOKEN`、`INSPECTOR_TOKEN`、`ARCHIVE_TOKEN` 和 `PREVIEW_TOKEN` 引用这些凭证。将 `SCHEDULER_URL` 设为调度器的 HTTPS 地址。使用本机明文服务时，在启动服务时设定 `REQUIRE_HTTPS=false`。
+分别运行 `python -m app.admin issue <service>`，将输出中的 `token` 保存到对应服务的部署 Secret。将 `SCHEDULER_URL` 设为调度器的 HTTPS 地址。使用本机明文服务时，在启动服务时设定 `REQUIRE_HTTPS=false`。
 
-## HTTP/JSON
+## 自驱采集与多层 ETL / 质检流水线
 
-提交纯摘要任务。
+```text
+feed.raw  (feed-collector 批量上报，depth=0)
+  ├─> etl-svc  / clean   / feed.etl   ── ACK 发射 feed.cleaned (depth=1)
+  │     └─> mart-svc / load / feed.mart   终态消费者
+  └─> qa-svc   / inspect / feed.qa    终态消费者
+```
+
+### 开通
+
+事件类型不绑定任何队列；订阅决定事件派发到哪个服务的哪个队列。
+
+```bash
+python -m app.admin upsert-event-type feeds feed.raw
+python -m app.admin upsert-event-type feeds feed.cleaned
+
+python -m app.admin create-service feed-collector --business feeds
+python -m app.admin grant feed-collector event_emit --business feeds --event-type feed.raw
+python -m app.admin grant feed-collector task_read --business feeds
+python -m app.admin create-service etl-svc --business feeds
+python -m app.admin grant etl-svc event_emit --business feeds --event-type feed.cleaned
+python -m app.admin create-service qa-svc --business feeds
+python -m app.admin create-service mart-svc --business feeds
+
+python -m app.admin open-subscription feeds feed.raw etl-svc clean feed.etl
+python -m app.admin open-subscription feeds feed.raw qa-svc inspect feed.qa
+python -m app.admin open-subscription feeds feed.cleaned mart-svc load feed.mart
+```
+
+### 运行
+
+```bash
+# 自驱采集：单次 POST /api/v1/events/batch，每条事件各自开启一条 trace。
+SCHEDULER_TOKEN="$COLLECTOR_TOKEN" python examples/feed_pipeline.py collect
+
+# 三类 Worker 可独立扩缩容、独立重启。
+SCHEDULER_TOKEN="$ETL_TOKEN"  python examples/feed_pipeline.py etl  --worker-id etl-1
+SCHEDULER_TOKEN="$QA_TOKEN"   python examples/feed_pipeline.py qa   --worker-id qa-1
+SCHEDULER_TOKEN="$MART_TOKEN" python examples/feed_pipeline.py mart --worker-id mart-1
+
+# 用 collect 输出的 trace_id 查看完整链路（事件、任务与派发记录）。
+SCHEDULER_TOKEN="$COLLECTOR_TOKEN" python examples/feed_pipeline.py trace "$TRACE_ID"
+```
+
+要点：
+
+- 采集器用 `idempotency_key=feed.raw:<item_id>`，重复运行 `collect` 会返回 `deduplicated=true` 而不重复派发；同一个键携带不同内容会得到 HTTP 409。
+- ETL handler 返回 `EmitEvent("feed.cleaned", ...)`，SDK 在 ACK 请求体中附带 `emit_event`，任务完成与事件发射在同一事务内提交。调度器自动继承 `trace_id`、记录 `parent_event_id`，并按 `MAX_EVENT_DEPTH` 拦截环路；被拒绝时 SDK 以 `EMIT_EVENT_REJECTED` 不可重试地 NACK 该任务。
+- 质检与入库 handler 返回普通字典，仅作为回执写入，不发射事件。
+- 下游任务通过 `task.trace_id`、`task.trigger_event_id`、`task.depth`、`task.step`、`task.artifacts` 获取上游上下文，`task.payload["summary"]` 为上游事件摘要。
+- 业务写入以处理任务的 `task_id` 为主键幂等，提交后再 ACK。
+
+## 文档检查、归档与预览
+
+检查服务返回页数，归档服务保留版本化 PDF 引用，预览服务只使用页数和标题。两个接收方使用各自的队列和业务库。
+
+### 开通
+
+```bash
+python -m app.admin upsert-event-type editorial document.inspected
+
+python -m app.admin create-service author --business editorial
+python -m app.admin grant author submit --business editorial --queue documents.inspect
+python -m app.admin grant author task_read --business editorial
+python -m app.admin create-service inspector --business editorial
+python -m app.admin grant inspector pull --business editorial --queue documents.inspect
+python -m app.admin grant inspector event_emit --business editorial --event-type document.inspected
+python -m app.admin create-service archive --business editorial
+python -m app.admin create-service preview --business editorial
+python -m app.admin open-subscription editorial document.inspected archive archive documents.archive
+python -m app.admin open-subscription editorial document.inspected preview preview documents.preview
+```
+
+### HTTP/JSON
 
 ```bash
 curl -fsS "$SCHEDULER_URL/api/v1/tasks" \
   -H "Authorization: Bearer $AUTHOR_TOKEN" -H 'Content-Type: application/json' \
-  --data '{"task_type":"document.inspect","lease_seconds":1200,"payload":{"title":"Report","pages":["A","B"]}}'
+  --data '{"queue":"documents.inspect","lease_seconds":1200,"payload":{"title":"Report","pages":["A","B"]}}'
 
 curl -fsS "$SCHEDULER_URL/api/v1/tasks/pull" \
   -H "Authorization: Bearer $INSPECTOR_TOKEN" -H 'Content-Type: application/json' \
   --data '{"queue":"documents.inspect","worker_id":"inspect-1","batch_size":1}'
 ```
 
-领取响应给出 `task_id` 和 `lease_generation`。以下命令以首次领取为例，实际回执应使用响应中的代次和同一 Worker 实例 ID。只交付摘要时省略 `artifacts`。同时交付 PDF 时，在同一次 ACK 增加 `"artifacts":[{"storage":"https","uri":"https://example.com/report.pdf","meta":{"version":"v1"}}]`。
+领取响应给出 `task_id` 和 `lease_generation`。ACK 时附带 `emit_event` 即可发射下游事件；同时交付 PDF 时在 `emit_event` 中增加 `"artifacts":[{"storage":"https","uri":"https://example.com/report.pdf","meta":{"version":"v1"}}]`。
 
 ```bash
 curl -fsS "$SCHEDULER_URL/api/v1/tasks/$TASK_ID/ack" \
   -H "Authorization: Bearer $INSPECTOR_TOKEN" -H 'Content-Type: application/json' \
-  --data '{"queue":"documents.inspect","worker_id":"inspect-1","lease_generation":1,"summary":{"title":"Report","page_count":2}}'
+  --data '{"queue":"documents.inspect","worker_id":"inspect-1","lease_generation":1,
+           "emit_event":{"event_type":"document.inspected","summary":{"title":"Report","page_count":2}}}'
 
-curl -fsS "$SCHEDULER_URL/api/v1/tasks/$TASK_ID/deliveries" -H "Authorization: Bearer $AUTHOR_TOKEN"
-curl -fsS "$SCHEDULER_URL/api/v1/tasks/$TASK_ID/artifacts" -H "Authorization: Bearer $AUTHOR_TOKEN"
+curl -fsS "$SCHEDULER_URL/api/v1/events/$EVENT_ID/deliveries" -H "Authorization: Bearer $AUTHOR_TOKEN"
+curl -fsS "$SCHEDULER_URL/api/v1/traces/$TRACE_ID" -H "Authorization: Bearer $AUTHOR_TOKEN"
 ```
 
-两个下游分别向 `documents.archive` 和 `documents.preview` 发起同样的 pull。每条处理任务有独立的 `task_id`，并携带相同的 `source_task_id` 和 `completion_id`。完成业务写入后，用处理任务自己的 ID、队列、实例 ID 和代次确认。当实例在写入后退出，接手实例用同一处理任务 ID 去重。
+ACK 响应返回 `event_id`、`trace_id` 与 `dispatch_count`。两个下游分别向 `documents.archive` 和 `documents.preview` 发起 pull，每条处理任务有独立的 `task_id`，并携带相同的 `trace_id` 与 `trigger_event_id`。
 
-## Python SDK
-
-从仓库根目录构建独立 wheel，在业务环境中安装，然后用该环境运行示例。
+### Python SDK
 
 ```bash
-uv build --wheel sdk/python
-python -m pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
-
 SCHEDULER_TOKEN="$AUTHOR_TOKEN" python examples/document_worker.py submit
 SCHEDULER_TOKEN="$AUTHOR_TOKEN" python examples/document_worker.py submit --with-artifact
 SCHEDULER_TOKEN="$INSPECTOR_TOKEN" python examples/document_worker.py inspect --worker-id inspect-1

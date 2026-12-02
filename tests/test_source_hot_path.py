@@ -4,7 +4,7 @@ import time
 from sqlalchemy import event, select
 
 from app.core.access import Grant
-from app.models.tables import TaskCompletion, TaskRecord
+from app.models.tables import EventRecord, TaskRecord
 from tests.conftest import seed_service
 
 
@@ -18,40 +18,50 @@ def _attach_sql_counter(engine) -> list[str]:
     return queries
 
 
-async def test_concurrent_source_ack_lock_free_and_fast_ack_before_running_flush(
-    app_bundle, monkeypatch
-):
+async def test_concurrent_event_ack_lock_free_and_fast_ack_before_running_flush(app_bundle):
     app, client, _, engine = app_bundle
 
-    # Stop background flusher loop so we deterministically control drain_once timing
     await app.state.flusher.stop()
 
-    res = await client.put(
-        "/api/v1/admin/task-types/biz-hp/video",
-        json={"queue": "hp_q", "delivery_enabled": True},
-    )
-    assert res.status_code == 200
+    assert (
+        await client.put("/api/v1/admin/event-types/biz-hp/video", json={"enabled": True})
+    ).status_code == 200
+    assert (
+        await client.put("/api/v1/admin/event-types/biz-hp/video.done", json={"enabled": True})
+    ).status_code == 200
 
     _, headers = await seed_service(
         app,
         "hp-worker",
         business="biz-hp",
         grants=[
-            Grant("submit", "biz-hp", "hp_q", "video"),
-            Grant("pull", "biz-hp", "hp_q", "video"),
+            Grant("event_emit", "biz-hp", "", "video"),
+            Grant("event_emit", "biz-hp", "", "video.done"),
+            Grant("pull", "biz-hp", "hp_q"),
         ],
     )
+    assert (
+        await client.post(
+            "/api/v1/admin/subscriptions",
+            json={
+                "business_id": "biz-hp",
+                "event_type": "video",
+                "recipient_service": "hp-worker",
+                "step": "process",
+                "queue": "hp_q",
+            },
+        )
+    ).status_code == 201
 
-    # Submit 5 source tasks of the same (business_id, task_type)
-    task_ids = []
+    # Emit 5 upstream events -> dispatch to hp_q
     for i in range(5):
         r = await client.post(
-            "/api/v1/tasks",
+            "/api/v1/events",
             headers=headers,
-            json={"task_type": "video", "business_id": "biz-hp", "payload": {"i": i}},
+            json={"event_type": "video", "business_id": "biz-hp", "summary": {"i": i}},
         )
         assert r.status_code == 200
-        task_ids.append(r.json()["task_id"])
+    assert await app.state.delivery_dispatcher.dispatch_once() == 5
 
     # Pull all 5 tasks and assert ZERO MySQL UPDATEs occurred synchronously on pull
     queries = _attach_sql_counter(engine)
@@ -63,9 +73,10 @@ async def test_concurrent_source_ack_lock_free_and_fast_ack_before_running_flush
     assert pulled.status_code == 200
     pulled_tasks = pulled.json()["tasks"]
     assert len(pulled_tasks) == 5
+    task_ids = [t["task_id"] for t in pulled_tasks]
     assert not any("UPDATE task_records" in q for q in queries), queries
 
-    # Ensure subscription_scopes & FOR UPDATE on result_subscriptions are NOT executed on ACK
+    # Ensure subscription_scopes & FOR UPDATE on event_subscriptions are NOT executed on ACK
     queries.clear()
     ack_resps = await asyncio.gather(
         *(
@@ -77,7 +88,11 @@ async def test_concurrent_source_ack_lock_free_and_fast_ack_before_running_flush
                     "worker_id": "w-hp",
                     "lease_generation": t["lease_generation"],
                     "duration_ms": 5,
-                    "summary": {"ok": True},
+                    "emit_event": {
+                        "event_type": "video.done",
+                        "business_id": "biz-hp",
+                        "summary": {"ok": True},
+                    },
                 },
             )
             for t in pulled_tasks
@@ -86,11 +101,12 @@ async def test_concurrent_source_ack_lock_free_and_fast_ack_before_running_flush
     for r in ack_resps:
         assert r.status_code == 200, r.text
         assert r.json()["status"] == "SUCCEEDED"
+        assert r.json()["event_id"] is not None
 
     assert not any("subscription_scopes" in q for q in queries)
-    assert not any("result_subscriptions" in q and "FOR UPDATE" in q for q in queries)
+    assert not any("event_subscriptions" in q and "FOR UPDATE" in q for q in queries)
 
-    # Now drain the queued async RUNNING updates -> must NOT overwrite SUCCEEDED!
+    # Drain queued async RUNNING updates -> must NOT overwrite SUCCEEDED!
     drained = await app.state.flusher.drain_once()
     assert drained == 5
 
@@ -100,12 +116,12 @@ async def test_concurrent_source_ack_lock_free_and_fast_ack_before_running_flush
         ).all()
         assert len(rows) == 5
         assert all(row.status == "SUCCEEDED" and row.lease_generation == 1 for row in rows)
-        comps = (
+        evs = (
             await session.scalars(
-                select(TaskCompletion).where(TaskCompletion.source_task_id.in_(task_ids))
+                select(EventRecord).where(EventRecord.source_task_id.in_(task_ids))
             )
         ).all()
-        assert len(comps) == 5
+        assert len(evs) == 5
 
 
 async def test_fast_nack_before_running_flush_and_stale_lease_rejection(app_bundle):
@@ -113,30 +129,36 @@ async def test_fast_nack_before_running_flush_and_stale_lease_rejection(app_bund
     await app.state.flusher.stop()
 
     assert (
-        await client.put(
-            "/api/v1/admin/task-types/biz-nack/video",
-            json={"queue": "nack_q", "delivery_enabled": True},
-        )
+        await client.put("/api/v1/admin/event-types/biz-nack/video", json={"enabled": True})
     ).status_code == 200
     _, headers = await seed_service(
         app,
         "nack-worker",
         business="biz-nack",
-        grants=[
-            Grant("submit", "biz-nack", "nack_q", "video"),
-            Grant("pull", "biz-nack", "nack_q", "video"),
-        ],
+        grants=[Grant("event_emit", "biz-nack", "", "video")],
     )
-
-    tid = (
+    assert (
         await client.post(
-            "/api/v1/tasks",
-            headers=headers,
-            json={"task_type": "video", "business_id": "biz-nack", "max_retries": 2, "payload": {}},
+            "/api/v1/admin/subscriptions",
+            json={
+                "business_id": "biz-nack",
+                "event_type": "video",
+                "recipient_service": "nack-worker",
+                "step": "process",
+                "queue": "nack_q",
+            },
         )
-    ).json()["task_id"]
+    ).status_code == 201
 
-    # Pull generation 1, then immediately nack (retryable) BEFORE flusher drains RUNNING
+    assert (
+        await client.post(
+            "/api/v1/events",
+            headers=headers,
+            json={"event_type": "video", "business_id": "biz-nack", "summary": {}},
+        )
+    ).status_code == 200
+    assert await app.state.delivery_dispatcher.dispatch_once() == 1
+
     t1 = (
         await client.post(
             "/api/v1/tasks/pull",
@@ -144,6 +166,8 @@ async def test_fast_nack_before_running_flush_and_stale_lease_rejection(app_bund
             json={"queue": "nack_q", "worker_id": "w1", "batch_size": 1},
         )
     ).json()["tasks"][0]
+    tid = t1["task_id"]
+
     n1 = await client.post(
         f"/api/v1/tasks/{tid}/nack",
         headers=headers,
@@ -159,14 +183,12 @@ async def test_fast_nack_before_running_flush_and_stale_lease_rejection(app_bund
     assert n1.status_code == 200
     assert n1.json()["outcome"] == "RETRY"
 
-    # Drain flusher: stale gen=1 RUNNING must NOT overwrite DELAYED
     await app.state.flusher.drain_once()
     async with app.state.session_factory() as session:
         row = (await session.scalars(select(TaskRecord).where(TaskRecord.task_id == tid))).one()
         assert row.status == "DELAYED"
         assert row.lease_generation == 1
 
-    # Pump & pull generation 2
     await fake_redis.zadd(
         app.state.redis_mgr.delay_key(app.state.redis_mgr.delay_shard_for(tid)),
         {tid: int(time.time() * 1000) - 1000},
@@ -181,7 +203,6 @@ async def test_fast_nack_before_running_flush_and_stale_lease_rejection(app_bund
     ).json()["tasks"][0]
     assert t2["lease_generation"] == 2
 
-    # Stale generation 1 ACK/NACK must be rejected with 409
     stale_ack = await client.post(
         f"/api/v1/tasks/{tid}/ack",
         headers=headers,
@@ -199,22 +220,15 @@ async def test_fast_nack_before_running_flush_and_stale_lease_rejection(app_bund
 async def test_authorize_receipt_uses_hmget_and_pull_lua_max_scan_cap(app_bundle, monkeypatch):
     app, client, fake_redis, _ = app_bundle
 
-    assert (
-        await client.put(
-            "/api/v1/admin/task-types/biz-scan/a",
-            json={"queue": "scan_q", "delivery_enabled": True},
-        )
-    ).status_code == 200
-    assert (
-        await client.put(
-            "/api/v1/admin/task-types/biz-scan/b",
-            json={"queue": "scan_q", "delivery_enabled": True},
-        )
-    ).status_code == 200
-
-    _, submitter_headers = await seed_service(
+    _, sub_other = await seed_service(
         app,
-        "scan-sub",
+        "scan-sub-other",
+        business="biz-other",
+        grants=[Grant("submit", "biz-other", "scan_q")],
+    )
+    _, sub_scan = await seed_service(
+        app,
+        "scan-sub-b",
         business="biz-scan",
         grants=[Grant("submit", "biz-scan", "scan_q")],
     )
@@ -222,21 +236,21 @@ async def test_authorize_receipt_uses_hmget_and_pull_lua_max_scan_cap(app_bundle
         app,
         "scan-wb",
         business="biz-scan",
-        grants=[Grant("pull", "biz-scan", "scan_q", "b")],
+        grants=[Grant("pull", "biz-scan", "scan_q")],
     )
 
-    # Enqueue 600 tasks of type 'a', followed by 1 task of type 'b'
+    # Enqueue 600 tasks for biz-other (priority 9), followed by 1 task for biz-scan (priority 1)
     for i in range(600):
         r = await client.post(
             "/api/v1/tasks",
-            headers=submitter_headers,
-            json={"task_type": "a", "business_id": "biz-scan", "priority": 9, "payload": {"i": i}},
+            headers=sub_other,
+            json={"queue": "scan_q", "business_id": "biz-other", "priority": 9, "payload": {"i": i}},
         )
         assert r.status_code == 200
     r_b = await client.post(
         "/api/v1/tasks",
-        headers=submitter_headers,
-        json={"task_type": "b", "business_id": "biz-scan", "priority": 1, "payload": {"b": 1}},
+        headers=sub_scan,
+        json={"queue": "scan_q", "business_id": "biz-scan", "priority": 1, "payload": {"b": 1}},
     )
     assert r_b.status_code == 200
 
@@ -253,8 +267,8 @@ async def test_authorize_receipt_uses_hmget_and_pull_lua_max_scan_cap(app_bundle
     _, worker_a_headers = await seed_service(
         app,
         "scan-wa",
-        business="biz-scan",
-        grants=[Grant("pull", "biz-scan", "scan_q", "a")],
+        business="biz-other",
+        grants=[Grant("pull", "biz-other", "scan_q")],
     )
     t_a = (
         await client.post(

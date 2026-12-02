@@ -6,7 +6,7 @@ from sqlalchemy import event, select
 from app.core.access import Grant
 from app.core.config import Settings
 from app.core.uuidv7 import uuid7
-from app.models.tables import DeliveryDispatch, TaskCompletion, TaskRecord
+from app.models.tables import DeliveryDispatch, EventRecord, TaskRecord
 from tests.conftest import seed_service
 
 
@@ -26,26 +26,26 @@ def test_reconcile_default_settings():
     assert cfg.delivery_reconcile_window_hours == 24
 
 
-async def test_dispatch_once_continuous_drain_and_batch_completion_load(app_bundle):
+async def test_dispatch_once_continuous_drain_and_batch_event_load(app_bundle):
     app, client, fake_redis, engine = app_bundle
     app.state.settings.delivery_batch_size = 5
     app.state.delivery_dispatcher.settings.delivery_batch_size = 5
 
     now_ms = int(time.time() * 1000)
-    comp_id = uuid7(now_ms)
-    src_id = uuid7(now_ms)
+    ev_id = uuid7(now_ms)
+    trace_id = ev_id
 
     async with app.state.session_factory.begin() as session:
         session.add(
-            TaskCompletion(
-                completion_id=comp_id,
-                source_task_id=src_id,
-                lease_generation=1,
+            EventRecord(
+                event_id=ev_id,
                 business_id="biz-loop",
-                task_type="video",
-                worker_id="w-src",
-                worker_service="src-svc",
-                completed_at_ms=now_ms,
+                event_type="video",
+                trace_id=trace_id,
+                depth=0,
+                producer_id="w-src",
+                producer_service="src-svc",
+                emitted_at_ms=now_ms,
                 receipt_hash="h" * 64,
                 summary={"ok": True},
                 artifacts=[],
@@ -57,8 +57,8 @@ async def test_dispatch_once_continuous_drain_and_batch_completion_load(app_bund
             session.add(
                 DeliveryDispatch(
                     dispatch_id=uuid7(now_ms + idx),
-                    completion_id=comp_id,
-                    source_task_id=src_id,
+                    event_id=ev_id,
+                    trace_id=trace_id,
                     business_id="biz-loop",
                     recipient_service=f"rec-{idx}",
                     step="step-1",
@@ -67,7 +67,7 @@ async def test_dispatch_once_continuous_drain_and_batch_completion_load(app_bund
                     dispatch_kind="normal",
                     normal_dedup_key=f"dedup-{idx}",
                     status="PENDING",
-                    completed_at_ms=now_ms,
+                    emitted_at_ms=now_ms,
                 )
             )
 
@@ -75,9 +75,9 @@ async def test_dispatch_once_continuous_drain_and_batch_completion_load(app_bund
     dispatched = await app.state.delivery_dispatcher.dispatch_once()
     assert dispatched == 12
 
-    # 12 items with batch_size=5 takes 3 batches (5, 5, 2) -> at most 3 TaskCompletion IN queries
-    comp_selects = [q for q in queries if "FROM task_completions" in q]
-    assert len(comp_selects) <= 3
+    # 12 items with batch_size=5 takes 3 batches (5, 5, 2) -> at most 3 EventRecord IN queries
+    ev_selects = [q for q in queries if "FROM event_records" in q]
+    assert len(ev_selects) <= 3
 
     ready_count = await fake_redis.zcard(app.state.redis_mgr.ready_key("proc_q"))
     assert ready_count == 12
@@ -95,6 +95,7 @@ async def test_reconcile_once_respects_time_window_and_batches_checks(app_bundle
 
     old_tid = uuid7(old_ms)
     recent_tids = [uuid7(now_ms + i) for i in range(3)]
+    ev_id = uuid7(now_ms)
 
     async with app.state.session_factory.begin() as session:
         session.add(
@@ -106,9 +107,10 @@ async def test_reconcile_once_respects_time_window_and_batches_checks(app_bundle
                 payload={"old": True},
                 scheduled_at=old_ms,
                 created_at=old_dt,
-                task_kind="source",
                 business_id="biz-rec",
-                task_type="video",
+                trace_id=ev_id,
+                trigger_event_id=ev_id,
+                depth=1,
             )
         )
         for tid in recent_tids:
@@ -121,9 +123,10 @@ async def test_reconcile_once_respects_time_window_and_batches_checks(app_bundle
                     payload={"recent": True},
                     scheduled_at=now_ms,
                     created_at=now_dt,
-                    task_kind="source",
                     business_id="biz-rec",
-                    task_type="video",
+                    trace_id=ev_id,
+                    trigger_event_id=ev_id,
+                    depth=1,
                 )
             )
 
@@ -138,66 +141,80 @@ async def test_reconcile_once_respects_time_window_and_batches_checks(app_bundle
 async def test_reap_once_batches_db_updates_and_redis_cleanup(app_bundle):
     app, client, fake_redis, engine = app_bundle
 
-    res = await client.put(
-        "/api/v1/admin/task-types/biz-reap/video",
-        json={"queue": "reap_q", "delivery_enabled": True},
-    )
-    assert res.status_code == 200
+    assert (
+        await client.put("/api/v1/admin/event-types/biz-reap/video", json={"enabled": True})
+    ).status_code == 200
 
     _, headers = await seed_service(
         app,
         "reap-worker",
         business="biz-reap",
         grants=[
-            Grant("submit", "biz-reap", "reap_q", "video"),
-            Grant("submit", "biz-reap", "reap_q"),
-            Grant("pull", "biz-reap", "reap_q", "video"),
-            Grant("pull", "biz-reap", "reap_q"),
+            Grant("event_emit", "biz-reap", "", "video"),
+            Grant("submit", "biz-reap", "reap_norm_q"),
+            Grant("pull", "biz-reap", "reap_norm_q"),
         ],
     )
+    assert (
+        await client.post(
+            "/api/v1/admin/subscriptions",
+            json={
+                "business_id": "biz-reap",
+                "event_type": "video",
+                "recipient_service": "reap-worker",
+                "step": "process",
+                "queue": "reap_q",
+            },
+        )
+    ).status_code == 201
 
-    # Submit 2 source tasks (one retryable max_retries=1, one max_retries=0 -> DEAD) + 1 normal max_retries=0 -> DEAD
-    s1 = (
+    # Emit 2 events -> 2 event-triggered tasks in reap_q (set max_retries=1 and 0)
+    for i in range(2):
+        assert (
+            await client.post(
+                "/api/v1/events",
+                headers=headers,
+                json={"event_type": "video", "business_id": "biz-reap", "summary": {"i": i}},
+            )
+        ).status_code == 200
+    assert await app.state.delivery_dispatcher.dispatch_once() == 2
+
+    pulled_ev = (
         await client.post(
-            "/api/v1/tasks",
+            "/api/v1/tasks/pull",
             headers=headers,
-            json={"task_type": "video", "business_id": "biz-reap", "max_retries": 1, "lease_seconds": 1, "payload": {"i": 1}},
+            json={"queue": "reap_q", "worker_id": "w-reap", "batch_size": 10},
         )
-    ).json()["task_id"]
-    s2 = (
-        await client.post(
-            "/api/v1/tasks",
-            headers=headers,
-            json={"task_type": "video", "business_id": "biz-reap", "max_retries": 0, "lease_seconds": 1, "payload": {"i": 2}},
-        )
-    ).json()["task_id"]
+    ).json()["tasks"]
+    assert len(pulled_ev) == 2
+    s1, s2 = pulled_ev[0]["task_id"], pulled_ev[1]["task_id"]
+    await fake_redis.hset(app.state.redis_mgr.task_key(s1), "max_retries", "1")
+    await fake_redis.hset(app.state.redis_mgr.task_key(s2), "max_retries", "0")
+
     n1 = (
         await client.post(
             "/api/v1/tasks",
             headers=headers,
-            json={"queue": "reap_q", "max_retries": 0, "lease_seconds": 1, "payload": {"i": 3}},
+            json={"queue": "reap_norm_q", "max_retries": 0, "lease_seconds": 1, "payload": {"i": 3}},
         )
     ).json()["task_id"]
-
-    pulled = await client.post(
-        "/api/v1/tasks/pull",
-        headers=headers,
-        json={"queue": "reap_q", "worker_id": "w-reap", "batch_size": 10},
-    )
-    assert pulled.status_code == 200
-    assert len(pulled.json()["tasks"]) == 3
+    assert (
+        await client.post(
+            "/api/v1/tasks/pull",
+            headers=headers,
+            json={"queue": "reap_norm_q", "worker_id": "w-reap", "batch_size": 1},
+        )
+    ).status_code == 200
 
     # Force all 3 leases to expire in Redis
-    lease_key = app.state.redis_mgr.lease_key("reap_q")
     past_ms = int(time.time() * 1000) - 5000
-    for tid in (s1, s2, n1):
-        await fake_redis.zadd(lease_key, {tid: past_ms})
+    await fake_redis.zadd(app.state.redis_mgr.lease_key("reap_q"), {s1: past_ms, s2: past_ms})
+    await fake_redis.zadd(app.state.redis_mgr.lease_key("reap_norm_q"), {n1: past_ms})
 
     queries = _attach_sql_counter(engine)
     reaped = await app.state.scheduler.reap_once()
     assert reaped == 3
 
-    # Source updates should be batched in 1 transaction (1 SELECT + 1 UPDATE/COMMIT cycle)
     task_selects = [q for q in queries if "FROM task_records" in q]
     assert len(task_selects) == 1
 
@@ -212,6 +229,5 @@ async def test_reap_once_batches_db_updates_and_redis_cleanup(app_bundle):
         assert r_s2.status == "DEAD"
         assert r_n1.status == "DEAD"
 
-    # DEAD tasks should have payload pruned from Redis Hash
     assert await fake_redis.hget(app.state.redis_mgr.task_key(s2), "payload") is None
     assert await fake_redis.hget(app.state.redis_mgr.task_key(n1), "payload") is None

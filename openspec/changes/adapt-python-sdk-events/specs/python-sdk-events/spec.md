@@ -1,0 +1,17 @@
+## ADDED Requirements
+
+### Requirement: Python SDK 支持自驱单条与批量事件上报
+
+`SchedulerClient` SHALL 提供 `emit_event` 与 `emit_events_batch` 方法分别调用 `POST /api/v1/events` 与 `POST /api/v1/events/batch`，并支持传入 `idempotency_key`、`summary`、`artifacts`、`extra` 与 `recipient_services`，返回包含 `event_id`、`trace_id`、`dispatch_count` 与 `deduplicated` 的结构化结果。
+
+#### Scenario: 自驱采集服务通过 SDK 批量上报事件
+- **WHEN** 采集服务调用 `await client.emit_events_batch([...])` 提交一批 `feed.raw` 事件
+- **THEN** SDK 向 `/api/v1/events/batch` 发送单次批量请求并正确解析每条事件的 `event_id`、`trace_id` 与 `deduplicated` 状态。
+
+### Requirement: Worker 统一消费并在 ACK 时按需发射事件
+
+`Worker` 与 `Task` SHALL 移除 `source` 与 `processing` 分支差异，统一暴露 `trace_id`、`trigger_event_id`、`depth` 与 `artifacts`；handler 返回 `EmitEvent`（或等价 `emit_event` 字典）时，`Worker` MUST 在调用 `ack_task` 时将其作为 `emit_event` 载荷一并提交，未指定时则仅完成当前任务而不发射事件。
+
+#### Scenario: 中间层 Worker 处理后通过返回值发射下游事件
+- **WHEN** ETL Worker 的 handler 处理完 `Task` 后返回 `EmitEvent(event_type="feed.cleaned", summary=..., artifacts=...)`
+- **THEN** `Worker` 调用 `ack_task` 时自动附带 `emit_event` 载荷，无需手动区分任务类型。

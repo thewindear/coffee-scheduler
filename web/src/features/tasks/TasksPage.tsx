@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate, useSearch } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import dayjs from 'dayjs'
 import {
@@ -22,7 +22,6 @@ import { type TaskDetailResponse, fetchTasks } from '@/api/tasks'
 import { DataTable } from '@/components/common/DataTable'
 import { StatusBadge } from '@/components/common/StatusBadge'
 import { TimeDisplay } from '@/components/common/TimeDisplay'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -77,7 +76,7 @@ export function TasksPage() {
   const [statusInput, setStatusInput] = useState(search.status ?? ALL_FILTER_VALUE)
   const [workerIdInput, setWorkerIdInput] = useState(search.worker_id ?? '')
   const [businessIdInput, setBusinessIdInput] = useState(search.business_id ?? '')
-  const [taskTypeInput, setTaskTypeInput] = useState(search.task_type ?? '')
+  const [traceIdInput, setTraceIdInput] = useState(search.trace_id ?? '')
   const [rangeInput, setRangeInput] = useState<TimeRangePreset>(activeRange)
   const [startTimeInput, setStartTimeInput] = useState(() =>
     formatDatetimeLocalInput(search.start_time, timezone),
@@ -100,7 +99,7 @@ export function TasksPage() {
     setStatusInput(search.status ?? ALL_FILTER_VALUE)
     setWorkerIdInput(search.worker_id ?? '')
     setBusinessIdInput(search.business_id ?? '')
-    setTaskTypeInput(search.task_type ?? '')
+    setTraceIdInput(search.trace_id ?? '')
     setRangeInput(search.range ?? '24h')
     setStartTimeInput(formatDatetimeLocalInput(search.start_time, timezone))
     setEndTimeInput(formatDatetimeLocalInput(search.end_time, timezone))
@@ -110,7 +109,7 @@ export function TasksPage() {
     search.status,
     search.worker_id,
     search.business_id,
-    search.task_type,
+    search.trace_id,
     search.range,
     search.start_time,
     search.end_time,
@@ -122,7 +121,7 @@ export function TasksPage() {
     status: search.status ?? '',
     worker_id: search.worker_id ?? '',
     business_id: search.business_id ?? '',
-    task_type: search.task_type ?? '',
+    trace_id: search.trace_id ?? '',
     range: activeRange,
     start_time: search.start_time ?? '',
     end_time: search.end_time ?? '',
@@ -184,7 +183,7 @@ export function TasksPage() {
         status: search.status,
         worker_id: search.worker_id,
         business_id: search.business_id,
-        task_type: search.task_type,
+        trace_id: search.trace_id,
         range: activeRange,
         start_time: activeRange === 'custom' ? search.start_time : undefined,
         end_time: activeRange === 'custom' ? search.end_time : undefined,
@@ -208,7 +207,7 @@ export function TasksPage() {
         status: search.status,
         worker_id: search.worker_id,
         business_id: search.business_id,
-        task_type: search.task_type,
+        trace_id: search.trace_id,
         start_time: startTime,
         end_time: endTime,
         cursor: currentCursor,
@@ -264,7 +263,7 @@ export function TasksPage() {
       ...(statusInput !== ALL_FILTER_VALUE ? { status: statusInput } : {}),
       ...(workerIdInput.trim() ? { worker_id: workerIdInput.trim() } : {}),
       ...(businessIdInput.trim() ? { business_id: businessIdInput.trim() } : {}),
-      ...(taskTypeInput.trim() ? { task_type: taskTypeInput.trim() } : {}),
+      ...(traceIdInput.trim() ? { trace_id: traceIdInput.trim() } : {}),
       range: rangeInput,
       ...(rangeInput === 'custom' && nextStartIso ? { start_time: nextStartIso } : {}),
       ...(rangeInput === 'custom' && nextEndIso ? { end_time: nextEndIso } : {}),
@@ -341,13 +340,18 @@ export function TasksPage() {
         cell: ({ row }) => <StatusBadge status={row.original.status} />,
       },
       {
-        accessorKey: 'task_kind',
-        header: () => t('tasks.columns.kind'),
-        cell: ({ row }) => (
-          <Badge variant="outline" className="font-mono text-[11px]">
-            {row.original.task_kind}
-          </Badge>
-        ),
+        accessorKey: 'depth',
+        header: () => t('events.depth'),
+      },
+      {
+        accessorKey: 'trace_id',
+        header: () => t('events.traceId'),
+        cell: ({ row }) => row.original.trace_id ? (
+          <Link to="/tasks" search={(prev) => ({ ...prev, task_id: row.original.task_id, view: 'trace' })}
+            onClick={(e) => e.stopPropagation()} className="font-mono text-xs underline">
+            {row.original.trace_id}
+          </Link>
+        ) : '—',
       },
       {
         accessorKey: 'queue',
@@ -355,18 +359,8 @@ export function TasksPage() {
         cell: ({ row }) => <span className="font-mono text-xs">{row.original.queue}</span>,
       },
       {
-        id: 'businessAndType',
-        header: () => t('tasks.columns.businessType'),
-        cell: ({ row }) => (
-          <div className="space-y-0.5 text-xs">
-            <div className="font-mono">{row.original.task_type || '-'}</div>
-            {row.original.business_id && (
-              <div className="font-mono text-[11px] text-muted-foreground">
-                {row.original.business_id}
-              </div>
-            )}
-          </div>
-        ),
+        accessorKey: 'business_id',
+        header: () => t('tasks.filters.businessId'),
       },
       {
         id: 'priorityRetry',
@@ -529,11 +523,11 @@ export function TasksPage() {
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-xs text-muted-foreground">{t('tasks.filters.taskType')}</Label>
+            <Label className="text-xs text-muted-foreground">{t('tasks.filters.traceId')}</Label>
             <Input
-              value={taskTypeInput}
-              onChange={(e) => setTaskTypeInput(e.target.value)}
-              placeholder={t('tasks.filters.taskTypePlaceholder')}
+              value={traceIdInput}
+              onChange={(e) => setTraceIdInput(e.target.value)}
+              placeholder={t('tasks.filters.traceIdPlaceholder')}
               className="font-mono text-sm"
             />
           </div>
@@ -690,11 +684,13 @@ export function TasksPage() {
       </div>
 
       <TaskDetailDrawer
+        key={search.view ?? 'overview'}
+        initialTab={search.view}
         open={Boolean(search.task_id)}
         taskId={search.task_id ?? null}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
-            const { task_id: _ignored, ...rest } = search
+            const { task_id: _ignored, view: _view, ...rest } = search
             void navigate({ to: '/tasks', search: rest, replace: true })
           }
         }}

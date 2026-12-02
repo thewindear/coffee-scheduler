@@ -1,9 +1,10 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { type SubscriptionCreateRequest, createSubscription } from '@/api/subscriptions'
+import { listEventTypes } from '@/api/event-types'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -27,16 +28,22 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
   const queryClient = useQueryClient()
 
   const [businessId, setBusinessId] = useState('')
-  const [taskType, setTaskType] = useState('')
+  const [eventType, setEventType] = useState('')
   const [recipientService, setRecipientService] = useState('')
   const [step, setStep] = useState('')
   const [queue, setQueue] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
 
+  const types = useQuery({
+    queryKey: ['event-types', { business_id: businessId.trim() }],
+    queryFn: () => listEventTypes({ business_id: businessId.trim() }),
+    enabled: open && Boolean(businessId.trim()),
+  })
+
   useEffect(() => {
     if (!open) return
     setBusinessId('')
-    setTaskType('')
+    setEventType('')
     setRecipientService('')
     setStep('')
     setQueue('')
@@ -60,7 +67,7 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
     setFormError(null)
 
     const biz = businessId.trim()
-    const type = taskType.trim()
+    const type = eventType.trim()
     const svc = recipientService.trim()
     const stp = step.trim()
     const q = queue.trim()
@@ -70,7 +77,13 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
       return
     }
 
-    if (biz.length > 64 || type.length > 64 || svc.length > 64 || stp.length > 64 || q.length > 64) {
+    if (
+      biz.length > 64 ||
+      type.length > 64 ||
+      svc.length > 64 ||
+      stp.length > 64 ||
+      q.length > 64
+    ) {
       setFormError(t('subscriptions.validation.maxLength64'))
       return
     }
@@ -82,7 +95,7 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
 
     createMutation.mutate({
       business_id: biz,
-      task_type: type,
+      event_type: type,
       recipient_service: svc,
       step: stp,
       queue: q,
@@ -104,19 +117,36 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
               <Input
                 id="sub-business-id"
                 value={businessId}
-                onChange={(e) => setBusinessId(e.target.value)}
+                onChange={(e) => {
+                  setBusinessId(e.target.value)
+                  setEventType('')
+                }}
                 placeholder={t('subscriptions.dialog.businessIdPlaceholder')}
               />
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="sub-task-type">{t('subscriptions.dialog.taskType')}</Label>
-              <Input
-                id="sub-task-type"
-                value={taskType}
-                onChange={(e) => setTaskType(e.target.value)}
-                placeholder={t('subscriptions.dialog.taskTypePlaceholder')}
-              />
+              <Label htmlFor="sub-event-type">{t('subscriptions.dialog.eventType')}</Label>
+              <select
+                id="sub-event-type"
+                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                required
+                value={eventType}
+                disabled={!types.data}
+                onChange={(e) => setEventType(e.target.value)}
+              >
+                <option value="">{t('subscriptions.dialog.eventTypePlaceholder')}</option>
+                {types.data
+                  ?.filter((cfg) => cfg.enabled)
+                  .map((cfg) => (
+                    <option key={cfg.event_type} value={cfg.event_type}>
+                      {cfg.event_type}
+                    </option>
+                  ))}
+              </select>
+              {types.isError && (
+                <p role="alert">{extractApiDetail(types.error, t('errors.unknown'))}</p>
+              )}
             </div>
           </div>
 

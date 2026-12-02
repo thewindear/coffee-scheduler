@@ -381,7 +381,7 @@ def test_t5_gap5_task_dialogs_reject_empty_whitespace_numeric_strings():
             submit_src,
         ), f"SubmitTaskDialog.tsx missing empty-string guard before Number({var_name})"
 
-    for var_name in ("retryDelay", "sourceDelay"):
+    for var_name in ("retryDelay",):
         assert re.search(
             rf"{var_name}\.trim\(\)[\s\S]{{0,120}}===\s*''\s*\?\s*Number\.NaN\s*:\s*Number\(",
             drawer_src,
@@ -430,7 +430,7 @@ def test_t5_gap5_task_dialogs_reject_empty_whitespace_numeric_strings():
 def test_t5_gap6_management_pages_render_iserror_recovery_ui():
     pages = [
         ("src/features/cron-jobs/CronJobsPage.tsx", "cronQuery", "cronJobs"),
-        ("src/features/task-types/TaskTypesPage.tsx", "taskTypesQuery", "taskTypes"),
+        ("src/features/event-types/EventTypesPage.tsx", "eventTypesQuery", "eventTypes"),
         ("src/features/subscriptions/SubscriptionsPage.tsx", "subscriptionsQuery", "subscriptions"),
     ]
     zh = flatten_i18n_keys(load_i18n_dict("zh-CN"))

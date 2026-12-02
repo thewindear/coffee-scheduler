@@ -17,19 +17,19 @@ from app.core.access import (
 from app.core.config import get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.delivery_config import (
+    EventTypeConfig,
     RecipientRule,
-    TaskTypeConfig,
-    delete_task_type,
-    list_task_types,
-    upsert_task_type,
+    delete_event_type,
+    list_event_types,
+    upsert_event_type,
 )
 from app.core.metadata_cache import publish_cache_invalidation
 from app.core.subscriptions import open_subscription, set_subscription_enabled
 from app.models.tables import (
-    ResultSubscription,
+    EventSubscription,
+    EventTypeConfigRecord,
     ServiceCredential,
     ServiceIdentity,
-    TaskTypeConfigRecord,
 )
 
 
@@ -57,52 +57,61 @@ def parser() -> argparse.ArgumentParser:
         action.add_argument("operation", choices=OPERATIONS)
         action.add_argument("--business", type=name)
         action.add_argument("--queue", type=name)
-        action.add_argument("--task-type", type=name)
+        action.add_argument("--event-type", type=name)
     for command in ("open-subscription", "disable-subscription", "enable-subscription"):
         action = sub.add_parser(command)
         action.add_argument("business", type=name)
-        action.add_argument("task_type", type=name)
+        action.add_argument("event_type", type=name)
         action.add_argument("service", type=name)
         action.add_argument("step", type=name)
         if command == "open-subscription":
             action.add_argument("queue", type=name)
+            action.add_argument("--delivery-mode", choices=("http", "kafka"), default="http")
+            action.add_argument("--kafka-topic")
     listing = sub.add_parser("list-subscriptions")
     listing.add_argument("--business", type=name)
-    listing.add_argument("--task-type", type=name)
+    listing.add_argument("--event-type", type=name)
 
-    upsert_tt = sub.add_parser("upsert-task-type")
-    upsert_tt.add_argument("business", type=name)
-    upsert_tt.add_argument("task_type", type=name)
-    upsert_tt.add_argument("queue", type=name)
-    upsert_tt.add_argument("--delivery-disabled", action="store_true")
-    upsert_tt.add_argument("--artifact-retention-seconds", type=int)
-    upsert_tt.add_argument("--e2e-timeout-seconds", type=int)
-    upsert_tt.add_argument("--default-services-json")
-    upsert_tt.add_argument("--shared-grants-json")
+    upsert_et = sub.add_parser("upsert-event-type")
+    upsert_et.add_argument("business", type=name)
+    upsert_et.add_argument("event_type", type=name)
+    upsert_et.add_argument("--disabled", action="store_true")
+    upsert_et.add_argument("--artifact-retention-seconds", type=int)
+    upsert_et.add_argument("--e2e-timeout-seconds", type=int)
+    upsert_et.add_argument("--default-services-json")
+    upsert_et.add_argument("--shared-grants-json")
 
-    list_tt = sub.add_parser("list-task-types")
-    list_tt.add_argument("--business", type=name)
-    list_tt.add_argument("--task-type", type=name)
+    list_et = sub.add_parser("list-event-types")
+    list_et.add_argument("--business", type=name)
+    list_et.add_argument("--event-type", type=name)
 
-    del_tt = sub.add_parser("delete-task-type")
-    del_tt.add_argument("business", type=name)
-    del_tt.add_argument("task_type", type=name)
+    del_et = sub.add_parser("delete-event-type")
+    del_et.add_argument("business", type=name)
+    del_et.add_argument("event_type", type=name)
     return cli
 
 
-def subscription_view(row: ResultSubscription) -> dict:
+def subscription_view(row: EventSubscription) -> dict:
     return {
         key: getattr(row, key)
-        for key in ("business_id", "task_type", "recipient_service", "step", "queue", "enabled")
+        for key in (
+            "business_id",
+            "event_type",
+            "recipient_service",
+            "step",
+            "queue",
+            "delivery_mode",
+            "kafka_topic",
+            "enabled",
+        )
     }
 
 
-def task_type_view(row: TaskTypeConfigRecord) -> dict:
+def event_type_view(row: EventTypeConfigRecord) -> dict:
     return {
         "business_id": row.business_id,
-        "task_type": row.task_type,
-        "queue": row.queue,
-        "delivery_enabled": row.delivery_enabled,
+        "event_type": row.event_type,
+        "enabled": row.enabled,
         "default_services": row.default_services or [],
         "shared_grants": row.shared_grants or [],
         "artifact_retention_seconds": row.artifact_retention_seconds,
@@ -141,12 +150,12 @@ async def execute(session, args):
             args.operation,
             args.business or "",
             args.queue or "",
-            args.task_type or "",
+            args.event_type or "",
         )
         await set_grant(
             session,
             args.service,
-            Grant(args.operation, args.business or "", args.queue or "", args.task_type or ""),
+            Grant(args.operation, args.business or "", args.queue or "", args.event_type or ""),
             revoke=command == "revoke-grant",
         )
         return {
@@ -155,13 +164,13 @@ async def execute(session, args):
             "revoked": command == "revoke-grant",
         }
     if command == "list-subscriptions":
-        stmt = select(ResultSubscription)
+        stmt = select(EventSubscription)
         if args.business:
-            stmt = stmt.where(ResultSubscription.business_id == args.business)
-        if args.task_type:
-            stmt = stmt.where(ResultSubscription.task_type == args.task_type)
+            stmt = stmt.where(EventSubscription.business_id == args.business)
+        if args.event_type:
+            stmt = stmt.where(EventSubscription.event_type == args.event_type)
         return [subscription_view(row) for row in await session.scalars(stmt)]
-    if command == "upsert-task-type":
+    if command == "upsert-event-type":
         default_services = (
             [RecipientRule.model_validate(item) for item in json.loads(args.default_services_json)]
             if args.default_services_json
@@ -172,27 +181,32 @@ async def execute(session, args):
             if args.shared_grants_json
             else []
         )
-        cfg = TaskTypeConfig(
+        cfg = EventTypeConfig(
             business_id=args.business,
-            task_type=args.task_type,
-            queue=args.queue,
-            delivery_enabled=not args.delivery_disabled,
+            event_type=args.event_type,
+            enabled=not args.disabled,
             default_services=default_services,
             shared_grants=shared_grants,
             artifact_retention_seconds=args.artifact_retention_seconds,
             e2e_timeout_seconds=args.e2e_timeout_seconds,
         )
-        row = await upsert_task_type(session, cfg)
-        return task_type_view(row)
-    if command == "list-task-types":
-        rows = await list_task_types(session, business_id=args.business, task_type=args.task_type)
-        return [task_type_view(row) for row in rows]
-    if command == "delete-task-type":
-        await delete_task_type(session, args.business, args.task_type)
-        return {"deleted": True, "business_id": args.business, "task_type": args.task_type}
-    binding = (args.business, args.task_type, args.service, args.step)
+        row = await upsert_event_type(session, cfg)
+        return event_type_view(row)
+    if command == "list-event-types":
+        rows = await list_event_types(session, business_id=args.business, event_type=args.event_type)
+        return [event_type_view(row) for row in rows]
+    if command == "delete-event-type":
+        await delete_event_type(session, args.business, args.event_type)
+        return {"deleted": True, "business_id": args.business, "event_type": args.event_type}
+    binding = (args.business, args.event_type, args.service, args.step)
     if command == "open-subscription":
-        row = await open_subscription(session, *binding, args.queue)
+        row = await open_subscription(
+            session,
+            *binding,
+            args.queue,
+            delivery_mode=args.delivery_mode,
+            kafka_topic=args.kafka_topic,
+        )
     else:
         row = await set_subscription_enabled(
             session, *binding, enabled=command == "enable-subscription"
@@ -208,16 +222,16 @@ def _invalidation_events(args, result) -> list[dict]:
         return [{"scope": "credential", "credential_id": args.credential_id}]
     if command in ("grant", "revoke-grant"):
         return [{"scope": "service", "service_name": args.service}]
-    if command in ("upsert-task-type", "delete-task-type"):
-        return [{"scope": "task_type", "business_id": args.business, "task_type": args.task_type}]
+    if command in ("upsert-event-type", "delete-event-type"):
+        return [{"scope": "event_type", "business_id": args.business, "event_type": args.event_type}]
     if command == "open-subscription":
         return [
-            {"scope": "subscription", "business_id": args.business, "task_type": args.task_type},
+            {"scope": "subscription", "business_id": args.business, "event_type": args.event_type},
             {"scope": "subscription_queue", "queue": args.queue},
             {"scope": "service", "service_name": args.service},
         ]
     if command in ("disable-subscription", "enable-subscription"):
-        return [{"scope": "subscription", "business_id": args.business, "task_type": args.task_type}]
+        return [{"scope": "subscription", "business_id": args.business, "event_type": args.event_type}]
     return []
 
 

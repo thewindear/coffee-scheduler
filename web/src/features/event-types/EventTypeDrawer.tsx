@@ -5,10 +5,10 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
   type RecipientRule,
-  type TaskTypeConfigResponse,
-  type TaskTypeUpsertRequest,
-  upsertTaskType,
-} from '@/api/task-types'
+  type EventTypeConfigResponse,
+  type EventTypeUpsertRequest,
+  upsertEventType,
+} from '@/api/event-types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -24,10 +24,10 @@ import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 import { cn } from '@/lib/utils'
 import { RecipientRulesEditor } from './RecipientRulesEditor'
 
-interface TaskTypeDrawerProps {
+interface EventTypeDrawerProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  editingConfig: TaskTypeConfigResponse | null
+  editingConfig: EventTypeConfigResponse | null
 }
 
 function parseOptionalPositiveInt(raw: string): { valid: boolean; value: number | null } {
@@ -52,15 +52,14 @@ function normalizeRulesForSubmit(rules: RecipientRule[]): RecipientRule[] {
   }))
 }
 
-export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDrawerProps) {
+export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventTypeDrawerProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const isEditing = editingConfig !== null
 
   const [businessId, setBusinessId] = useState('')
-  const [taskType, setTaskType] = useState('')
-  const [queue, setQueue] = useState('')
-  const [deliveryEnabled, setDeliveryEnabled] = useState(true)
+  const [eventType, setEventType] = useState('')
+  const [enabled, setEnabled] = useState(true)
   const [retentionSeconds, setRetentionSeconds] = useState('')
   const [e2eTimeoutSeconds, setE2eTimeoutSeconds] = useState('')
   const [defaultServices, setDefaultServices] = useState<RecipientRule[]>([])
@@ -75,9 +74,8 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
     setFormError(null)
     if (editingConfig) {
       setBusinessId(editingConfig.business_id)
-      setTaskType(editingConfig.task_type)
-      setQueue(editingConfig.queue)
-      setDeliveryEnabled(editingConfig.delivery_enabled)
+      setEventType(editingConfig.event_type)
+      setEnabled(editingConfig.enabled)
       setRetentionSeconds(
         editingConfig.artifact_retention_seconds !== null
           ? String(editingConfig.artifact_retention_seconds)
@@ -92,9 +90,8 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
       setSharedGrants(editingConfig.shared_grants ?? [])
     } else {
       setBusinessId('')
-      setTaskType('')
-      setQueue('')
-      setDeliveryEnabled(true)
+      setEventType('')
+      setEnabled(true)
       setRetentionSeconds('')
       setE2eTimeoutSeconds('')
       setDefaultServices([])
@@ -113,11 +110,11 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
     }: {
       biz: string
       type: string
-      body: TaskTypeUpsertRequest
-    }) => upsertTaskType(biz, type, body),
+      body: EventTypeUpsertRequest
+    }) => upsertEventType(biz, type, body),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['task-types'] })
-      toast.success(t('taskTypes.toast.saved'))
+      void queryClient.invalidateQueries({ queryKey: ['event-types'] })
+      toast.success(t('eventTypes.toast.saved'))
       onOpenChange(false)
     },
     onError: (err) => {
@@ -130,15 +127,14 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
     setFormError(null)
 
     const biz = businessId.trim()
-    const type = taskType.trim()
-    const q = queue.trim()
+    const type = eventType.trim()
 
     if (!biz) {
-      setFormError(t('taskTypes.validation.businessIdRequired'))
+      setFormError(t('eventTypes.validation.businessIdRequired'))
       return
     }
     if (!type) {
-      setFormError(t('taskTypes.validation.taskTypeRequired'))
+      setFormError(t('eventTypes.validation.eventTypeRequired'))
       return
     }
     if (
@@ -151,28 +147,24 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
       type === '.' ||
       type === '..'
     ) {
-      setFormError(t('taskTypes.validation.keySegmentInvalid'))
-      return
-    }
-    if (!q || q.length > 64) {
-      setFormError(t('taskTypes.validation.queueRequired'))
+      setFormError(t('eventTypes.validation.keySegmentInvalid'))
       return
     }
 
     const retention = parseOptionalPositiveInt(retentionSeconds)
     if (!retention.valid) {
-      setFormError(t('taskTypes.validation.positiveIntRequired'))
+      setFormError(t('eventTypes.validation.positiveIntRequired'))
       return
     }
 
     const timeout = parseOptionalPositiveInt(e2eTimeoutSeconds)
     if (!timeout.valid) {
-      setFormError(t('taskTypes.validation.positiveIntRequired'))
+      setFormError(t('eventTypes.validation.positiveIntRequired'))
       return
     }
 
     if (!defaultJsonValid || !sharedJsonValid) {
-      setFormError(t('taskTypes.validation.invalidJsonArray'))
+      setFormError(t('eventTypes.validation.invalidJsonArray'))
       return
     }
 
@@ -181,7 +173,7 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
 
     for (const rule of normalizedDefaults) {
       if (rule.delivery_mode === 'http') {
-        setFormError(t('taskTypes.validation.defaultHttpForbidden'))
+        setFormError(t('eventTypes.validation.defaultHttpForbidden'))
         return
       }
     }
@@ -196,13 +188,13 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
         rule.step.length > 64 ||
         rule.queue.length > 64
       ) {
-        setFormError(t('taskTypes.validation.ruleFieldsRequired'))
+        setFormError(t('eventTypes.validation.ruleFieldsRequired'))
         return
       }
       const key = `${rule.recipient_service}\u0000${rule.step}`
       if (seen.has(key)) {
         setFormError(
-          t('taskTypes.validation.duplicateRecipientStep', {
+          t('eventTypes.validation.duplicateRecipientStep', {
             service: rule.recipient_service,
             step: rule.step,
           }),
@@ -217,7 +209,7 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
         (!rule.kafka_topic || !rule.kafka_handoff_confirmed)
       ) {
         setFormError(
-          t('taskTypes.validation.kafkaRequiresTopicAndConfirm', {
+          t('eventTypes.validation.kafkaRequiresTopicAndConfirm', {
             service: rule.recipient_service,
             step: rule.step,
           }),
@@ -230,8 +222,7 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
       biz,
       type,
       body: {
-        queue: q,
-        delivery_enabled: deliveryEnabled,
+        enabled,
         default_services: normalizedDefaults,
         shared_grants: normalizedShared,
         artifact_retention_seconds: retention.value,
@@ -244,93 +235,72 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="sm:max-w-3xl">
         <SheetHeader>
-          <SheetTitle>{isEditing ? t('taskTypes.edit') : t('taskTypes.create')}</SheetTitle>
-          <SheetDescription>{t('taskTypes.subtitle')}</SheetDescription>
+          <SheetTitle>{isEditing ? t('eventTypes.edit') : t('eventTypes.create')}</SheetTitle>
+          <SheetDescription>{t('eventTypes.subtitle')}</SheetDescription>
         </SheetHeader>
 
         <form onSubmit={handleSubmit} className="mt-4 flex min-h-0 flex-1 flex-col">
           <div className="flex-1 space-y-4 overflow-y-auto pr-1 pb-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="tt-business-id">{t('taskTypes.form.businessId')}</Label>
+                <Label htmlFor="tt-business-id">{t('eventTypes.form.businessId')}</Label>
                 <Input
                   id="tt-business-id"
                   value={businessId}
                   onChange={(e) => setBusinessId(e.target.value)}
-                  placeholder={t('taskTypes.form.businessIdPlaceholder')}
+                  placeholder={t('eventTypes.form.businessIdPlaceholder')}
                   disabled={isEditing}
                   className={cn(isEditing && 'bg-muted')}
                 />
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="tt-task-type">{t('taskTypes.form.taskType')}</Label>
+                <Label htmlFor="tt-event-type">{t('eventTypes.form.eventType')}</Label>
                 <Input
-                  id="tt-task-type"
-                  value={taskType}
-                  onChange={(e) => setTaskType(e.target.value)}
-                  placeholder={t('taskTypes.form.taskTypePlaceholder')}
+                  id="tt-event-type"
+                  value={eventType}
+                  onChange={(e) => setEventType(e.target.value)}
+                  placeholder={t('eventTypes.form.eventTypePlaceholder')}
                   disabled={isEditing}
                   className={cn(isEditing && 'bg-muted')}
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="tt-queue">{t('taskTypes.form.queue')}</Label>
-                <Input
-                  id="tt-queue"
-                  value={queue}
-                  onChange={(e) => setQueue(e.target.value)}
-                  placeholder={t('taskTypes.form.queuePlaceholder')}
-                  className="font-mono"
-                />
-              </div>
-
-              <div className="flex flex-col justify-end">
-                <div className="flex items-center justify-between rounded-md border px-3 py-2">
-                  <Label htmlFor="tt-delivery-enabled" className="cursor-pointer">
-                    {t('taskTypes.form.deliveryEnabled')}
-                  </Label>
-                  <Switch
-                    id="tt-delivery-enabled"
-                    checked={deliveryEnabled}
-                    onCheckedChange={setDeliveryEnabled}
-                  />
-                </div>
-              </div>
+            <div className="flex items-center justify-between rounded-md border px-3 py-2">
+              <Label htmlFor="event-type-enabled">{t('eventTypes.form.enabled')}</Label>
+              <Switch id="event-type-enabled" checked={enabled} onCheckedChange={setEnabled} />
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="tt-retention">{t('taskTypes.form.artifactRetentionSeconds')}</Label>
+                <Label htmlFor="tt-retention">{t('eventTypes.form.artifactRetentionSeconds')}</Label>
                 <Input
                   id="tt-retention"
                   type="number"
                   min={1}
                   value={retentionSeconds}
                   onChange={(e) => setRetentionSeconds(e.target.value)}
-                  placeholder={t('taskTypes.form.optionalPlaceholder')}
+                  placeholder={t('eventTypes.form.optionalPlaceholder')}
                 />
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="tt-timeout">{t('taskTypes.form.e2eTimeoutSeconds')}</Label>
+                <Label htmlFor="tt-timeout">{t('eventTypes.form.e2eTimeoutSeconds')}</Label>
                 <Input
                   id="tt-timeout"
                   type="number"
                   min={1}
                   value={e2eTimeoutSeconds}
                   onChange={(e) => setE2eTimeoutSeconds(e.target.value)}
-                  placeholder={t('taskTypes.form.optionalPlaceholder')}
+                  placeholder={t('eventTypes.form.optionalPlaceholder')}
                 />
               </div>
             </div>
 
             <RecipientRulesEditor
-              label={t('taskTypes.form.defaultServices')}
-              hint={t('taskTypes.form.defaultServicesHint')}
+              label={t('eventTypes.form.defaultServices')}
+              hint={t('eventTypes.form.defaultServicesHint')}
               allowHttp={false}
               rules={defaultServices}
               resetVersion={resetVersion}
@@ -339,7 +309,7 @@ export function TaskTypeDrawer({ open, onOpenChange, editingConfig }: TaskTypeDr
             />
 
             <RecipientRulesEditor
-              label={t('taskTypes.form.sharedGrants')}
+              label={t('eventTypes.form.sharedGrants')}
               allowHttp={true}
               rules={sharedGrants}
               resetVersion={resetVersion}
