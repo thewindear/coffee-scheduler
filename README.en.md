@@ -14,9 +14,9 @@ A high-throughput, pull-based asynchronous task scheduler built with Python, **R
 | **Priority & Delayed Queues** | `0–9` priority levels (FIFO within each level) plus `delay_seconds` and `run_at_ms` scheduling |
 | **Leases, Heartbeats & Anti-Split-Brain** | Monotonic `lease_generation` on every pull, `auto_renew` heartbeats, automatic lease reaping, and `409 Conflict` protection against stale ACKs |
 | **Exponential Backoff & DLQ** | Automatic retries with exponential backoff; exhausted or non-retryable tasks enter `DEAD` / DLQ for single or batch replay |
-| **Multi-Stage Result Delivery (ETL)** | Source task ACKs automatically dispatch downstream `processing` tasks to subscribers with step-level and source-level reruns |
-| **Multi-Tenant Scoped RBAC** | Service identities, rotatable credentials, and grants scoped by `business_id`, `queue`, and `task_type` |
-| **Zero-Restart Dynamic Config** | Hot-update queue defaults, pause/resume consumption, task type routing, and HTTP subscriptions |
+| **Multi-Stage Result Delivery (Task + Event)** | Supports autonomous event emission (`POST /api/v1/events`) and Worker ACK `emit_event`, fanning out to subscribers with multi-hop DAG tracing and step-level reruns |
+| **Multi-Tenant Scoped RBAC** | Service identities, rotatable credentials, and grants scoped by `business_id`, `queue`, and `event_type` |
+| **Zero-Restart Dynamic Config** | Hot-update queue defaults, pause/resume consumption, event type configs, and subscriptions (HTTP / Kafka) |
 | **Built-In Web Admin UI** | React 19 + TypeScript console in `web/`, served at `/` in single-container deployments with EN/ZH, timezone, and theme toggles |
 | **Observability** | Prometheus `/metrics` endpoint and `X-Request-ID` structured logging with strict secret/payload redaction |
 
@@ -73,9 +73,9 @@ Browse the complete handbook in [English Documentation Hub](docs/en/README.md) (
 | **07. Production Deployment & Operations** | [07-deployment-and-operations.md](docs/en/07-deployment-and-operations.md) | [07-deployment-and-operations.md](docs/zh/07-deployment-and-operations.md) |
 
 Additional resources:
-- End-to-end verification script: [scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)
+- Multi-hop autonomous collector & ETL example: [examples/feed_pipeline.py](examples/feed_pipeline.py) ([examples/README.md](examples/README.md))
 - Concurrency benchmark: [scripts/bench_local.py](scripts/bench_local.py)
-- Dual-subscriber document example: [examples/README.md](examples/README.md)
+- End-to-end verification script: [scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)
 
 ---
 

@@ -89,7 +89,7 @@ python -m app.admin issue ops
 
 ---
 
-## 5. Submit & Consume Your First `normal` Task
+## 5. Submit & Consume Your First Task
 
 ### Option A: Using `curl`
 

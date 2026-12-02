@@ -8,12 +8,12 @@ Welcome to the **Coffee Scheduler** documentation hub! This handbook takes you s
 
 | Chapter | Title | Audience | Key Topics |
 |---|---|---|---|
-| **01** | [Quickstart](./01-quickstart.md) | Everyone | Start Redis/MySQL, bootstrap services & tokens, submit and consume your first `normal` task, open the Web Admin UI |
-| **02** | [Architecture & Core Concepts](./02-architecture-and-concepts.md) | Everyone | Pull-based architecture, Redis hot-path + MySQL daily partitions, `task_kind` (`normal`/`source`/`processing`), lifecycle state machine, leases/retries/DLQ |
-| **03** | [Service Onboarding, Credentials & RBAC](./03-auth-and-rbac.md) | Architects / Admins | Service/Credential/Grant model, 11 scoped operations + admin role, CLI & Admin API, rotation & self-lockout protection, HTTPS & proxies |
-| **04** | [End-to-End Tutorial: Amazon Product Collection & ETL Pipeline](./04-tutorial-amazon-etl-pipeline.md) | Developers | `amz.collect.product` (10 concurrent collectors) → ACK auto-dispatch → `etl-amz` clean-and-load into SQLite, delivery tracing, failure recovery & reruns |
-| **05** | [Python Worker SDK & REST API Guide](./05-sdk-and-api-guide.md) | Developers | `SchedulerClient` & `Worker`, auto-renew, timeouts, 16KB receipt limit & external artifacts, complete REST API reference |
-| **06** | [Web Admin UI Guide](./06-web-admin-ui.md) | Operators / Admins | Overview, Task Center 4-tab drawer, DLQ batch retry, Queue pause/adopt, Workers monitor, Cron preview, Dynamic Task Types & Service RBAC |
+| **01** | [Quickstart](./01-quickstart.md) | Everyone | Start Redis/MySQL, bootstrap services & tokens, submit and consume your first task, open the Web Admin UI |
+| **02** | [Architecture & Core Concepts](./02-architecture-and-concepts.md) | Everyone | Pull-based architecture, Redis hot-path + MySQL daily partitions, unified `Task + Event` orthogonal model, lifecycle state machine, leases/retries/DLQ |
+| **03** | [Service Onboarding, Credentials & RBAC](./03-auth-and-rbac.md) | Architects / Admins | Service/Credential/Grant model, 12 scoped operations + admin role, CLI & Admin API, rotation & self-lockout protection, HTTPS & proxies |
+| **04** | [End-to-End Tutorial: Multi-Hop Collection & ETL Pipeline](./04-tutorial-amazon-etl-pipeline.md) | Developers | Autonomous event emission or task-triggered `emit_event` → multi-hop DAG fan-out, `trace_id` lineage, failure recovery & step reruns |
+| **05** | [Python Worker SDK & REST API Guide](./05-sdk-and-api-guide.md) | Developers | `SchedulerClient` (`emit_event` / `get_trace`) & `Worker` (`EmitEvent`), auto-renew, timeouts, 16KB receipt limit & external artifacts, complete REST API reference |
+| **06** | [Web Admin UI Guide](./06-web-admin-ui.md) | Operators / Admins | Overview, Task Center, Event Center & multi-hop trace timeline, step reruns, DLQ batch retry, Queue pause/adopt, Workers monitor, Cron preview, Event Types & Service RBAC |
 | **07** | [Production Deployment & Operations](./07-deployment-and-operations.md) | Ops / SRE | Decoupled API & Scheduler topology, multi-stage Docker build, full env var reference, benchmarking, Prometheus metrics, structured logging & FAQ |
 
 ## Quick Links

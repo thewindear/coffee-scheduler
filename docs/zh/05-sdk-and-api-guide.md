@@ -26,14 +26,17 @@ pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
 
 | 方法 | 说明 |
 |---|---|
-| `await client.submit(**fields)` | 提交普通任务（传 `queue`）或源任务（传 `task_type`） |
-| `await client.pull(queue, worker_id, batch_size=1)` | 拉取任务，返回 `list[Task]` |
+| `await client.submit_task(**fields)` | 向指定 `queue` 提交单个任务（兼容别名 `submit(...)`） |
+| `await client.submit_tasks_batch(tasks)` | 批量提交任务（最多 500 条） |
+| `await client.emit_event(event_type, summary=..., artifacts=..., ...)` | 自驱上报单条业务事件（`POST /api/v1/events`） |
+| `await client.emit_events_batch(events)` | 单事务批量上报事件（最多 500 条） |
+| `await client.pull(queue, worker_id, batch_size=1)` | 拉取任务，返回 `list[Task]`（含 `trace_id`、`trigger_event_id`、`depth`、`step`、`artifacts`） |
 | `await client.heartbeat(task, worker_id, extend_seconds=None)` | 续租并更新 `lease_expire_at_ms` |
-| `await client.ack(task, worker_id, summary=..., artifacts=..., extra=..., processing_result=..., duration_ms=..., attempts=3)` | 提交完成回执，内置瞬时网络/5xx 自动重试 |
+| `await client.ack(task, worker_id, receipt=..., emit_event=..., duration_ms=..., attempts=3)` | 提交完成回执（并可选顺带发射下游事件），内置瞬时网络/5xx 自动重试 |
 | `await client.nack(task, worker_id, error_code=..., error_message=..., retryable=True)` | 上报任务失败 |
-| `await client.deliveries(task_id)` / `await client.artifacts(task_id)` | 查询源任务派发链路与产物引用 |
-| `await client.rerun_delivery(task_id, recipient_service, step, idempotency_key=...)` | 复用已保存结果补跑下游单步 |
-| `await client.rerun(task_id, **fields)` | 创建关联的源任务重新执行 |
+| `await client.get_event(event_id)` / `await client.get_event_deliveries(event_id)` | 查询事件详情与下游派发记录 |
+| `await client.get_trace(trace_id)` | 查询同 `trace_id` 下的多跳事件与任务血缘 |
+| `await client.rerun_delivery(event_id, recipient_service, step, idempotency_key=...)` | 复用已保存事件结果补跑下游单步 |
 
 ---
 
@@ -57,7 +60,7 @@ worker = Worker(
 ### 生产环境建议
 1. **业务异常区分是否可重试**：在 Handler 中抛出 `JobError("RATE_LIMITED", "429", retryable=True)` 或 `JobError("INVALID_ASIN", "404", retryable=False)`，SDK 会自动将其转为对应参数的 NACK。
 2. **回执瘦身（16KB 上限）**：`MAX_RECEIPT_BYTES` 默认为 `16384`（16KB），超出将返回 `413`。请将大文件（HTML、Parquet、JSON 快照）写入 OSS/S3 后，在 `artifacts` 中仅传递 URI 与元数据，在 `summary` 中仅传结构化摘要。
-3. **下游业务库幂等写入**：对于 `processing` 任务，务必以 `task.task_id` 或 `(task.source_task_id, task.completion_id, task.step)` 做数据库唯一键幂等，写入提交后再让 `Worker` 执行 ACK。
+3. **下游业务库幂等写入**：对于订阅派发的下游任务，务必以 `task.task_id`（或 `task.trigger_event_id + task.step`）做数据库唯一键幂等，写入提交后再让 `Worker` 执行 ACK；中间层 Handler 可返回 `EmitEvent(...)` 在同一 ACK 事务内发射下一跳事件。
 4. **租约丢失自动取消**：当心跳返回 `403` / `404` / `409` 时，`Worker` 会立即取消当前 Handler 协程并放弃提交回执，避免脑裂。
 
 ---
@@ -77,15 +80,19 @@ worker = Worker(
 | `GET` | `/api/v1/tasks/{task_id}` | 查询任务详情与回执 |
 | `POST` | `/api/v1/tasks/{task_id}/retry` | 手动重试单个任务 |
 
-### 结果派发与补跑
+### 事件、派发与链路追踪
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/api/v1/tasks/{task_id}/deliveries` | 查询源任务的投递链路 |
-| `GET` | `/api/v1/tasks/{task_id}/artifacts` | 查询源任务的产物引用 |
-| `POST` | `/api/v1/tasks/{task_id}/deliveries/{recipient_service}/{step}/rerun` | 用已保存结果补跑下游步骤 |
-| `POST` | `/api/v1/tasks/{task_id}/rerun` | 重新执行源任务 |
+| `POST` | `/api/v1/events` | 自驱上报单条事件（支持 `idempotency_key` 幂等） |
+| `POST` | `/api/v1/events/batch` | 单事务批量上报事件（最多 500 条） |
+| `GET` | `/api/v1/events` | 游标分页查询事件列表 |
+| `GET` | `/api/v1/events/{event_id}` | 查询事件详情 |
+| `GET` | `/api/v1/events/{event_id}/deliveries` | 查询事件的下游派发链路 |
+| `GET` | `/api/v1/events/{event_id}/artifacts` | 查询事件的产物引用 |
+| `POST` | `/api/v1/events/{event_id}/deliveries/{recipient_service}/{step}/rerun` | 用已保存事件结果补跑下游单步 |
+| `GET` | `/api/v1/traces/{trace_id}` | 查询同 `trace_id` 的多跳事件与任务血缘 |
 | `GET` | `/api/v1/deliveries/stats` | 结果投递与处理统计 |
-| `GET` | `/api/v1/deliveries/backlog` | 源任务、待派发与处理任务积压 |
+| `GET` | `/api/v1/deliveries/backlog` | 待派发与下游处理任务积压 |
 
 ### 死信、监控与 Cron
 | 方法 | 路径 | 说明 |
@@ -100,8 +107,8 @@ worker = Worker(
 |---|---|---|
 | `GET` | `/api/v1/admin/workers` | 查询近期活跃 Worker |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/queues` | 队列注册/纳管、默认参数、暂停/恢复与安全删除 |
-| `GET/PUT/DELETE` | `/api/v1/admin/task-types` | 动态任务类型路由配置 |
-| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | 下游 HTTP 结果订阅管理 |
+| `GET/PUT/DELETE` | `/api/v1/admin/event-types` | 动态事件类型配置（无队列绑定） |
+| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | 下游结果订阅管理（HTTP / Kafka） |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/services` | 服务身份、凭证签发/吊销与操作授权 |
 
 ---

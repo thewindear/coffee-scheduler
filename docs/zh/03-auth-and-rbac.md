@@ -11,7 +11,7 @@ Coffee Scheduler 内置基于服务身份的多租户权限体系，所有业务
 ```mermaid
 flowchart LR
     S["ServiceIdentity（服务身份）<br/>service_name, business_id, administrator"] --> C["ServiceCredential（凭证）<br/>credential_id, token_hash, revoked"]
-    S --> G["ServiceGrant（操作授权）<br/>operation, business_id, queue, task_type"]
+    S --> G["ServiceGrant（操作授权）<br/>operation, business_id, queue, event_type"]
 ```
 
 - **ServiceIdentity（服务身份）**：代表一个独立微服务或运维账号（如 `amz-dispatcher`、`collect-amz`、`etl-amz`、`ops`）。可绑定默认 `business_id`，也可标记为 `administrator=true`。
@@ -24,18 +24,19 @@ flowchart LR
 
 | 操作（`operation`） | 说明 | 支持作用域 |
 |---|---|---|
-| `submit` | 提交普通任务或源任务 | `business_id`、`queue`、`task_type` |
-| `pull` | 从队列拉取任务、续租（heartbeat）、ACK、NACK | `business_id`、`queue`、`task_type` |
-| `task_read` | 查询任务详情、任务列表、投递链路与产物 | `business_id`、`queue`、`task_type` |
-| `task_retry` | 手动重试单个死信/失败任务（需同时具备 `task_read`） | `business_id`、`queue`、`task_type` |
-| `task_rerun` | 重跑源任务或补跑下游步骤（需同时具备 `task_read`） | `business_id`、`queue`、`task_type` |
+| `submit` | 向队列提交任务 | `business_id`、`queue` |
+| `event_emit` | 直接上报事件或在任务 ACK 时发射下游事件 | `business_id`、`event_type` |
+| `pull` | 从队列拉取任务、续租（heartbeat）、ACK、NACK | `business_id`、`queue` |
+| `task_read` | 查询任务详情、任务列表、事件/链路（Trace）与产物 | `business_id`、`queue`、`event_type` |
+| `task_retry` | 手动重试单个死信/失败任务（需同时具备 `task_read`） | `business_id`、`queue` |
+| `task_rerun` | 按事件单步补跑下游投递（需同时具备 `task_read`） | `business_id`、`queue`、`event_type` |
 | `dlq_read` | 查看队列死信列表 | `business_id`、`queue` |
 | `dlq_retry` | 批量重跑死信队列任务 | `business_id`、`queue` |
 | `monitor` | 查看队列水位、投递统计与积压 | `business_id`、`queue` |
 | `metrics` | 访问 `/metrics` Prometheus 指标端点 | 全局 |
 | `cron_read` | 查看 Cron 定时规则 | `business_id`、`queue` |
 | `cron_manage` | 创建、更新、删除 Cron 规则（同时校验目标队列的 `submit` 权限） | `business_id`、`queue` |
-| `administrator`（角色标志） | 全局管理权限：服务/凭证/授权管理、队列管理、动态任务类型、订阅管理、Worker 在线查询 | 全局 |
+| `administrator`（角色标志） | 全局管理权限：服务/凭证/授权管理、队列管理、事件类型配置、订阅管理、Worker 在线查询 | 全局 |
 
 ---
 

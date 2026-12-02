@@ -11,12 +11,12 @@ Coffee Scheduler enforces multi-tenant RBAC across all business, admin, and `/me
 ```mermaid
 flowchart LR
     S["ServiceIdentity<br/>service_name, business_id, administrator"] --> C["ServiceCredential<br/>credential_id, token_hash, revoked"]
-    S --> G["ServiceGrant<br/>operation, business_id, queue, task_type"]
+    S --> G["ServiceGrant<br/>operation, business_id, queue, event_type"]
 ```
 
 - **ServiceIdentity**: Represents a microservice or operator account (e.g., `amz-dispatcher`, `collect-amz`, `etl-amz`, `ops`). May have a default `business_id` and `administrator=true`.
 - **ServiceCredential**: A service can hold multiple active credentials for **zero-downtime rotation**. Plaintext tokens are shown only once at `issue`/`rotate` time; only hashes are stored.
-- **ServiceGrant**: Authorizes an `operation` scoped by `business_id`, `queue`, and/or `task_type`. Omitting a scope field (`""`) matches all values in that dimension.
+- **ServiceGrant**: Authorizes an `operation` scoped by `business_id`, `queue`, and/or `event_type`. Omitting a scope field (`""`) matches all values in that dimension.
 
 ---
 
@@ -24,18 +24,19 @@ flowchart LR
 
 | Operation | Description | Supported Scopes |
 |---|---|---|
-| `submit` | Submit `normal` or `source` tasks | `business_id`, `queue`, `task_type` |
-| `pull` | Pull tasks, send heartbeats, ACK, and NACK | `business_id`, `queue`, `task_type` |
-| `task_read` | Read task details, lists, deliveries, and artifacts | `business_id`, `queue`, `task_type` |
-| `task_retry` | Manually retry a single failed/dead task (also requires `task_read`) | `business_id`, `queue`, `task_type` |
-| `task_rerun` | Rerun a source task or a delivery step (also requires `task_read`) | `business_id`, `queue`, `task_type` |
+| `submit` | Submit tasks to a queue | `business_id`, `queue` |
+| `event_emit` | Emit events autonomously or via `emit_event` on task ACK | `business_id`, `event_type` |
+| `pull` | Pull tasks, send heartbeats, ACK, and NACK | `business_id`, `queue` |
+| `task_read` | Read task details, lists, events, traces, deliveries, and artifacts | `business_id`, `queue`, `event_type` |
+| `task_retry` | Manually retry a single failed/dead task (also requires `task_read`) | `business_id`, `queue` |
+| `task_rerun` | Rerun a downstream delivery step for an event (also requires `task_read`) | `business_id`, `queue`, `event_type` |
 | `dlq_read` | Inspect dead-letter queue entries | `business_id`, `queue` |
 | `dlq_retry` | Batch retry dead-letter queue entries | `business_id`, `queue` |
 | `monitor` | Read queue stats, delivery stats, and backlog | `business_id`, `queue` |
 | `metrics` | Access `/metrics` Prometheus endpoint | Global |
 | `cron_read` | List and inspect Cron rules | `business_id`, `queue` |
 | `cron_manage` | Create, update, delete Cron rules (also checks `submit` on target queue) | `business_id`, `queue` |
-| `administrator` (flag) | Full admin access: services/credentials/grants, queues, dynamic task types, subscriptions, active workers | Global |
+| `administrator` (flag) | Full admin access: services/credentials/grants, queues, event types, subscriptions, active workers | Global |
 
 ---
 

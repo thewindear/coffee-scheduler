@@ -2,7 +2,7 @@
 
 # 02. 核心概念与架构
 
-本章介绍 Coffee Scheduler 的系统架构、双存储设计、`task_kind` 任务分类、生命周期状态机以及保证高可靠调度的核心机制。
+本章介绍 Coffee Scheduler 的系统架构、双存储设计、统一 `Task + Event` 正交模型、生命周期状态机以及保证高可靠调度的核心机制。
 
 ---
 
@@ -13,14 +13,15 @@ Coffee Scheduler 采用 **Pull（拉取）模式**：调度器不主动向 Worke
 ```mermaid
 flowchart LR
     P["业务生产端 / Cron"] -->|"POST /api/v1/tasks"| API["FastAPI 无状态网关"]
-    W["Worker 集群（Pull / Heartbeat / ACK / NACK）"] <-->|"HTTP + Bearer Token"| API
+    C["自驱采集端"] -->|"POST /api/v1/events(/batch)"| API
+    W["Worker 集群（Pull / Heartbeat / ACK+emit_event / NACK）"] <-->|"HTTP + Bearer Token"| API
     API <-->|"Lua 原子脚本（热路径）"| R["Redis（Delay / Ready / Lease / DLQ）"]
-    API <-->|"强同步 / 异步刷盘"| M["MySQL（按天 RANGE 分区 + 配置表）"]
+    API <-->|"强同步 / 异步刷盘"| M["MySQL（按天 RANGE 分区 + 事件/订阅表）"]
     S["Scheduler Engine"] -->|"Delay Pump（到期搬运）"| R
     S -->|"Lease Reaper（过期租约回收）"| R
     S -->|"Cron Scanner（定时生成）"| R
     S -->|"Async Flusher（批量刷盘）"| M
-    S -->|"Result Delivery（结果派发）"| M
+    S -->|"Delivery Dispatcher（事件订阅派发）"| M
 ```
 
 ### 为什么是 Redis + MySQL 双存储？
@@ -42,21 +43,19 @@ flowchart LR
 
 ---
 
-## 2. 三种任务类型：`normal`、`source`、`processing`
+## 2. 统一 `Task + Event` 正交模型
 
-Coffee Scheduler 通过 `task_kind` 区分任务所处的业务模式：
+Coffee Scheduler 将**任务执行调度（Task）**与**业务结果传播（Event）**彻底解耦为正交的两层，不再区分 `normal` / `source` / `processing`：
 
-| 维度 | `normal`（普通任务） | `source`（源任务） | `processing`（下游处理任务） |
-|---|---|---|---|
-| **提交方式** | `POST /api/v1/tasks` 传 **`queue`** | `POST /api/v1/tasks` 传 **`task_type`**（需启用结果派发） | **不由业务方提交**；当 `source` 任务 ACK 时由调度器自动派发 |
-| **典型场景** | 独立异步任务（发邮件、单次抓取） | 上游采集/计算任务（如 `amz.collect.product`） | 下游清洗/入库/通知任务（如 `etl-amz` 的 `clean-and-load`） |
-| **Payload** | 业务自定义 JSON | 业务原始输入（如 ASIN、URL） | 自动封装上游 ACK 的 `summary`、`artifacts`、`step`、`source_task_id`、`completion_id` |
-| **ACK 产出** | 可选 `summary` / `artifacts` | 提交 `summary` + `artifacts`，触发下游派发并返回 `dispatch_count` | 提交 `processing_result`（下游处理回执），不再继续派发 |
-| **持久策略** | 走 `Async Flusher` 异步批量刷盘 | 关键状态同步写入 MySQL，支持链路追踪 | 关键状态同步写入 MySQL，关联 `source_task_id` 与 `completion_id` |
-| **补跑方式** | `POST /tasks/{id}/retry`（死信重试） | `POST /tasks/{id}/rerun`（重跑整条源任务） | `POST /tasks/{source_id}/deliveries/{svc}/{step}/rerun`（复用已存结果补跑单步） |
+| 概念 | 职责与核心字段 | 创建与触发方式 |
+|---|---|---|
+| **Task（`task_records`）** | 统一的可执行任务单元，共享同一套生命周期（`enqueue -> pull -> heartbeat -> ack/nack`、重试、DLQ、租约代次）。携带血缘字段 `trace_id`、`trigger_event_id`、`depth`、`step`、`recipient_service` | 1. 业务通过 `POST /api/v1/tasks` 直接向指定 `queue` 提交<br/>2. 调度器在收到事件后按订阅自动派发到下游 `target_queue` |
+| **Event（`event_records`）** | 不可变的业务产出事件，记录 `event_id`、`event_type`、`business_id`、`trace_id`、`parent_event_id`、`source_task_id`、`depth`、`summary`、`artifacts`、`extra` 与 `idempotency_key` | 1. **自驱直接上报**：`POST /api/v1/events` 或 `POST /api/v1/events/batch`（单次最多 500 条）<br/>2. **任务 ACK 顺带发射**：`POST /api/v1/tasks/{task_id}/ack` 携带可选 `emit_event` |
+| **EventTypeConfig（`event_type_configs`）** | 以 `(business_id, event_type)` 为主键配置事件策略（`enabled`、`artifact_retention_seconds`、`e2e_timeout_seconds`、`default_services`、`shared_grants`），**不强制绑定队列** | 通过 `/api/v1/admin/event-types` 或 `python -m app.admin upsert-event-type` 热更新 |
+| **EventSubscription（`event_subscriptions`）** | 定义 `(business_id, event_type, recipient_service, step)` 的下游路由，支持派发到目标队列 `target_queue` 或 Kafka `kafka_topic` | 通过 `/api/v1/admin/subscriptions` 或 `python -m app.admin open-subscription` 热更新 |
 
-> [!IMPORTANT]
-> 提交任务时，`queue` 与 `task_type` **必须二选一**，同时传入会被校验拦截（422）。
+> [!TIP]
+> **原生多层 DAG 与防环保护**：任何队列中的任务在 ACK 时都可以再次发射新事件（继承 `trace_id`、`parent_event_id = task.trigger_event_id`、`depth = task.depth + 1`），从而自然串联多层流水线；系统通过 `MAX_EVENT_DEPTH`（默认 `8`）强制拦截环路死循环。下游单步失败时，可通过 `POST /api/v1/events/{event_id}/deliveries/{recipient_service}/{step}/rerun` 复用已存事件摘要与产物直接补跑。
 
 ---
 

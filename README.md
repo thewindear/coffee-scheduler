@@ -14,9 +14,9 @@
 | **优先级 & 延迟队列** | 支持 `0–9` 级优先级（同级 FIFO），支持 `delay_seconds` 与 `run_at_ms` 精确定时 |
 | **租约、心跳 & 防脑裂** | 每次领取签发递增 `lease_generation`，支持 `auto_renew` 续租，过期自动回收且拦截旧代次提交（`409`） |
 | **自动重试 & 死信队列** | 指数退避重试，超限或显式拒绝进入 `DEAD` 死信队列（DLQ），支持单条与批量重跑 |
-| **多级结果派发（ETL / 订阅）** | 上游 `source` 任务 ACK 后自动派发下游 `processing` 任务，支持多订阅方、单步补跑与源任务重跑 |
-| **多租户细粒度 RBAC** | 基于服务身份、可轮换凭证与作用域授权（`business_id` / `queue` / `task_type`） |
-| **动态配置无需重启** | 队列参数、暂停/恢复消费、任务类型路由与下游订阅均可热更新 |
+| **多级结果派发（Task + Event）** | 支持自驱上报事件（`POST /api/v1/events`）与 Worker ACK 顺带发射事件（`emit_event`），按订阅扇出下游任务并原生支持多层 DAG 串联与单步补跑 |
+| **多租户细粒度 RBAC** | 基于服务身份、可轮换凭证与作用域授权（`business_id` / `queue` / `event_type`） |
+| **动态配置无需重启** | 队列参数、暂停/恢复消费、事件类型配置与下游订阅（HTTP / Kafka）均可热更新 |
 | **内置 Web 管理后台** | `web/` 提供 React 19 + TS 管理台，单容器 `/` 托管，支持中英双语、时区与主题切换 |
 | **可观测性** | 内置 `/metrics` Prometheus 指标与 `X-Request-ID` 结构化脱敏日志 |
 
@@ -73,9 +73,9 @@ REQUIRE_HTTPS=false uvicorn app.main:app --no-proxy-headers --reload --host 127.
 | **07. 生产部署与运维排障** | [07-deployment-and-operations.md](docs/zh/07-deployment-and-operations.md) | [07-deployment-and-operations.md](docs/en/07-deployment-and-operations.md) |
 
 其他资源：
-- 全功能端到端实测脚本：[scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)
+- 多层自驱采集与 ETL 示例：[examples/feed_pipeline.py](examples/feed_pipeline.py)（说明：[examples/README.md](examples/README.md)）
 - 并发压测脚本：[scripts/bench_local.py](scripts/bench_local.py)
-- 文档检查双订阅示例：[examples/README.md](examples/README.md)
+- 全功能端到端实测脚本：[scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)
 
 ---
 

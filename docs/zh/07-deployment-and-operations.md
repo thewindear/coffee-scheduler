@@ -92,7 +92,7 @@ python -m scripts.bench_local --real --tasks 5000 --producers 16 --workers 16
 | 现象 / 状态码 | 常见原因 | 排查与解决方法 |
 |---|---|---|
 | `401 Unauthorized` | Token 错误、被吊销，或未携带 `Bearer ` 前缀 | 用管理员 Token 查 `GET /api/v1/admin/services/{name}/credentials` 确认凭证未 `revoked` |
-| `403 Forbidden` | 缺少对应 `operation` 或作用域（`business_id`/`queue`/`task_type`）不匹配；或 HTTP 访问了开启 `REQUIRE_HTTPS=true` 的服务 | 检查授权；若经反代终止 TLS，确认 `TRUSTED_PROXY_IPS` 与 `--no-proxy-headers` 已配置 |
+| `403 Forbidden` | 缺少对应 `operation` 或作用域（`business_id`/`queue`/`event_type`）不匹配；或 HTTP 访问了开启 `REQUIRE_HTTPS=true` 的服务 | 检查授权；若经反代终止 TLS，确认 `TRUSTED_PROXY_IPS` 与 `--no-proxy-headers` 已配置 |
 | `409 Conflict`（ACK 时） | 租约已过期被 Lease Reaper 回收并由其他 Worker 重新领取，`lease_generation` 已递增 | 属于正常防脑裂保护：增大 `lease_seconds` 或开启 SDK `auto_renew=True` |
 | `413 Payload Too Large`（ACK 时） | 回执体超过 `MAX_RECEIPT_BYTES`（默认 16KB） | 将大结果存到 OSS/S3，`artifacts` 只传 URI，`summary` 只保留关键指标 |
 | Worker `pull` 一直返回空 `[]` | 队列处于 `paused=true` 状态，或任务仍在 `DELAYED` 等待到期 | 检查 `GET /api/v1/admin/queues/{queue}` 的 `paused` 状态，必要时 `PATCH` 恢复消费 |

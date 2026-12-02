@@ -2,7 +2,7 @@
 
 # 02. Architecture & Core Concepts
 
-This chapter explains Coffee Scheduler's pull-based architecture, dual-store design, `task_kind` semantics, task lifecycle state machine, and reliability guarantees.
+This chapter explains Coffee Scheduler's pull-based architecture, dual-store design, unified `Task + Event` orthogonal model, task lifecycle state machine, and reliability guarantees.
 
 ---
 
@@ -13,14 +13,15 @@ Coffee Scheduler uses a **Pull model**: instead of pushing HTTP webhooks to work
 ```mermaid
 flowchart LR
     P["Producers / Cron"] -->|"POST /api/v1/tasks"| API["Stateless FastAPI Gateway"]
-    W["Worker Pool (Pull / Heartbeat / ACK / NACK)"] <-->|"HTTP + Bearer Token"| API
+    C["Autonomous Producers"] -->|"POST /api/v1/events(/batch)"| API
+    W["Worker Pool (Pull / Heartbeat / ACK+emit_event / NACK)"] <-->|"HTTP + Bearer Token"| API
     API <-->|"Atomic Lua Scripts (Hot Path)"| R["Redis (Delay / Ready / Lease / DLQ)"]
-    API <-->|"Sync / Async Flush"| M["MySQL (Daily RANGE Partitions + Configs)"]
+    API <-->|"Sync / Async Flush"| M["MySQL (Daily RANGE Partitions + Events/Subscriptions)"]
     S["Scheduler Engine"] -->|"Delay Pump"| R
     S -->|"Lease Reaper"| R
     S -->|"Cron Scanner"| R
     S -->|"Async Flusher"| M
-    S -->|"Result Delivery"| M
+    S -->|"Delivery Dispatcher"| M
 ```
 
 ### Why Redis + MySQL?
@@ -42,19 +43,19 @@ flowchart LR
 
 ---
 
-## 2. Three Task Kinds: `normal`, `source`, `processing`
+## 2. Unified `Task + Event` Orthogonal Model
 
-| Dimension | `normal` | `source` | `processing` |
-|---|---|---|---|
-| **How Created** | `POST /api/v1/tasks` with **`queue`** | `POST /api/v1/tasks` with **`task_type`** (delivery enabled) | **Automatically dispatched** by the scheduler when a `source` task ACKs |
-| **Typical Use Case** | Standalone async jobs (emails, one-off crawls) | Upstream collection/compute jobs (e.g., `amz.collect.product`) | Downstream ETL/load/notification jobs (e.g., `etl-amz` `clean-and-load`) |
-| **Payload** | User-defined JSON | Raw upstream input (e.g., ASIN, URL) | Auto-wrapped upstream ACK output: `summary`, `artifacts`, `step`, `source_task_id`, `completion_id` |
-| **ACK Output** | Optional `summary` / `artifacts` | `summary` + `artifacts`, triggers downstream dispatch (`dispatch_count`) | `processing_result` receipt; does not fan out further |
-| **Persistence** | Batched via `Async Flusher` | Synced to MySQL at key transitions for lineage tracking | Synced to MySQL, linked via `source_task_id` & `completion_id` |
-| **Rerun / Retry** | `POST /tasks/{id}/retry` (from DLQ) | `POST /tasks/{id}/rerun` (re-executes upstream source task) | `POST /tasks/{source_id}/deliveries/{svc}/{step}/rerun` (replays saved result without re-scraping) |
+Coffee Scheduler decouples **task execution scheduling (`Task`)** from **business result propagation (`Event`)** into two orthogonal primitives, eliminating the legacy `normal` / `source` / `processing` split:
 
-> [!IMPORTANT]
-> When submitting a task, provide **either** `queue` **or** `task_type` — never both (`422` validation error).
+| Concept | Responsibility & Key Fields | How It Is Created |
+|---|---|---|
+| **Task (`task_records`)** | Unified executable unit sharing one lifecycle (`enqueue -> pull -> heartbeat -> ack/nack`, retries, DLQ, `lease_generation`). Carries lineage fields `trace_id`, `trigger_event_id`, `depth`, `step`, `recipient_service` | 1. Submitted directly to a `queue` via `POST /api/v1/tasks`<br/>2. Dispatched by the scheduler to a subscriber's `target_queue` when an event is emitted |
+| **Event (`event_records`)** | Immutable business output event recording `event_id`, `event_type`, `business_id`, `trace_id`, `parent_event_id`, `source_task_id`, `depth`, `summary`, `artifacts`, `extra`, and `idempotency_key` | 1. **Autonomous emission**: `POST /api/v1/events` or `POST /api/v1/events/batch` (up to 500 per transaction)<br/>2. **Task ACK emission**: `POST /api/v1/tasks/{task_id}/ack` with optional `emit_event` |
+| **EventTypeConfig (`event_type_configs`)** | Keyed by `(business_id, event_type)` with `enabled`, `artifact_retention_seconds`, `e2e_timeout_seconds`, `default_services`, and `shared_grants` — **no queue binding required** | Hot-updated via `/api/v1/admin/event-types` or `python -m app.admin upsert-event-type` |
+| **EventSubscription (`event_subscriptions`)** | Routes `(business_id, event_type, recipient_service, step)` to `target_queue` or Kafka `kafka_topic` | Hot-updated via `/api/v1/admin/subscriptions` or `python -m app.admin open-subscription` |
+
+> [!TIP]
+> **Multi-Hop DAG & Loop Guard**: Any worker ACKing a task can emit a downstream event (inheriting `trace_id`, `parent_event_id = task.trigger_event_id`, `depth = task.depth + 1`), natively supporting arbitrary multi-hop pipelines while enforcing `MAX_EVENT_DEPTH` (default `8`) to prevent cycles. Individual downstream steps can be replayed via `POST /api/v1/events/{event_id}/deliveries/{recipient_service}/{step}/rerun` using persisted `summary` and `artifacts`.
 
 ---
 

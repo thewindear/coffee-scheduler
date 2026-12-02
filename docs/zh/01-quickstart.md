@@ -89,7 +89,7 @@ python -m app.admin issue ops
 
 ---
 
-## 5. 提交并消费第一个 `normal` 任务
+## 5. 提交并消费第一个任务
 
 下面分别展示 **HTTP/curl** 与 **Python Worker SDK** 两种方式。
 
@@ -116,9 +116,8 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/tasks \
   "queue": "crawl",
   "status": "READY",
   "deduplicated": false,
-  "task_kind": "normal",
   "business_id": null,
-  "task_type": null
+  "trace_id": null
 }
 ```
 

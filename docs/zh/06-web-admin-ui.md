@@ -19,13 +19,14 @@ Coffee Scheduler 在 `web/` 目录内置了基于 `React 19 + TypeScript + Vite 
 | 页面路由 | 模块名称 | 核心能力 |
 |---|---|---|
 | `/` | **总览 Dashboard** | 队列总水位、任务成功/失败分布、投递积压与活跃 Worker 概览 |
-| `/tasks` | **任务中心** | 按 `queue` / `status` / `worker_id` / `business_id` / `task_type` / 时间范围多维筛选与游标分页；支持手动提交任务；点击任务打开 **4 标签抽屉**（详情 Payload、执行回执 Receipt、产物 Artifacts、派发链路 Deliveries），支持单步补跑与源任务重跑 |
+| `/tasks` | **任务中心** | 按 `queue` / `status` / `worker_id` / `business_id` / `trace_id` / 时间范围多维筛选与游标分页；支持按队列手动提交任务；点击任务打开详情抽屉查看 Payload、执行回执 Receipt、`trace_id` / `trigger_event_id` / `depth` 与多跳链路时间线 |
+| `/events` | **事件中心** | 浏览自驱上报与任务 ACK 发射的事件列表；支持手动发射测试事件；打开事件详情抽屉查看 `summary`、`artifacts`、下游 `deliveries` 状态并一键执行单步补跑 |
 | `/dlq` | **死信队列** | 浏览各队列中的 `DEAD` 任务详情，支持多选或一键批量重跑 |
 | `/queues` | **队列管理与监控** | 查看所有已注册队列与**未纳管活跃队列**的实时水位（Ready / Running / DLQ / Workers）；管理员支持新建或一键纳管队列、配置 `default_max_retries` 与 `default_lease_seconds`、一键暂停/恢复消费、以及安全删除（存在积压或配置引用时返回 `409` 拦截） |
 | `/workers` | **Worker 监控** | 按服务与队列查看近期活跃 Worker 实例、上次心跳 IP 与在线窗口 |
 | `/cron-jobs` | **Cron 定时任务** | 创建/编辑/启停 Cron 规则，支持**实时语义解析**与**未来 5 次触发时间预览** |
-| `/admin/task-types` | **动态任务类型配置** | 动态增删改 `business_id + task_type` 与目标队列映射、开关结果派发、配置 `default_services`（如 Kafka 默认接收方）与 `shared_grants`，无需重启服务 |
-| `/admin/subscriptions` | **结果订阅管理** | 开通下游 HTTP 结果订阅、查看绑定状态，支持一键停用或恢复 |
+| `/admin/event-types` | **事件类型配置** | 动态增删改 `business_id + event_type`（无需绑定采集队列），配置产物保留时间、`e2e_timeout_seconds`、`default_services` 与 `shared_grants`，无需重启服务 |
+| `/admin/subscriptions` | **结果订阅管理** | 围绕 `event_type` 开通下游 HTTP / Kafka 订阅、查看绑定状态，支持一键停用或恢复 |
 | `/admin/services` | **服务与权限管理** | 创建/删除服务、分配 `business_id` 与管理员角色、签发/轮换凭证（一次性明文复制提示）、吊销旧凭证及增删 `Grant` 授权（含防自锁与最后管理员保护） |
 
 ---
