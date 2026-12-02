@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import random
 import sqlite3
 import subprocess
@@ -719,7 +718,7 @@ async def run_all(base_url: str, admin_token: str | None, etl_db: Path) -> None:
                 active_wids = {item["worker_id"] for item in w_resp.json()["workers"]}
                 expected_wids = {f"collect-amz-w{i:02d}" for i in range(1, 11)}
                 assert expected_wids.issubset(active_wids), f"Missing workers: {expected_wids - active_wids}"
-                log_step(f"GET /api/v1/admin/workers shows all 10 collect-amz workers active")
+                log_step("GET /api/v1/admin/workers shows all 10 collect-amz workers active")
 
                 # Verify deliveries & artifacts for sample source task
                 d_resp = await dispatcher_http.get(f"/api/v1/tasks/{sample_source_id}/deliveries")
@@ -789,7 +788,7 @@ async def run_all(base_url: str, admin_token: str | None, etl_db: Path) -> None:
                 log_step("Lease reaper & stale generation 409 verified")
 
                 # 5b. Retryable NACK
-                nack_sub = await disp_sdk.submit(
+                await disp_sdk.submit(
                     task_type=TASK_TYPE,
                     payload={"asin": f"B0NACK{run_id}", "title": "Nack Retry Test"},
                 )
@@ -929,7 +928,7 @@ async def run_all(base_url: str, admin_token: str | None, etl_db: Path) -> None:
                     json={"enabled": False},
                 )
                 assert sub_off.status_code == 200 and sub_off.json()["enabled"] is False
-                no_disp_sub = await disp_sdk.submit(
+                await disp_sdk.submit(
                     task_type=TASK_TYPE,
                     payload={"asin": f"B0NOSUB{run_id}", "title": "No Sub Test"},
                 )
