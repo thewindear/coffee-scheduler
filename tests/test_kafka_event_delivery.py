@@ -680,3 +680,186 @@ async def test_event_type_kafka_partitions_and_online_expansion(kafka_bundle):
     )
     assert r_default_sub.status_code == 201
     assert kafka_client.topic_partitions["cs.events.biz-p.order.shipped"] == 3
+
+
+@pytest.fixture
+async def manual_kafka_bundle(tmp_path):
+    enc_key = Fernet.generate_key().decode("utf-8")
+    settings = Settings(
+        app_env="test",
+        require_https=False,
+        embedded_scheduler=False,
+        mysql_dsn=f"sqlite+aiosqlite:///{tmp_path / 'manual_kafka.sqlite3'}",
+        delay_shard_count=4,
+        flusher_batch_size=50,
+        flusher_flush_interval_ms=20,
+        retry_base_delay_ms=10,
+        max_receipt_bytes=16384,
+        kafka_enabled=True,
+        kafka_auto_create_topics=False,
+        kafka_default_partitions=3,
+        kafka_default_replication_factor=1,
+        kafka_config_encryption_key=enc_key,
+    )
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    engine = create_async_engine(settings.mysql_dsn)
+    kafka_client = InMemoryKafkaClient()
+    app = create_app(
+        settings=settings,
+        redis_client=fake_redis,
+        db_engine=engine,
+        kafka_client=kafka_client,
+    )
+    async with app.router.lifespan_context(app):
+        _, admin_headers = await seed_service(app, "test-admin", administrator=True)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test", headers=admin_headers
+        ) as client:
+            yield app, client, kafka_client, settings
+
+    await fake_redis.aclose()
+    await engine.dispose()
+
+
+async def test_auth_me_exposes_kafka_topic_management_config(kafka_bundle, manual_kafka_bundle):
+    _, auto_client, _, _ = kafka_bundle
+    r_auto = await auto_client.get("/api/v1/auth/me")
+    assert r_auto.status_code == 200
+    assert r_auto.json()["kafka_enabled"] is True
+    assert r_auto.json()["kafka_auto_create_topics"] is True
+    assert r_auto.json()["kafka_default_partitions"] == 3
+
+    _, manual_client, _, _ = manual_kafka_bundle
+    r_manual = await manual_client.get("/api/v1/auth/me")
+    assert r_manual.status_code == 200
+    assert r_manual.json()["kafka_enabled"] is True
+    assert r_manual.json()["kafka_auto_create_topics"] is False
+    assert r_manual.json()["kafka_default_partitions"] == 3
+
+
+async def test_manual_topic_mode_subscription_creation(manual_kafka_bundle):
+    app, client, kafka_client, _ = manual_kafka_bundle
+    await seed_service(app, "svc-m", administrator=False)
+
+    # Pure queue event type can be created without touching Kafka
+    r_et = await client.put("/api/v1/admin/event-types/biz-m/order.created", json={})
+    assert r_et.status_code == 200
+
+    # Missing topic -> rejected with topic name and default partition count (3)
+    r_missing = await client.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-m",
+            "event_type": "order.created",
+            "recipient_service": "svc-m",
+            "step": "notify",
+            "delivery_mode": "kafka",
+        },
+    )
+    assert r_missing.status_code == 502
+    detail = r_missing.json()["detail"]
+    assert "cs.events.biz-m.order.created" in detail
+    assert "3 partition(s)" in detail
+    assert "cs.events.biz-m.order.created" not in kafka_client.topics
+
+    # Pre-create topic on broker -> subscription creation succeeds
+    kafka_client.topics.add("cs.events.biz-m.order.created")
+    kafka_client.topic_partitions["cs.events.biz-m.order.created"] = 3
+    r_ok = await client.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-m",
+            "event_type": "order.created",
+            "recipient_service": "svc-m",
+            "step": "notify",
+            "delivery_mode": "kafka",
+        },
+    )
+    assert r_ok.status_code == 201
+    assert r_ok.json()["kafka_topic"] == "cs.events.biz-m.order.created"
+
+
+async def test_manual_topic_mode_event_type_validation_and_partitions(manual_kafka_bundle):
+    app, client, kafka_client, _ = manual_kafka_bundle
+    await seed_service(app, "svc-et", administrator=False)
+
+    # 1. Pure queue event type succeeds without Kafka check
+    r_queue_only = await client.put(
+        "/api/v1/admin/event-types/biz-m/queue.only",
+        json={
+            "shared_grants": [
+                {
+                    "recipient_service": "svc-et",
+                    "step": "pull",
+                    "delivery_mode": "queue",
+                    "queue": "q-et",
+                }
+            ]
+        },
+    )
+    assert r_queue_only.status_code == 200
+
+    # 2. EventType with kafka_partitions when topic is missing -> 400 with topic + partitions
+    r_missing_part = await client.put(
+        "/api/v1/admin/event-types/biz-m/order.paid",
+        json={"kafka_partitions": 6},
+    )
+    assert r_missing_part.status_code == 400
+    assert "cs.events.biz-m.order.paid" in r_missing_part.json()["detail"]
+    assert "6 partition(s)" in r_missing_part.json()["detail"]
+    assert (await client.get("/api/v1/admin/event-types/biz-m/order.paid")).status_code == 404
+
+    # 3. EventType with delivery_mode="kafka" rule when topic is missing -> 400 with default partitions (3)
+    r_missing_rule = await client.put(
+        "/api/v1/admin/event-types/biz-m/order.paid",
+        json={
+            "shared_grants": [
+                {
+                    "recipient_service": "svc-et",
+                    "step": "notify",
+                    "delivery_mode": "kafka",
+                }
+            ]
+        },
+    )
+    assert r_missing_rule.status_code == 400
+    assert "cs.events.biz-m.order.paid" in r_missing_rule.json()["detail"]
+    assert "3 partition(s)" in r_missing_rule.json()["detail"]
+
+    # 4. Pre-create topic with 3 partitions -> mismatch (6) returns 400 without expanding
+    kafka_client.topics.add("cs.events.biz-m.order.paid")
+    kafka_client.topic_partitions["cs.events.biz-m.order.paid"] = 3
+    r_mismatch_grow = await client.put(
+        "/api/v1/admin/event-types/biz-m/order.paid",
+        json={"kafka_partitions": 6},
+    )
+    assert r_mismatch_grow.status_code == 400
+    assert "3 partition(s)" in r_mismatch_grow.json()["detail"]
+    assert "requested 6" in r_mismatch_grow.json()["detail"]
+    assert kafka_client.topic_partitions["cs.events.biz-m.order.paid"] == 3
+
+    # 5. Mismatch smaller (2 vs 3) -> also returns 400
+    r_mismatch_shrink = await client.put(
+        "/api/v1/admin/event-types/biz-m/order.paid",
+        json={"kafka_partitions": 2},
+    )
+    assert r_mismatch_shrink.status_code == 400
+    assert "3 partition(s)" in r_mismatch_shrink.json()["detail"]
+    assert "requested 2" in r_mismatch_shrink.json()["detail"]
+
+    # 6. Matching partition count (3) -> succeeds
+    r_match = await client.put(
+        "/api/v1/admin/event-types/biz-m/order.paid",
+        json={"kafka_partitions": 3},
+    )
+    assert r_match.status_code == 200
+    assert r_match.json()["kafka_partitions"] == 3
+
+    # 7. Clearing kafka_partitions to None -> succeeds
+    r_clear = await client.put(
+        "/api/v1/admin/event-types/biz-m/order.paid",
+        json={"kafka_partitions": None},
+    )
+    assert r_clear.status_code == 200
+    assert r_clear.json()["kafka_partitions"] is None

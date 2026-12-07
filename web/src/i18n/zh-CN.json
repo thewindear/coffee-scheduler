@@ -553,7 +553,8 @@
       "kafkaTopic": "Kafka 共享 Topic（可选）",
       "kafkaTopicPlaceholder": "留空默认 cs.events.{business_id}.{event_type}",
       "kafkaPartitions": "Kafka 分区数（可选）",
-      "kafkaPartitionsPlaceholder": "留空默认 3（支持 1~128，已有 Topic 仅支持调大）"
+      "kafkaPartitionsPlaceholder": "留空默认 3（支持 1~128，已有 Topic 仅支持调大）",
+      "manualKafkaTopicNotice": "当前为非自动创建 Topic 模式：若使用 Kafka 投递，请先在云 Kafka 平台预创建 Topic「{{topic}}」，并将分区数设为 {{partitions}}。"
     },
     "rule": {
       "recipientService": "接收服务",
@@ -627,7 +628,8 @@
       "deliveryMode": "交付模式",
       "kafkaGroupId": "Kafka Group ID（可选）",
       "kafkaGroupIdPlaceholder": "留空默认 cs.{business_id}.{recipient_service}.{step}",
-      "kafkaConfigHint": "Kafka 模式下业务方通过 SDK 自动拉取配置消费；请确保接收服务已绑定 Kafka 消费配置。"
+      "kafkaConfigHint": "Kafka 模式下业务方通过 SDK 自动拉取配置消费；请确保接收服务已绑定 Kafka 消费配置。",
+      "manualKafkaTopicNotice": "当前为非自动创建 Topic 模式：请确认已在云 Kafka 平台预创建 Topic「{{topic}}」（分区数：{{partitions}}）。"
     },
     "validation": {
       "allFieldsRequired": "请填写全部必填字段",

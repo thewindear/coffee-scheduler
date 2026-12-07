@@ -553,7 +553,8 @@
       "kafkaTopic": "Kafka Shared Topic (optional)",
       "kafkaTopicPlaceholder": "Blank defaults to cs.events.{business_id}.{event_type}",
       "kafkaPartitions": "Kafka Partitions (optional)",
-      "kafkaPartitionsPlaceholder": "Blank defaults to 3 (1..128, existing topics can only increase)"
+      "kafkaPartitionsPlaceholder": "Blank defaults to 3 (1..128, existing topics can only increase)",
+      "manualKafkaTopicNotice": "Auto-creating Kafka topics is disabled: if using Kafka delivery, pre-create topic \"{{topic}}\" with {{partitions}} partition(s) on your Kafka platform first."
     },
     "rule": {
       "recipientService": "Recipient Service",
@@ -627,7 +628,8 @@
       "deliveryMode": "Delivery Mode",
       "kafkaGroupId": "Kafka Group ID (optional)",
       "kafkaGroupIdPlaceholder": "Blank defaults to cs.{business_id}.{recipient_service}.{step}",
-      "kafkaConfigHint": "In Kafka mode, SDKs fetch config automatically; make sure the recipient service has Kafka consumer settings bound."
+      "kafkaConfigHint": "In Kafka mode, SDKs fetch config automatically; make sure the recipient service has Kafka consumer settings bound.",
+      "manualKafkaTopicNotice": "Auto-creating Kafka topics is disabled: make sure topic \"{{topic}}\" with {{partitions}} partition(s) is pre-created on your Kafka platform."
     },
     "validation": {
       "allFieldsRequired": "All fields are required",

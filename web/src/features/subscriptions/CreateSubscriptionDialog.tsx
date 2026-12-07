@@ -17,6 +17,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
+import { useAuthStore } from '@/stores/authStore'
 
 interface CreateSubscriptionDialogProps {
   open: boolean
@@ -26,6 +27,9 @@ interface CreateSubscriptionDialogProps {
 export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscriptionDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const identity = useAuthStore((s) => s.identity)
+  const isManualKafkaTopicMode = identity?.kafka_auto_create_topics === false
+  const defaultKafkaPartitions = identity?.kafka_default_partitions ?? 3
 
   const [businessId, setBusinessId] = useState('')
   const [eventType, setEventType] = useState('')
@@ -119,6 +123,16 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
           },
     )
   }
+
+  const selectedEventTypeConfig = types.data?.find((cfg) => cfg.event_type === eventType)
+  const effectiveKafkaTopic =
+    selectedEventTypeConfig?.kafka_topic ||
+    (businessId.trim() && eventType.trim()
+      ? `cs.events.${businessId.trim()}.${eventType.trim()}`
+      : 'cs.events.<business_id>.<event_type>')
+  const effectiveKafkaPartitions = String(
+    selectedEventTypeConfig?.kafka_partitions ?? defaultKafkaPartitions,
+  )
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -240,6 +254,17 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
               <p className="text-[11px] text-muted-foreground">
                 {t('subscriptions.dialog.kafkaConfigHint')}
               </p>
+              {isManualKafkaTopicMode && (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {t('subscriptions.dialog.manualKafkaTopicNotice', {
+                      topic: effectiveKafkaTopic,
+                      partitions: effectiveKafkaPartitions,
+                    })}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

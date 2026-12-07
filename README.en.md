@@ -75,6 +75,7 @@ Browse the complete handbook in [English Documentation Hub](docs/en/README.md) (
 Additional resources:
 - Multi-hop autonomous collector & ETL example: [examples/feed_pipeline.py](examples/feed_pipeline.py) ([examples/README.md](examples/README.md))
 - Zero-local-config Kafka event consumer example: [examples/kafka_event_consumer.py](examples/kafka_event_consumer.py)
+- Managed Kafka note: When using cloud-managed Kafka that disables Admin API topic creation or partition expansion, set `KAFKA_AUTO_CREATE_TOPICS=false`. The scheduler skips Admin write calls, keeps read-only verification, and displays red notices in the Web UI with the exact topic name and partition count to pre-create.
 - Concurrency benchmark: [scripts/bench_local.py](scripts/bench_local.py)
 - End-to-end verification script: [scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)
 

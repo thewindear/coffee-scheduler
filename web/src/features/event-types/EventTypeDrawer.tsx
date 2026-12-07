@@ -22,6 +22,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/authStore'
 import { RecipientRulesEditor } from './RecipientRulesEditor'
 
 interface EventTypeDrawerProps {
@@ -54,7 +55,10 @@ function normalizeRulesForSubmit(rules: RecipientRule[]): RecipientRule[] {
 export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventTypeDrawerProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const identity = useAuthStore((s) => s.identity)
   const isEditing = editingConfig !== null
+  const isManualKafkaTopicMode = identity?.kafka_auto_create_topics === false
+  const defaultKafkaPartitions = identity?.kafka_default_partitions ?? 3
 
   const [businessId, setBusinessId] = useState('')
   const [eventType, setEventType] = useState('')
@@ -231,6 +235,13 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
     })
   }
 
+  const effectiveTopic =
+    kafkaTopic.trim() ||
+    (businessId.trim() && eventType.trim()
+      ? `cs.events.${businessId.trim()}.${eventType.trim()}`
+      : 'cs.events.<business_id>.<event_type>')
+  const effectivePartitions = kafkaPartitions.trim() || String(defaultKafkaPartitions)
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="sm:max-w-3xl">
@@ -301,6 +312,18 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
                 />
               </div>
             </div>
+
+            {isManualKafkaTopicMode && (
+              <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  {t('eventTypes.form.manualKafkaTopicNotice', {
+                    topic: effectiveTopic,
+                    partitions: effectivePartitions,
+                  })}
+                </span>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">

@@ -13,6 +13,9 @@ export interface AuthMeResponse {
   administrator: boolean
   credential_id: string | null
   grants: Grant[]
+  kafka_enabled?: boolean
+  kafka_auto_create_topics?: boolean
+  kafka_default_partitions?: number
 }
 
 export async function fetchAuthMe(tokenOverride?: string): Promise<AuthMeResponse> {

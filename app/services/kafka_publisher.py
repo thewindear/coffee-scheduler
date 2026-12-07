@@ -111,7 +111,8 @@ class AioKafkaClient:
                 return
             if not create_if_missing:
                 raise KafkaAdminError(
-                    f"Kafka topic '{topic}' does not exist and auto-creation is disabled; please pre-create it"
+                    f"Kafka topic '{topic}' does not exist and auto-creation is disabled; "
+                    f"please pre-create topic '{topic}' with {num_partitions} partition(s) on your Kafka platform"
                 )
             try:
                 await admin.create_topics(
@@ -243,7 +244,8 @@ class InMemoryKafkaClient:
             return
         if not create_if_missing:
             raise KafkaAdminError(
-                f"Kafka topic '{topic}' does not exist and auto-creation is disabled"
+                f"Kafka topic '{topic}' does not exist and auto-creation is disabled; "
+                f"please pre-create topic '{topic}' with {num_partitions} partition(s) on your Kafka platform"
             )
         self.topics.add(topic)
         self.topic_partitions[topic] = num_partitions

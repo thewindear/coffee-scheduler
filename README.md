@@ -75,6 +75,7 @@ REQUIRE_HTTPS=false uvicorn app.main:app --no-proxy-headers --reload --host 127.
 其他资源：
 - 多层自驱采集与 ETL 示例：[examples/feed_pipeline.py](examples/feed_pipeline.py)（说明：[examples/README.md](examples/README.md)）
 - 零本地配置 Kafka 事件消费示例：[examples/kafka_event_consumer.py](examples/kafka_event_consumer.py)
+- 云托管 Kafka 说明：若云平台禁用 Admin API 自动建 Topic / 扩分区，请设置 `KAFKA_AUTO_CREATE_TOPICS=false`；系统将跳过写操作并保留只读校验，管理台会在事件类型抽屉与新建订阅弹窗中用红字提示需预创建的 Topic 名称与分区数。
 - 并发压测脚本：[scripts/bench_local.py](scripts/bench_local.py)
 - 全功能端到端实测脚本：[scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)
 
