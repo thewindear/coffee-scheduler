@@ -58,6 +58,7 @@ class EventTypeConfig(BaseModel):
     business_id: str = Field(..., min_length=1, max_length=64)
     enabled: bool = True
     kafka_topic: str | None = Field(default=None, min_length=1, max_length=128)
+    kafka_partitions: int | None = Field(default=None, ge=1, le=128)
     default_services: list[RecipientRule] = Field(default_factory=list)
     shared_grants: list[RecipientRule] = Field(default_factory=list)
     artifact_retention_seconds: int | None = Field(default=None, ge=1)
@@ -77,6 +78,7 @@ def record_to_event_type_config(row: EventTypeConfigRecord) -> EventTypeConfig:
         event_type=row.event_type,
         enabled=row.enabled,
         kafka_topic=row.kafka_topic,
+        kafka_partitions=row.kafka_partitions,
         default_services=[RecipientRule.model_validate(item) for item in (row.default_services or [])],
         shared_grants=[RecipientRule.model_validate(item) for item in (row.shared_grants or [])],
         artifact_retention_seconds=row.artifact_retention_seconds,
@@ -263,6 +265,7 @@ async def upsert_event_type(
             event_type=cfg.event_type,
             enabled=cfg.enabled,
             kafka_topic=cfg.kafka_topic,
+            kafka_partitions=cfg.kafka_partitions,
             default_services=default_services,
             shared_grants=shared_grants,
             artifact_retention_seconds=cfg.artifact_retention_seconds,
@@ -274,6 +277,7 @@ async def upsert_event_type(
     else:
         row.enabled = cfg.enabled
         row.kafka_topic = cfg.kafka_topic
+        row.kafka_partitions = cfg.kafka_partitions
         row.default_services = default_services
         row.shared_grants = shared_grants
         row.artifact_retention_seconds = cfg.artifact_retention_seconds

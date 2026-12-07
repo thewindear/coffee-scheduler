@@ -11,6 +11,12 @@ async def main() -> None:
         base_url=os.environ.get("SCHEDULER_URL", "http://127.0.0.1:8000"),
         token=os.environ["SCHEDULER_TOKEN"],
         max_retries=2,
+        # Concurrency options:
+        # - "per_partition" (default): 1 consumer per subscription, concurrent across partitions, sequential within a partition.
+        # - "multi_consumer": start `consumer_instances` independent consumers per subscription sharing the group_id.
+        # - "serial": 1 consumer per subscription processing one message at a time.
+        concurrency_mode="per_partition",
+        consumer_instances=1,
     )
 
     @consumer.on("item.crawled", step="etl")

@@ -60,6 +60,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
   const [eventType, setEventType] = useState('')
   const [enabled, setEnabled] = useState(true)
   const [kafkaTopic, setKafkaTopic] = useState('')
+  const [kafkaPartitions, setKafkaPartitions] = useState('')
   const [retentionSeconds, setRetentionSeconds] = useState('')
   const [e2eTimeoutSeconds, setE2eTimeoutSeconds] = useState('')
   const [defaultServices, setDefaultServices] = useState<RecipientRule[]>([])
@@ -77,6 +78,9 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       setEventType(editingConfig.event_type)
       setEnabled(editingConfig.enabled)
       setKafkaTopic(editingConfig.kafka_topic ?? '')
+      setKafkaPartitions(
+        editingConfig.kafka_partitions != null ? String(editingConfig.kafka_partitions) : '',
+      )
       setRetentionSeconds(
         editingConfig.artifact_retention_seconds !== null
           ? String(editingConfig.artifact_retention_seconds)
@@ -94,6 +98,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       setEventType('')
       setEnabled(true)
       setKafkaTopic('')
+      setKafkaPartitions('')
       setRetentionSeconds('')
       setE2eTimeoutSeconds('')
       setDefaultServices([])
@@ -165,6 +170,12 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       return
     }
 
+    const partitions = parseOptionalPositiveInt(kafkaPartitions)
+    if (!partitions.valid || (partitions.value !== null && partitions.value > 128)) {
+      setFormError(t('eventTypes.validation.kafkaPartitionsRange'))
+      return
+    }
+
     if (!defaultJsonValid || !sharedJsonValid) {
       setFormError(t('eventTypes.validation.invalidJsonArray'))
       return
@@ -211,6 +222,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       body: {
         enabled,
         kafka_topic: kafkaTopic.trim() ? kafkaTopic.trim() : null,
+        kafka_partitions: partitions.value,
         default_services: normalizedDefaults,
         shared_grants: normalizedShared,
         artifact_retention_seconds: retention.value,
@@ -260,19 +272,34 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
               <Switch id="event-type-enabled" checked={enabled} onCheckedChange={setEnabled} />
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="tt-kafka-topic">{t('eventTypes.form.kafkaTopic')}</Label>
-              <Input
-                id="tt-kafka-topic"
-                value={kafkaTopic}
-                onChange={(e) => setKafkaTopic(e.target.value)}
-                placeholder={
-                  businessId.trim() && eventType.trim()
-                    ? `cs.events.${businessId.trim()}.${eventType.trim()}`
-                    : t('eventTypes.form.kafkaTopicPlaceholder')
-                }
-                className="font-mono text-xs"
-              />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="tt-kafka-topic">{t('eventTypes.form.kafkaTopic')}</Label>
+                <Input
+                  id="tt-kafka-topic"
+                  value={kafkaTopic}
+                  onChange={(e) => setKafkaTopic(e.target.value)}
+                  placeholder={
+                    businessId.trim() && eventType.trim()
+                      ? `cs.events.${businessId.trim()}.${eventType.trim()}`
+                      : t('eventTypes.form.kafkaTopicPlaceholder')
+                  }
+                  className="font-mono text-xs"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="tt-kafka-partitions">{t('eventTypes.form.kafkaPartitions')}</Label>
+                <Input
+                  id="tt-kafka-partitions"
+                  type="number"
+                  min={1}
+                  max={128}
+                  value={kafkaPartitions}
+                  onChange={(e) => setKafkaPartitions(e.target.value)}
+                  placeholder={t('eventTypes.form.kafkaPartitionsPlaceholder')}
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

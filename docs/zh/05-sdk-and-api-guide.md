@@ -37,6 +37,8 @@ pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
 | `await client.get_event(event_id)` / `await client.get_event_deliveries(event_id)` | 查询事件详情与下游派发记录 |
 | `await client.get_trace(trace_id)` | 查询同 `trace_id` 下的多跳事件与任务血缘 |
 | `await client.rerun_delivery(event_id, recipient_service, step, idempotency_key=...)` | 复用已保存事件结果补跑下游单步 |
+| `await client.get_kafka_config(version=...)` | 拉取当前服务的 Kafka 连接配置与订阅清单（304 返回 `None`） |
+| `await client.report_kafka_receipts_batch(receipts)` | 批量上报 Kafka 事件消费回执（`CONSUMED` / `FAILED`） |
 
 ---
 
@@ -65,6 +67,42 @@ worker = Worker(
 
 ---
 
+## 3.5 `KafkaEventConsumer`（零本地配置 Kafka 消费）
+
+当事件订阅使用 `delivery_mode="kafka"` 时，可安装可选依赖：
+
+```bash
+pip install "coffee-scheduler-worker[kafka]"
+```
+
+业务消费端仅需 `SCHEDULER_URL` 与 `SCHEDULER_TOKEN`，`KafkaEventConsumer` 会自动拉取平台加密托管的 Kafka 连接凭证与订阅列表，定时轮询 `config_version` 热更新，过滤定向 `rerun` / `shared` Header，支持 `await ctx.emit_event(...)` 发射下游事件，并将消费回执异步微批上报给调度器。
+
+### 并发消费模式
+
+`KafkaEventConsumer` 支持两个互斥参数来控制多分区并发消费：
+
+- `concurrency_mode: Literal["per_partition", "multi_consumer", "serial"] = "per_partition"`
+- `consumer_instances: int = 1`（仅 `concurrency_mode="multi_consumer"` 时允许 `> 1`）
+
+| 模式 | 行为说明 |
+|---|---|
+| `"per_partition"`（默认） | 每条订阅使用 1 个 `AIOKafkaConsumer`，通过 `getmany()` 跨分区并发执行、同分区内严格按 offset 串行保序，并按 `{TopicPartition: OffsetAndMetadata(offset + 1, "")}` 精确提交 |
+| `"multi_consumer"` | 在单进程内为每条订阅启动 `consumer_instances` 个同 `group_id` 的独立 `AIOKafkaConsumer` 实例，由 Kafka 分配分区 |
+| `"serial"` | 保持单 Consumer、单协程 `getone()` 逐条顺序消费 |
+
+```python
+consumer = KafkaEventConsumer(
+    base_url="http://127.0.0.1:8000",
+    token="<service-token>",
+    concurrency_mode="per_partition",
+    consumer_instances=1,
+)
+```
+
+完整可运行示例见 [examples/kafka_event_consumer.py](../../examples/kafka_event_consumer.py)。
+
+---
+
 ## 4. REST API 速查
 
 ### 任务管理
@@ -87,10 +125,12 @@ worker = Worker(
 | `POST` | `/api/v1/events/batch` | 单事务批量上报事件（最多 500 条） |
 | `GET` | `/api/v1/events` | 游标分页查询事件列表 |
 | `GET` | `/api/v1/events/{event_id}` | 查询事件详情 |
-| `GET` | `/api/v1/events/{event_id}/deliveries` | 查询事件的下游派发链路 |
+| `GET` | `/api/v1/events/{event_id}/deliveries` | 查询事件的下游派发链路（Kafka 模式含 `kafka_partition`、`kafka_offset`） |
 | `GET` | `/api/v1/events/{event_id}/artifacts` | 查询事件的产物引用 |
 | `POST` | `/api/v1/events/{event_id}/deliveries/{recipient_service}/{step}/rerun` | 用已保存事件结果补跑下游单步 |
-| `GET` | `/api/v1/traces/{trace_id}` | 查询同 `trace_id` 的多跳事件与任务血缘 |
+| `POST` | `/api/v1/events/kafka-receipts/batch` | SDK 批量上报 Kafka 消费回执 |
+| `GET` | `/api/v1/sdk/kafka-config` | SDK 拉取服务级 Kafka 连接参数与启用订阅 |
+| `GET` | `/api/v1/traces/{trace_id}` | 查询同 `trace_id` 的多跳事件与任务血缘（含 `kafka_partition`、`kafka_offset`） |
 | `GET` | `/api/v1/deliveries/stats` | 结果投递与处理统计 |
 | `GET` | `/api/v1/deliveries/backlog` | 待派发与下游处理任务积压 |
 
@@ -107,9 +147,10 @@ worker = Worker(
 |---|---|---|
 | `GET` | `/api/v1/admin/workers` | 查询近期活跃 Worker |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/queues` | 队列注册/纳管、默认参数、暂停/恢复与安全删除 |
-| `GET/PUT/DELETE` | `/api/v1/admin/event-types` | 动态事件类型配置（无队列绑定） |
-| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | 下游结果订阅管理 |
+| `GET/PUT/DELETE` | `/api/v1/admin/event-types` | 动态事件类型配置（含 `kafka_topic`、`kafka_partitions` 在线扩容） |
+| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | 下游结果订阅管理（支持 `queue` / `kafka` 双模式） |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/services` | 服务身份、凭证签发/吊销与操作授权 |
+| `GET/PUT/DELETE` | `/api/v1/admin/services/{service}/kafka-config` | 服务级 Kafka 消费连接配置绑定与脱敏查询 |
 
 ---
 

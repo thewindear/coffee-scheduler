@@ -14,6 +14,7 @@ export interface EventTypeConfigResponse {
   event_type: string
   enabled: boolean
   kafka_topic?: string | null
+  kafka_partitions?: number | null
   default_services: RecipientRule[]
   shared_grants: RecipientRule[]
   artifact_retention_seconds: number | null
@@ -25,6 +26,7 @@ export interface EventTypeConfigResponse {
 export interface EventTypeUpsertRequest {
   enabled?: boolean
   kafka_topic?: string | null
+  kafka_partitions?: number | null
   default_services?: RecipientRule[]
   shared_grants?: RecipientRule[]
   artifact_retention_seconds?: number | null

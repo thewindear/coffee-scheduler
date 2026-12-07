@@ -148,5 +148,28 @@ With only `SCHEDULER_URL` and `SCHEDULER_TOKEN`, `KafkaEventConsumer` pulls conn
 credentials and active subscriptions from the platform, polls `config_version` for hot
 reloads, filters targeted `rerun` / `shared` headers, retries transient failures before
 committing offsets, micro-batches consumption receipts back to the scheduler, and supports
-downstream DAG emission via `await ctx.emit_event(...)`. See
-[`examples/kafka_event_consumer.py`](../../examples/kafka_event_consumer.py).
+downstream DAG emission via `await ctx.emit_event(...)`.
+
+### Concurrency Modes
+
+`KafkaEventConsumer` accepts two mutually exclusive concurrency parameters:
+
+- `concurrency_mode: Literal["per_partition", "multi_consumer", "serial"] = "per_partition"`
+- `consumer_instances: int = 1` (must be `1` unless `concurrency_mode="multi_consumer"`)
+
+| Mode | Behavior |
+|---|---|
+| `"per_partition"` (default) | Runs 1 `AIOKafkaConsumer` per subscription, polls batches via `getmany()`, processes different partitions concurrently via `asyncio.gather()`, keeps messages within each partition strictly sequential, and commits `{TopicPartition: OffsetAndMetadata(offset + 1, "")}` per partition. |
+| `"multi_consumer"` | Starts `consumer_instances` independent `AIOKafkaConsumer` instances per `(group_id, topic, step)` subscription sharing the same `group_id` so Kafka distributes partitions across them. |
+| `"serial"` | Preserves the single-consumer, single-coroutine `getone()` sequential loop. |
+
+```python
+consumer = KafkaEventConsumer(
+    base_url=os.environ["SCHEDULER_URL"],
+    token=os.environ["SCHEDULER_TOKEN"],
+    concurrency_mode="per_partition",  # or "multi_consumer" with consumer_instances=3
+    consumer_instances=1,
+)
+```
+
+See [`examples/kafka_event_consumer.py`](../../examples/kafka_event_consumer.py).

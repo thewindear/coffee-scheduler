@@ -14,10 +14,11 @@ from .client import (
     TaskSubmitItem,
     TaskSubmitResult,
 )
-from .kafka_consumer import EventContext, KafkaEventConsumer
+from .kafka_consumer import ConcurrencyMode, EventContext, KafkaEventConsumer
 from .worker import Handler, HandlerResult, JobError, Worker, resolve_result
 
 __all__ = [
+    "ConcurrencyMode",
     "EmitEvent",
     "EventContext",
     "EventEmitItem",

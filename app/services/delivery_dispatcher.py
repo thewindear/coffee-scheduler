@@ -601,6 +601,21 @@ class DeliveryDispatcher:
                 for t in (await session.scalars(select(TaskRecord).where(*conds))).all()
             }
 
+        kafka_event_ids = {d.event_id for d in dispatches if d.delivery_mode == "kafka"}
+        outbox_by_dispatch: dict[str, EventKafkaOutbox] = {}
+        normal_outbox_by_event: dict[str, EventKafkaOutbox] = {}
+        if kafka_event_ids:
+            outbox_rows = (
+                await session.scalars(
+                    select(EventKafkaOutbox).where(EventKafkaOutbox.event_id.in_(kafka_event_ids))
+                )
+            ).all()
+            for row in outbox_rows:
+                if row.target_dispatch_id is not None:
+                    outbox_by_dispatch[row.target_dispatch_id] = row
+                elif row.dispatch_kind == "normal":
+                    normal_outbox_by_event[row.event_id] = row
+
         items: list[DispatchTraceItem] = []
         for disp in dispatches:
             target = target_map.get(disp.target_task_id) if disp.target_task_id else None
@@ -618,6 +633,15 @@ class DeliveryDispatcher:
                 else None
             )
             target_status = target.status if target is not None else disp.status
+            kafka_partition: int | None = None
+            kafka_offset: int | None = None
+            if disp.delivery_mode == "kafka":
+                outbox = outbox_by_dispatch.get(disp.dispatch_id)
+                if outbox is None and disp.dispatch_kind == "normal":
+                    outbox = normal_outbox_by_event.get(disp.event_id)
+                if outbox is not None:
+                    kafka_partition = outbox.partition
+                    kafka_offset = outbox.offset
             items.append(
                 DispatchTraceItem(
                     dispatch_id=disp.dispatch_id,
@@ -630,6 +654,8 @@ class DeliveryDispatcher:
                     kafka_topic=disp.kafka_topic,
                     kafka_group_id=disp.kafka_group_id,
                     kafka_published_at_ms=disp.kafka_published_at_ms,
+                    kafka_partition=kafka_partition,
+                    kafka_offset=kafka_offset,
                     consumed_at_ms=disp.consumed_at_ms,
                     duration_ms=disp.duration_ms,
                     receipt=disp.receipt,

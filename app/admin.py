@@ -95,6 +95,7 @@ def parser() -> argparse.ArgumentParser:
     upsert_et.add_argument("event_type", type=name)
     upsert_et.add_argument("--disabled", action="store_true")
     upsert_et.add_argument("--kafka-topic")
+    upsert_et.add_argument("--kafka-partitions", type=int)
     upsert_et.add_argument("--artifact-retention-seconds", type=int)
     upsert_et.add_argument("--e2e-timeout-seconds", type=int)
     upsert_et.add_argument("--default-services-json")
@@ -132,6 +133,7 @@ def event_type_view(row: EventTypeConfigRecord) -> dict:
         "event_type": row.event_type,
         "enabled": row.enabled,
         "kafka_topic": row.kafka_topic,
+        "kafka_partitions": row.kafka_partitions,
         "default_services": row.default_services or [],
         "shared_grants": row.shared_grants or [],
         "artifact_retention_seconds": row.artifact_retention_seconds,
@@ -245,6 +247,7 @@ async def execute(session, args):
             event_type=args.event_type,
             enabled=not args.disabled,
             kafka_topic=args.kafka_topic,
+            kafka_partitions=args.kafka_partitions,
             default_services=default_services,
             shared_grants=shared_grants,
             artifact_retention_seconds=args.artifact_retention_seconds,

@@ -584,6 +584,11 @@ class EventTypeConfigRecord(Base):
         nullable=True,
         comment="Kafka 共享 Topic 名称（未配置时默认 cs.events.{business_id}.{event_type}）",
     )
+    kafka_partitions: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        comment="Kafka 共享 Topic 分区数覆盖值（1..128，未配置时回退全局 KAFKA_DEFAULT_PARTITIONS）",
+    )
     default_services: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON,
         nullable=False,

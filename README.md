@@ -14,7 +14,7 @@
 | **优先级 & 延迟队列** | 支持 `0–9` 级优先级（同级 FIFO），支持 `delay_seconds` 与 `run_at_ms` 精确定时 |
 | **租约、心跳 & 防脑裂** | 每次领取签发递增 `lease_generation`，支持 `auto_renew` 续租，过期自动回收且拦截旧代次提交（`409`） |
 | **自动重试 & 死信队列** | 指数退避重试，超限或显式拒绝进入 `DEAD` 死信队列（DLQ），支持单条与批量重跑 |
-| **多级结果派发（Task + Event）** | 支持自驱上报事件（`POST /api/v1/events`）与 Worker ACK 顺带发射事件（`emit_event`），按订阅扇出下游任务并原生支持多层 DAG 串联与单步补跑 |
+| **多级结果派发（Task + Event）** | 支持自驱上报事件（`POST /api/v1/events`）与 Worker ACK 顺带发射事件（`emit_event`），支持 Pull 队列与 Kafka 共享 Topic 双交付模式、事件类型级分区配置与在线扩容、派发 `partition`/`offset` 追踪及单步定向补跑 |
 | **多租户细粒度 RBAC** | 基于服务身份、可轮换凭证与作用域授权（`business_id` / `queue` / `event_type`） |
 | **动态配置无需重启** | 队列参数、暂停/恢复消费、事件类型配置与下游订阅均可热更新 |
 | **内置 Web 管理后台** | `web/` 提供 React 19 + TS 管理台，单容器 `/` 托管，支持中英双语、时区与主题切换 |
@@ -74,6 +74,7 @@ REQUIRE_HTTPS=false uvicorn app.main:app --no-proxy-headers --reload --host 127.
 
 其他资源：
 - 多层自驱采集与 ETL 示例：[examples/feed_pipeline.py](examples/feed_pipeline.py)（说明：[examples/README.md](examples/README.md)）
+- 零本地配置 Kafka 事件消费示例：[examples/kafka_event_consumer.py](examples/kafka_event_consumer.py)
 - 并发压测脚本：[scripts/bench_local.py](scripts/bench_local.py)
 - 全功能端到端实测脚本：[scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)
 

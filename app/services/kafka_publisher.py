@@ -32,6 +32,10 @@ class KafkaClientProtocol(Protocol):
         create_if_missing: bool = True,
     ) -> None: ...
 
+    async def get_topic_partition_count(self, topic: str) -> int | None: ...
+
+    async def increase_partitions(self, topic: str, num_partitions: int) -> None: ...
+
     async def publish(
         self,
         topic: str,
@@ -130,6 +134,60 @@ class AioKafkaClient:
         finally:
             await admin.close()
 
+    async def get_topic_partition_count(self, topic: str) -> int | None:
+        try:
+            from aiokafka.admin import AIOKafkaAdminClient  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise KafkaAdminError(
+                "aiokafka is required for Kafka topic administration; install coffee-scheduler[kafka]"
+            ) from exc
+
+        admin = AIOKafkaAdminClient(**self._connection_kwargs())
+        try:
+            await admin.start()
+            existing = await admin.list_topics()
+            if topic not in existing:
+                return None
+            described = await admin.describe_topics([topic])
+            for item in described:
+                topic_name = item.get("topic") if isinstance(item, dict) else getattr(item, "topic", None)
+                if topic_name == topic:
+                    parts = item.get("partitions", []) if isinstance(item, dict) else getattr(item, "partitions", [])
+                    return len(parts)
+            return None
+        except KafkaAdminError:
+            raise
+        except Exception as exc:
+            raise KafkaAdminError(
+                f"Failed to inspect Kafka topic '{topic}': {exc}"
+            ) from exc
+        finally:
+            await admin.close()
+
+    async def increase_partitions(self, topic: str, num_partitions: int) -> None:
+        try:
+            from aiokafka.admin import (  # type: ignore[import-not-found]
+                AIOKafkaAdminClient,
+                NewPartitions,
+            )
+        except ImportError as exc:
+            raise KafkaAdminError(
+                "aiokafka is required for Kafka topic administration; install coffee-scheduler[kafka]"
+            ) from exc
+
+        admin = AIOKafkaAdminClient(**self._connection_kwargs())
+        try:
+            await admin.start()
+            await admin.create_partitions({topic: NewPartitions(total_count=num_partitions)})
+        except KafkaAdminError:
+            raise
+        except Exception as exc:
+            raise KafkaAdminError(
+                f"Failed to increase partitions for Kafka topic '{topic}' to {num_partitions}: {exc}"
+            ) from exc
+        finally:
+            await admin.close()
+
     async def publish(
         self,
         topic: str,
@@ -164,8 +222,10 @@ class InMemoryKafkaClient:
     """In-memory Kafka client double for deterministic unit and API testing."""
 
     topics: set[str] = field(default_factory=set)
+    topic_partitions: dict[str, int] = field(default_factory=dict)
     messages: list[dict[str, Any]] = field(default_factory=list)
     fail_ensure_topic: Exception | None = None
+    fail_increase_partitions: Exception | None = None
     fail_publish: Exception | None = None
     _offsets: dict[str, int] = field(default_factory=dict)
 
@@ -186,6 +246,24 @@ class InMemoryKafkaClient:
                 f"Kafka topic '{topic}' does not exist and auto-creation is disabled"
             )
         self.topics.add(topic)
+        self.topic_partitions[topic] = num_partitions
+
+    async def get_topic_partition_count(self, topic: str) -> int | None:
+        if topic not in self.topics:
+            return None
+        return self.topic_partitions.get(topic, 3)
+
+    async def increase_partitions(self, topic: str, num_partitions: int) -> None:
+        if self.fail_increase_partitions is not None:
+            raise KafkaAdminError(str(self.fail_increase_partitions))
+        if topic not in self.topics:
+            raise KafkaAdminError(f"Kafka topic '{topic}' does not exist")
+        current = self.topic_partitions.get(topic, 3)
+        if num_partitions <= current:
+            raise KafkaAdminError(
+                f"Cannot reduce partitions for Kafka topic '{topic}' from {current} to {num_partitions}"
+            )
+        self.topic_partitions[topic] = num_partitions
 
     async def publish(
         self,

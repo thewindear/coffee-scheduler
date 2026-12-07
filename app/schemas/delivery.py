@@ -24,6 +24,8 @@ class DispatchTraceItem(BaseModel):
     kafka_topic: str | None = None
     kafka_group_id: str | None = None
     kafka_published_at_ms: int | None = None
+    kafka_partition: int | None = None
+    kafka_offset: int | None = None
     consumed_at_ms: int | None = None
     duration_ms: int | None = None
     receipt: dict[str, Any] | None = None

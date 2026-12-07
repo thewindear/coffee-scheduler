@@ -34,6 +34,8 @@ pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
 | `await client.get_event(event_id)` / `await client.get_event_deliveries(event_id)` | Inspect event details and downstream deliveries |
 | `await client.get_trace(trace_id)` | Inspect full multi-hop events and tasks sharing `trace_id` |
 | `await client.rerun_delivery(event_id, recipient_service, step, idempotency_key=...)` | Replay a downstream step using stored event results |
+| `await client.get_kafka_config(version=...)` | Fetch service-level Kafka connection config and subscriptions (`None` on 304) |
+| `await client.report_kafka_receipts_batch(receipts)` | Batch-report Kafka consumption receipts (`CONSUMED` / `FAILED`) |
 
 ---
 
@@ -60,6 +62,42 @@ worker = Worker(
 
 ---
 
+## 3.5 `KafkaEventConsumer` (Zero-Local-Config Kafka Consumption)
+
+When consuming event subscriptions with `delivery_mode="kafka"`, install the optional extra:
+
+```bash
+pip install "coffee-scheduler-worker[kafka]"
+```
+
+With only `SCHEDULER_URL` and `SCHEDULER_TOKEN`, `KafkaEventConsumer` fetches encrypted Kafka connection credentials and active subscriptions from the platform, hot-reloads via `config_version`, filters targeted `rerun` / `shared` headers, supports downstream `await ctx.emit_event(...)`, and micro-batches consumption receipts back to the scheduler.
+
+### Concurrency Modes
+
+`KafkaEventConsumer` accepts two mutually exclusive parameters:
+
+- `concurrency_mode: Literal["per_partition", "multi_consumer", "serial"] = "per_partition"`
+- `consumer_instances: int = 1` (only `> 1` when `concurrency_mode="multi_consumer"`)
+
+| Mode | Behavior |
+|---|---|
+| `"per_partition"` (default) | 1 `AIOKafkaConsumer` per subscription; polls batches with `getmany()`, processes partitions concurrently via `asyncio.gather()`, keeps intra-partition order strict, and commits `{TopicPartition: OffsetAndMetadata(offset + 1, "")}` per partition |
+| `"multi_consumer"` | Starts `consumer_instances` independent `AIOKafkaConsumer` instances per `(group_id, topic, step)` sharing the same `group_id` |
+| `"serial"` | Preserves the single-consumer, single-coroutine `getone()` sequential loop |
+
+```python
+consumer = KafkaEventConsumer(
+    base_url="http://127.0.0.1:8000",
+    token="<service-token>",
+    concurrency_mode="per_partition",
+    consumer_instances=1,
+)
+```
+
+See [examples/kafka_event_consumer.py](../../examples/kafka_event_consumer.py).
+
+---
+
 ## 4. REST API Quick Reference
 
 ### Tasks
@@ -82,10 +120,12 @@ worker = Worker(
 | `POST` | `/api/v1/events/batch` | Batch emit events in one transaction (up to 500) |
 | `GET` | `/api/v1/events` | List events with cursor pagination |
 | `GET` | `/api/v1/events/{event_id}` | Get event details |
-| `GET` | `/api/v1/events/{event_id}/deliveries` | Inspect event delivery lineage |
+| `GET` | `/api/v1/events/{event_id}/deliveries` | Inspect event delivery lineage (includes `kafka_partition` & `kafka_offset` for Kafka) |
 | `GET` | `/api/v1/events/{event_id}/artifacts` | Inspect event artifacts |
 | `POST` | `/api/v1/events/{event_id}/deliveries/{recipient_service}/{step}/rerun` | Rerun a downstream step from stored event results |
-| `GET` | `/api/v1/traces/{trace_id}` | Inspect multi-hop events and tasks for a `trace_id` |
+| `POST` | `/api/v1/events/kafka-receipts/batch` | Batch-report Kafka consumption receipts from SDK |
+| `GET` | `/api/v1/sdk/kafka-config` | Fetch service-level Kafka connection config and enabled subscriptions |
+| `GET` | `/api/v1/traces/{trace_id}` | Inspect multi-hop events and tasks for a `trace_id` (includes `kafka_partition` & `kafka_offset`) |
 | `GET` | `/api/v1/deliveries/stats` | Delivery & processing statistics |
 | `GET` | `/api/v1/deliveries/backlog` | Pending dispatch and downstream task backlog |
 
@@ -102,9 +142,10 @@ worker = Worker(
 |---|---|---|
 | `GET` | `/api/v1/admin/workers` | List recently active workers |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/queues` | Register/adopt queues, set defaults, pause/resume, safe delete |
-| `GET/PUT/DELETE` | `/api/v1/admin/event-types` | Manage dynamic event type configs (decoupled from queues) |
-| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | Manage downstream subscriptions |
+| `GET/PUT/DELETE` | `/api/v1/admin/event-types` | Manage dynamic event type configs (`kafka_topic`, `kafka_partitions` online expansion) |
+| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | Manage downstream subscriptions (`queue` / `kafka` delivery modes) |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/services` | Manage services, credentials, and grants |
+| `GET/PUT/DELETE` | `/api/v1/admin/services/{service}/kafka-config` | Bind/inspect/clear service-level Kafka consumer connection config |
 
 ---
 

@@ -59,9 +59,19 @@ export function DispatchSteps({ steps }: { steps: DispatchTraceItem[] }) {
             {step.delivery_mode ?? 'queue'}
           </Badge>
           {step.delivery_mode === 'kafka' ? (
-            <span className="font-mono text-muted-foreground">
-              {step.kafka_topic || '-'} ({step.kafka_group_id || '-'})
-            </span>
+            <>
+              <span className="font-mono text-muted-foreground">
+                {step.kafka_topic || '-'} ({step.kafka_group_id || '-'})
+              </span>
+              {step.kafka_partition != null && step.kafka_offset != null && (
+                <span
+                  className="font-mono text-muted-foreground"
+                  title={`partition=${step.kafka_partition}, offset=${step.kafka_offset}`}
+                >
+                  P{step.kafka_partition} · offset {step.kafka_offset}
+                </span>
+              )}
+            </>
           ) : (
             <span className="font-mono">{step.target_queue || '-'}</span>
           )}

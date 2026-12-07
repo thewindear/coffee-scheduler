@@ -64,6 +64,19 @@ python -m app.worker_scheduler
 | `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Worker 在线心跳统计窗口（秒） |
 | `PARTITION_PRECREATE_DAYS` / `MAX_QUERY_SPAN_DAYS` | `7` / `7` | MySQL 按天分区预创建天数与单次查询最大时间跨度 |
 
+### Kafka 事件交付（可选）
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `KAFKA_ENABLED` | `false` | 是否启用 Kafka 事件发布与消费配置下发 |
+| `KAFKA_BOOTSTRAP_SERVERS` | `""` | 调度器生产端连接的 Kafka Broker 地址列表 |
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | 生产端安全协议（`PLAINTEXT` / `SSL` / `SASL_PLAINTEXT` / `SASL_SSL`） |
+| `KAFKA_SASL_MECHANISM` / `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` | `None` | 生产端 SASL 认证机制与账密 |
+| `KAFKA_SSL_CA_PEM` | `None` | 生产端 TLS CA 证书内容（PEM） |
+| `KAFKA_AUTO_CREATE_TOPICS` | `true` | 首次开通 Kafka 订阅时是否自动创建缺失 Topic |
+| `KAFKA_DEFAULT_PARTITIONS` / `KAFKA_DEFAULT_REPLICATION_FACTOR` | `3` / `1` | 自动创建 Topic 的全局默认分区数（可被事件类型 `kafka_partitions` 覆盖）与副本数 |
+| `KAFKA_PUBLISH_INTERVAL_MS` | `100` | `EventKafkaOutbox` 后台发布轮询间隔（毫秒） |
+| `KAFKA_CONFIG_ENCRYPTION_KEY` | `""` | 服务级 Kafka 消费密码对称加密密钥（Fernet 32-byte base64） |
+
 ---
 
 ## 3. 并发压测（`scripts/bench_local.py`）

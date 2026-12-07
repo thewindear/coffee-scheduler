@@ -414,11 +414,19 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
     assert shared_msg["headers"]["x-cs-target-step"] == "audit"
     assert "x-cs-dispatch-id" in shared_msg["headers"]
 
-    # Dispatches should now be KAFKA_PUBLISHED
+    # Dispatches should now be KAFKA_PUBLISHED with partition & offset populated
     deliv_resp = (
         await client.get(f"/api/v1/events/{event_id}/deliveries", headers=producer_headers)
     ).json()["deliveries"]
     assert all(d["status"] == "KAFKA_PUBLISHED" for d in deliv_resp)
+    deliv_by_svc = {d["recipient_service"]: d for d in deliv_resp}
+    assert deliv_by_svc["svc-a"]["kafka_partition"] == normal_msg["partition"]
+    assert deliv_by_svc["svc-a"]["kafka_offset"] == normal_msg["offset"]
+    assert deliv_by_svc["svc-b"]["kafka_partition"] == normal_msg["partition"]
+    assert deliv_by_svc["svc-b"]["kafka_offset"] == normal_msg["offset"]
+    assert deliv_by_svc["svc-shared"]["kafka_partition"] == shared_msg["partition"]
+    assert deliv_by_svc["svc-shared"]["kafka_offset"] == shared_msg["offset"]
+    assert deliv_by_svc["svc-shared"]["kafka_offset"] != deliv_by_svc["svc-a"]["kafka_offset"]
 
     # Cross-service receipt forgery -> 403
     b_dispatch_id = next(d["dispatch_id"] for d in deliv_resp if d["recipient_service"] == "svc-b")
@@ -502,6 +510,10 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
     by_svc = {d["recipient_service"]: d for d in trace_data["dispatches"]}
     assert by_svc["svc-a"]["status"] == "CONSUMED"
     assert by_svc["svc-a"]["duration_ms"] == 37
+    assert by_svc["svc-a"]["kafka_partition"] == normal_msg["partition"]
+    assert by_svc["svc-a"]["kafka_offset"] == normal_msg["offset"]
+    assert by_svc["svc-shared"]["kafka_partition"] == shared_msg["partition"]
+    assert by_svc["svc-shared"]["kafka_offset"] == shared_msg["offset"]
     assert by_svc["svc-b"]["status"] == "FAILED"
     assert by_svc["svc-b"]["last_error"] == "downstream timeout"
 
@@ -534,12 +546,30 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
     assert rerun2.status_code == 200
     assert rerun2.json()["deduplicated"] is True
 
+    # Unpublished rerun dispatch has null partition & offset
+    pending_delivs = (
+        await client.get(f"/api/v1/events/{event_id}/deliveries", headers=producer_headers)
+    ).json()["deliveries"]
+    pending_rerun = next(d for d in pending_delivs if d["dispatch_id"] == rerun_disp_id)
+    assert pending_rerun["status"] == "PENDING"
+    assert pending_rerun["kafka_partition"] is None
+    assert pending_rerun["kafka_offset"] is None
+
     assert await app.state.delivery_dispatcher.publish_kafka_once() == 1
     rerun_msg = kafka_client.messages[-1]
     assert rerun_msg["headers"]["x-cs-dispatch-kind"] == "rerun"
     assert rerun_msg["headers"]["x-cs-target-service"] == "svc-b"
     assert rerun_msg["headers"]["x-cs-target-step"] == "notify"
     assert rerun_msg["headers"]["x-cs-dispatch-id"] == rerun_disp_id
+
+    # Published rerun dispatch exposes its own partition & offset
+    after_rerun_delivs = (
+        await client.get(f"/api/v1/events/{event_id}/deliveries", headers=producer_headers)
+    ).json()["deliveries"]
+    published_rerun = next(d for d in after_rerun_delivs if d["dispatch_id"] == rerun_disp_id)
+    assert published_rerun["kafka_partition"] == rerun_msg["partition"]
+    assert published_rerun["kafka_offset"] == rerun_msg["offset"]
+    assert published_rerun["kafka_offset"] != deliv_by_svc["svc-b"]["kafka_offset"]
 
     # Mark artifact deleted -> rerun returns 410 Gone
     async with app.state.session_factory.begin() as session:
@@ -561,3 +591,92 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
         rerun_row = await session.get(DeliveryDispatch, rerun_disp_id)
         assert rerun_row is not None
         assert rerun_row.status == "KAFKA_PUBLISHED"
+
+
+async def test_event_type_kafka_partitions_and_online_expansion(kafka_bundle):
+    app, client, kafka_client, _ = kafka_bundle
+    await seed_service(app, "svc-part", administrator=False)
+
+    # Validation rejects 0 and 129
+    bad_zero = await client.put(
+        "/api/v1/admin/event-types/biz-p/order.paid",
+        json={"kafka_partitions": 0},
+    )
+    assert bad_zero.status_code == 422
+
+    bad_max = await client.put(
+        "/api/v1/admin/event-types/biz-p/order.paid",
+        json={"kafka_partitions": 129},
+    )
+    assert bad_max.status_code == 422
+
+    # Pre-configure kafka_partitions=6 before topic exists
+    r_create = await client.put(
+        "/api/v1/admin/event-types/biz-p/order.paid",
+        json={"kafka_partitions": 6},
+    )
+    assert r_create.status_code == 200
+    assert r_create.json()["kafka_partitions"] == 6
+    topic = "cs.events.biz-p.order.paid"
+    assert topic not in kafka_client.topics
+
+    # First Kafka subscription creates topic with 6 partitions
+    r_sub = await client.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-p",
+            "event_type": "order.paid",
+            "recipient_service": "svc-part",
+            "step": "process",
+            "delivery_mode": "kafka",
+        },
+    )
+    assert r_sub.status_code == 201
+    assert kafka_client.topic_partitions[topic] == 6
+
+    # Expand partitions online to 10
+    r_expand = await client.put(
+        "/api/v1/admin/event-types/biz-p/order.paid",
+        json={"kafka_partitions": 10},
+    )
+    assert r_expand.status_code == 200
+    assert r_expand.json()["kafka_partitions"] == 10
+    assert kafka_client.topic_partitions[topic] == 10
+
+    # Reject reducing partitions from 10 to 4
+    r_shrink = await client.put(
+        "/api/v1/admin/event-types/biz-p/order.paid",
+        json={"kafka_partitions": 4},
+    )
+    assert r_shrink.status_code == 400
+    assert "reducing topic partitions" in r_shrink.json()["detail"]
+    assert kafka_client.topic_partitions[topic] == 10
+
+    # Clearing kafka_partitions to null preserves existing broker partitions
+    r_clear = await client.put(
+        "/api/v1/admin/event-types/biz-p/order.paid",
+        json={"kafka_partitions": None},
+    )
+    assert r_clear.status_code == 200
+    assert r_clear.json()["kafka_partitions"] is None
+    assert kafka_client.topic_partitions[topic] == 10
+
+    # Default fallback (kafka_partitions=None) uses KAFKA_DEFAULT_PARTITIONS (3)
+    r_default_et = await client.put(
+        "/api/v1/admin/event-types/biz-p/order.shipped",
+        json={},
+    )
+    assert r_default_et.status_code == 200
+    assert r_default_et.json()["kafka_partitions"] is None
+    r_default_sub = await client.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-p",
+            "event_type": "order.shipped",
+            "recipient_service": "svc-part",
+            "step": "notify",
+            "delivery_mode": "kafka",
+        },
+    )
+    assert r_default_sub.status_code == 201
+    assert kafka_client.topic_partitions["cs.events.biz-p.order.shipped"] == 3

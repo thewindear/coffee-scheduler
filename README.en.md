@@ -14,7 +14,7 @@ A high-throughput, pull-based asynchronous task scheduler built with Python, **R
 | **Priority & Delayed Queues** | `0–9` priority levels (FIFO within each level) plus `delay_seconds` and `run_at_ms` scheduling |
 | **Leases, Heartbeats & Anti-Split-Brain** | Monotonic `lease_generation` on every pull, `auto_renew` heartbeats, automatic lease reaping, and `409 Conflict` protection against stale ACKs |
 | **Exponential Backoff & DLQ** | Automatic retries with exponential backoff; exhausted or non-retryable tasks enter `DEAD` / DLQ for single or batch replay |
-| **Multi-Stage Result Delivery (Task + Event)** | Supports autonomous event emission (`POST /api/v1/events`) and Worker ACK `emit_event`, fanning out to subscribers with multi-hop DAG tracing and step-level reruns |
+| **Multi-Stage Result Delivery (Task + Event)** | Supports autonomous event emission (`POST /api/v1/events`) and Worker ACK `emit_event`, dual Pull-queue and Kafka shared-topic delivery, per-event-type `kafka_partitions` with online expansion, `partition`/`offset` dispatch tracing, and step-level reruns |
 | **Multi-Tenant Scoped RBAC** | Service identities, rotatable credentials, and grants scoped by `business_id`, `queue`, and `event_type` |
 | **Zero-Restart Dynamic Config** | Hot-update queue defaults, pause/resume consumption, event type configs, and subscriptions |
 | **Built-In Web Admin UI** | React 19 + TypeScript console in `web/`, served at `/` in single-container deployments with EN/ZH, timezone, and theme toggles |
@@ -74,6 +74,7 @@ Browse the complete handbook in [English Documentation Hub](docs/en/README.md) (
 
 Additional resources:
 - Multi-hop autonomous collector & ETL example: [examples/feed_pipeline.py](examples/feed_pipeline.py) ([examples/README.md](examples/README.md))
+- Zero-local-config Kafka event consumer example: [examples/kafka_event_consumer.py](examples/kafka_event_consumer.py)
 - Concurrency benchmark: [scripts/bench_local.py](scripts/bench_local.py)
 - End-to-end verification script: [scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)
 

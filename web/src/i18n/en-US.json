@@ -530,7 +530,8 @@
       "retention": "Retention (s)",
       "e2eTimeout": "E2E Timeout (s)",
       "updatedAt": "Updated At",
-      "kafkaTopic": "Kafka Topic"
+      "kafkaTopic": "Kafka Topic",
+      "kafkaPartitions": "Partitions"
     },
     "rulesCount": "Default {{defaults}} / Shared {{shared}}",
     "form": {
@@ -550,7 +551,9 @@
       "addRule": "Add Rule",
       "emptyRules": "No rules configured. Click Add Rule or switch to JSON Editor.",
       "kafkaTopic": "Kafka Shared Topic (optional)",
-      "kafkaTopicPlaceholder": "Blank defaults to cs.events.{business_id}.{event_type}"
+      "kafkaTopicPlaceholder": "Blank defaults to cs.events.{business_id}.{event_type}",
+      "kafkaPartitions": "Kafka Partitions (optional)",
+      "kafkaPartitionsPlaceholder": "Blank defaults to 3 (1..128, existing topics can only increase)"
     },
     "rule": {
       "recipientService": "Recipient Service",
@@ -568,6 +571,7 @@
       "ruleFieldsRequired": "recipient_service, step, and queue are required (1–64 chars) for every rule",
       "invalidJsonArray": "JSON must be a valid array of rules ([...])",
       "positiveIntRequired": "Must be a positive integer (>= 1)",
+      "kafkaPartitionsRange": "Kafka partitions must be an integer between 1 and 128",
       "fixJsonBeforeSwitch": "Current JSON is not a valid array of rules; fix it before switching back to structured rows"
     },
     "deleteDialog": {

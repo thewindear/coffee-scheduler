@@ -4,12 +4,19 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import AuthenticatedRoute, get_identity, get_metadata_cache, get_session_factory
+from app.api.deps import (
+    AuthenticatedRoute,
+    get_identity,
+    get_kafka_client,
+    get_metadata_cache,
+    get_session_factory,
+)
 from app.core.access import Identity, forbidden
 from app.core.delivery_config import (
     EventTypeConfig,
     EventTypeConflictError,
     RecipientRule,
+    default_kafka_topic,
     delete_event_type,
     get_event_type,
     list_event_types,
@@ -17,6 +24,7 @@ from app.core.delivery_config import (
 )
 from app.core.metadata_cache import MetadataCache
 from app.models.tables import EventTypeConfigRecord
+from app.services.kafka_publisher import KafkaAdminError, KafkaClientProtocol
 
 router = APIRouter(
     prefix="/api/v1/admin/event-types",
@@ -30,6 +38,7 @@ class EventTypeUpsertRequest(BaseModel):
 
     enabled: bool = True
     kafka_topic: str | None = Field(default=None, min_length=1, max_length=128)
+    kafka_partitions: int | None = Field(default=None, ge=1, le=128)
     default_services: list[RecipientRule] = Field(default_factory=list)
     shared_grants: list[RecipientRule] = Field(default_factory=list)
     artifact_retention_seconds: int | None = Field(default=None, ge=1)
@@ -41,6 +50,7 @@ class EventTypeConfigResponse(BaseModel):
     event_type: str
     enabled: bool
     kafka_topic: str | None = None
+    kafka_partitions: int | None = None
     default_services: list[RecipientRule] = Field(default_factory=list)
     shared_grants: list[RecipientRule] = Field(default_factory=list)
     artifact_retention_seconds: int | None = None
@@ -61,6 +71,7 @@ def _row_to_response(row: EventTypeConfigRecord) -> EventTypeConfigResponse:
         event_type=row.event_type,
         enabled=row.enabled,
         kafka_topic=row.kafka_topic,
+        kafka_partitions=row.kafka_partitions,
         default_services=[
             RecipientRule.model_validate(item) for item in (row.default_services or [])
         ],
@@ -115,6 +126,7 @@ async def put_event_type_config(
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
     cache: MetadataCache | None = Depends(get_metadata_cache),
+    kafka_client: KafkaClientProtocol | None = Depends(get_kafka_client),
 ) -> EventTypeConfigResponse:
     _require_admin(identity)
     cfg = EventTypeConfig(
@@ -122,11 +134,29 @@ async def put_event_type_config(
         event_type=event_type,
         enabled=req.enabled,
         kafka_topic=req.kafka_topic,
+        kafka_partitions=req.kafka_partitions,
         default_services=req.default_services,
         shared_grants=req.shared_grants,
         artifact_retention_seconds=req.artifact_retention_seconds,
         e2e_timeout_seconds=req.e2e_timeout_seconds,
     )
+    if req.kafka_partitions is not None and kafka_client is not None:
+        topic = cfg.kafka_topic or default_kafka_topic(business_id, event_type)
+        try:
+            current_partitions = await kafka_client.get_topic_partition_count(topic)
+        except KafkaAdminError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        if current_partitions is not None:
+            if req.kafka_partitions < current_partitions:
+                raise HTTPException(
+                    400,
+                    f"Kafka does not support reducing topic partitions (current={current_partitions}, requested={req.kafka_partitions})",
+                )
+            if req.kafka_partitions > current_partitions:
+                try:
+                    await kafka_client.increase_partitions(topic, req.kafka_partitions)
+                except KafkaAdminError as exc:
+                    raise HTTPException(502, str(exc)) from exc
     async with session_factory.begin() as session:
         try:
             row = await upsert_event_type(session, cfg)

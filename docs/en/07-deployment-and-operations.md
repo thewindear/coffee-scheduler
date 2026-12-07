@@ -62,6 +62,19 @@ python -m app.worker_scheduler
 | `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Active worker window (seconds) |
 | `PARTITION_PRECREATE_DAYS` / `MAX_QUERY_SPAN_DAYS` | `7` / `7` | Daily MySQL partition pre-creation & max query span |
 
+### Kafka Event Delivery (Optional)
+| Variable | Default | Description |
+|---|---|---|
+| `KAFKA_ENABLED` | `false` | Enable Kafka event publishing and SDK config distribution |
+| `KAFKA_BOOTSTRAP_SERVERS` | `""` | Broker bootstrap servers for the scheduler producer |
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | Producer security protocol (`PLAINTEXT` / `SSL` / `SASL_PLAINTEXT` / `SASL_SSL`) |
+| `KAFKA_SASL_MECHANISM` / `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` | `None` | Producer SASL mechanism and credentials |
+| `KAFKA_SSL_CA_PEM` | `None` | Producer TLS CA certificate content (PEM) |
+| `KAFKA_AUTO_CREATE_TOPICS` | `true` | Auto-create missing topics on first Kafka subscription |
+| `KAFKA_DEFAULT_PARTITIONS` / `KAFKA_DEFAULT_REPLICATION_FACTOR` | `3` / `1` | Default partitions (overridable per event type via `kafka_partitions`) and replication factor |
+| `KAFKA_PUBLISH_INTERVAL_MS` | `100` | Background `EventKafkaOutbox` publish poll interval (ms) |
+| `KAFKA_CONFIG_ENCRYPTION_KEY` | `""` | Fernet 32-byte base64 key for encrypting per-service Kafka credentials |
+
 ---
 
 ## 3. Benchmarking (`scripts/bench_local.py`)

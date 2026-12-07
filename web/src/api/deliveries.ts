@@ -27,6 +27,8 @@ export interface DispatchTraceItem {
   kafka_topic?: string | null
   kafka_group_id?: string | null
   kafka_published_at_ms?: number | null
+  kafka_partition?: number | null
+  kafka_offset?: number | null
   consumed_at_ms?: number | null
   duration_ms?: number | null
   receipt?: Record<string, unknown> | null

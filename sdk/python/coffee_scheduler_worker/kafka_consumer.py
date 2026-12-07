@@ -9,7 +9,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from .client import (
     EventEmitResult,
@@ -24,6 +24,25 @@ logger = logging.getLogger(__name__)
 
 KafkaHandler = Callable[["EventContext"], Awaitable[dict[str, Any] | None]]
 ConsumerFactory = Callable[[KafkaConnectionConfig, str, str], Any]
+ConcurrencyMode = Literal["per_partition", "multi_consumer", "serial"]
+_VALID_CONCURRENCY_MODES = frozenset({"per_partition", "multi_consumer", "serial"})
+
+
+def _build_offset_metadata(next_offset: int) -> Any:
+    try:
+        from aiokafka.structs import OffsetAndMetadata  # type: ignore[import-not-found]
+    except ImportError:
+        return next_offset
+    return OffsetAndMetadata(next_offset, "")
+
+
+async def _commit_message(consumer: Any, tp: Any | None, msg: Any) -> None:
+    if tp is not None:
+        offset = getattr(msg, "offset", None)
+        if offset is not None:
+            await consumer.commit({tp: _build_offset_metadata(int(offset) + 1)})
+            return
+    await consumer.commit()
 
 
 def _ensure_aiokafka_installed() -> Any:
@@ -292,7 +311,21 @@ class KafkaEventConsumer:
         receipt_batch_size: int = 50,
         receipt_flush_interval: float = 1.0,
         consumer_factory: ConsumerFactory | None = None,
+        concurrency_mode: ConcurrencyMode = "per_partition",
+        consumer_instances: int = 1,
     ) -> None:
+        if concurrency_mode not in _VALID_CONCURRENCY_MODES:
+            raise ValueError(
+                f"Unsupported concurrency_mode: {concurrency_mode!r}; "
+                "expected one of 'per_partition', 'multi_consumer', 'serial'"
+            )
+        if not isinstance(consumer_instances, int) or isinstance(consumer_instances, bool) or consumer_instances < 1:
+            raise ValueError("consumer_instances must be an integer >= 1")
+        if consumer_instances > 1 and concurrency_mode != "multi_consumer":
+            raise ValueError(
+                "consumer_instances > 1 is only allowed when concurrency_mode='multi_consumer'"
+            )
+
         if client is None:
             if not base_url or not token:
                 raise ValueError("Provide either 'client' or both 'base_url' and 'token'")
@@ -311,6 +344,8 @@ class KafkaEventConsumer:
         self.max_retries = max(0, max_retries)
         self.retry_base_delay = max(0.0, retry_base_delay)
         self.config_poll_interval = max(0.1, config_poll_interval)
+        self.concurrency_mode: ConcurrencyMode = concurrency_mode
+        self.consumer_instances: int = consumer_instances
 
         self._handlers: dict[tuple[str, str | None], KafkaHandler] = {}
         self._batcher = ReceiptBatcher(
@@ -323,8 +358,11 @@ class KafkaEventConsumer:
         self._config_version: str | None = None
         self._service_name: str = ""
         self._connection: KafkaConnectionConfig | None = None
-        # key: (group_id, topic, step) -> (consumer_instance, asyncio.Task, KafkaSubscriptionItem)
-        self._active: dict[tuple[str, str, str], tuple[Any, asyncio.Task[None], KafkaSubscriptionItem]] = {}
+        # key: (group_id, topic, step) -> [(consumer_instance, asyncio.Task, KafkaSubscriptionItem), ...]
+        self._active: dict[
+            tuple[str, str, str],
+            list[tuple[Any, asyncio.Task[None], KafkaSubscriptionItem]],
+        ] = {}
         self._poll_task: asyncio.Task[None] | None = None
         self._inflight: set[asyncio.Task[None]] = set()
 
@@ -383,23 +421,44 @@ class KafkaEventConsumer:
         connection: KafkaConnectionConfig,
         sub: KafkaSubscriptionItem,
     ) -> None:
-        consumer = self._consumer_factory(connection, sub.topic, sub.group_id)
-        await consumer.start()
-        task = asyncio.create_task(
-            self._consume_loop(consumer, sub),
-            name=f"sdk-kafka-consumer-{sub.group_id}",
-        )
-        self._active[key] = (consumer, task, sub)
+        count = self.consumer_instances if self.concurrency_mode == "multi_consumer" else 1
+        entries: list[tuple[Any, asyncio.Task[None], KafkaSubscriptionItem]] = []
+        try:
+            for idx in range(count):
+                consumer = self._consumer_factory(connection, sub.topic, sub.group_id)
+                await consumer.start()
+                coro = (
+                    self._consume_loop_per_partition(consumer, sub)
+                    if self.concurrency_mode == "per_partition"
+                    else self._consume_loop(consumer, sub)
+                )
+                task_name = (
+                    f"sdk-kafka-consumer-{sub.group_id}-{idx}"
+                    if count > 1
+                    else f"sdk-kafka-consumer-{sub.group_id}"
+                )
+                task = asyncio.create_task(coro, name=task_name)
+                entries.append((consumer, task, sub))
+        except Exception:
+            for consumer, task, _ in entries:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+                await consumer.stop()
+            raise
+        self._active[key] = entries
 
     async def _stop_consumer(self, key: tuple[str, str, str]) -> None:
-        entry = self._active.pop(key, None)
-        if entry is None:
+        entries = self._active.pop(key, None)
+        if not entries:
             return
-        consumer, task, _ = entry
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-        await consumer.stop()
+        for _, task, _ in entries:
+            task.cancel()
+        for _, task, _ in entries:
+            with suppress(asyncio.CancelledError):
+                await task
+        for consumer, _, _ in entries:
+            await consumer.stop()
 
     async def _stop_all_consumers(self) -> None:
         for key in list(self._active):
@@ -417,11 +476,53 @@ class KafkaEventConsumer:
                 break
             await self.process_message(consumer, sub, msg)
 
-    async def process_message(self, consumer: Any, sub: KafkaSubscriptionItem, msg: Any) -> None:
+    async def _process_partition_records(
+        self,
+        consumer: Any,
+        sub: KafkaSubscriptionItem,
+        tp: Any,
+        records: Sequence[Any],
+    ) -> None:
+        for msg in records:
+            if self._stop.is_set():
+                break
+            await self.process_message(consumer, sub, msg, tp=tp)
+
+    async def _consume_loop_per_partition(self, consumer: Any, sub: KafkaSubscriptionItem) -> None:
+        if not hasattr(consumer, "getmany"):
+            await self._consume_loop(consumer, sub)
+            return
+        while not self._stop.is_set():
+            try:
+                batch = await consumer.getmany(timeout_ms=500)
+            except asyncio.CancelledError:
+                raise
+            except StopAsyncIteration:
+                break
+            if self._stop.is_set():
+                break
+            if not batch:
+                continue
+            tasks = [
+                self._process_partition_records(consumer, sub, tp, records)
+                for tp, records in batch.items()
+                if records
+            ]
+            if tasks:
+                await asyncio.gather(*tasks)
+
+    async def process_message(
+        self,
+        consumer: Any,
+        sub: KafkaSubscriptionItem,
+        msg: Any,
+        *,
+        tp: Any | None = None,
+    ) -> None:
         """Process a single Kafka message with Header filtering, retries, commit, and receipt."""
         headers = parse_kafka_headers(getattr(msg, "headers", None))
         if not should_process_message(headers, service_name=self._service_name, step=sub.step):
-            await consumer.commit()
+            await _commit_message(consumer, tp, msg)
             return
 
         ctx = EventContext.from_message(
@@ -437,7 +538,7 @@ class KafkaEventConsumer:
                 ctx.event_type,
                 sub.step,
             )
-            await consumer.commit()
+            await _commit_message(consumer, tp, msg)
             return
 
         start = time.monotonic()
@@ -455,7 +556,7 @@ class KafkaEventConsumer:
 
         duration_ms = int((time.monotonic() - start) * 1000)
         consumed_at_ms = int(time.time() * 1000)
-        await consumer.commit()
+        await _commit_message(consumer, tp, msg)
 
         if last_exc is None:
             self._batcher.enqueue(

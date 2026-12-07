@@ -155,6 +155,19 @@ export function EventTypesPage() {
         ),
       },
       {
+        accessorKey: 'kafka_partitions',
+        header: t('eventTypes.columns.kafkaPartitions'),
+        cell: ({ row }) => (
+          <span className="tabular-nums text-xs">
+            {row.original.kafka_partitions != null ? (
+              row.original.kafka_partitions
+            ) : (
+              <span className="text-muted-foreground">3 (default)</span>
+            )}
+          </span>
+        ),
+      },
+      {
         accessorKey: 'artifact_retention_seconds',
         header: t('eventTypes.columns.retention'),
         cell: ({ row }) => (

@@ -383,3 +383,376 @@ async def test_kafka_consumer_e2e_filtering_retry_dag_and_hot_reload(sdk_kafka_e
     await consumer_a.stop()
     await sdk_a.aclose()
     assert created_consumers[1].stopped is True
+
+
+@dataclass
+class _BatchFakeRecord:
+    topic: str
+    partition: int
+    offset: int
+    value: bytes
+    headers: list[tuple[str, bytes]] = field(default_factory=list)
+    key: bytes | None = None
+
+
+class _BatchFakeAioKafkaConsumer:
+    def __init__(self, connection, topic: str, group_id: str) -> None:
+        self.connection = connection
+        self.topic = topic
+        self.group_id = group_id
+        self.started = False
+        self.stopped = False
+        self.commits = 0
+        self.committed_offsets: list[dict[Any, Any]] = []
+        self._batches: asyncio.Queue[dict[Any, list[_BatchFakeRecord]]] = asyncio.Queue()
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+    async def commit(self, offsets: dict[Any, Any] | None = None) -> None:
+        self.commits += 1
+        if offsets is not None:
+            self.committed_offsets.append(dict(offsets))
+
+    async def getmany(self, timeout_ms: int = 500) -> dict[Any, list[_BatchFakeRecord]]:
+        return await self._batches.get()
+
+    def push_batch(self, batch: dict[Any, list[_BatchFakeRecord]]) -> None:
+        self._batches.put_nowait(batch)
+
+
+def test_concurrency_mode_validation():
+    with pytest.raises(ValueError, match="Unsupported concurrency_mode"):
+        KafkaEventConsumer(
+            base_url="http://test",
+            token="tok",
+            consumer_factory=_FakeAioKafkaConsumer,
+            concurrency_mode="invalid",  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValueError, match="consumer_instances must be an integer >= 1"):
+        KafkaEventConsumer(
+            base_url="http://test",
+            token="tok",
+            consumer_factory=_FakeAioKafkaConsumer,
+            concurrency_mode="multi_consumer",
+            consumer_instances=0,
+        )
+
+    with pytest.raises(ValueError, match="consumer_instances must be an integer >= 1"):
+        KafkaEventConsumer(
+            base_url="http://test",
+            token="tok",
+            consumer_factory=_FakeAioKafkaConsumer,
+            concurrency_mode="multi_consumer",
+            consumer_instances=True,  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValueError, match="consumer_instances > 1 is only allowed"):
+        KafkaEventConsumer(
+            base_url="http://test",
+            token="tok",
+            consumer_factory=_FakeAioKafkaConsumer,
+            concurrency_mode="per_partition",
+            consumer_instances=3,
+        )
+
+    with pytest.raises(ValueError, match="consumer_instances > 1 is only allowed"):
+        KafkaEventConsumer(
+            base_url="http://test",
+            token="tok",
+            consumer_factory=_FakeAioKafkaConsumer,
+            concurrency_mode="serial",
+            consumer_instances=2,
+        )
+
+    c_default = KafkaEventConsumer(
+        base_url="http://test",
+        token="tok",
+        consumer_factory=_FakeAioKafkaConsumer,
+    )
+    assert c_default.concurrency_mode == "per_partition"
+    assert c_default.consumer_instances == 1
+
+    c_multi = KafkaEventConsumer(
+        base_url="http://test",
+        token="tok",
+        consumer_factory=_FakeAioKafkaConsumer,
+        concurrency_mode="multi_consumer",
+        consumer_instances=3,
+    )
+    assert c_multi.concurrency_mode == "multi_consumer"
+    assert c_multi.consumer_instances == 3
+
+
+async def test_per_partition_concurrent_execution_and_intra_partition_order(sdk_kafka_env):
+    import json
+    from aiokafka.structs import TopicPartition
+
+    app, admin_http, _ = sdk_kafka_env
+    _, svc_headers = await seed_service(app, "svc-par", business="biz-par")
+    await admin_http.put(
+        "/api/v1/admin/services/svc-par/kafka-config",
+        json={"bootstrap_servers": "kafka:9092", "security_protocol": "PLAINTEXT"},
+    )
+    await admin_http.put(
+        "/api/v1/admin/event-types/biz-par/item.par",
+        json={"enabled": True},
+    )
+    await admin_http.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-par",
+            "event_type": "item.par",
+            "recipient_service": "svc-par",
+            "step": "etl",
+            "delivery_mode": "kafka",
+        },
+    )
+
+    created: list[_BatchFakeAioKafkaConsumer] = []
+
+    def _factory(conn, topic, group_id):
+        c = _BatchFakeAioKafkaConsumer(conn, topic, group_id)
+        created.append(c)
+        return c
+
+    sdk = _client_for(app, svc_headers)
+    consumer = KafkaEventConsumer(
+        client=sdk,
+        concurrency_mode="per_partition",
+        config_poll_interval=60.0,
+        receipt_batch_size=10,
+        receipt_flush_interval=0.05,
+        consumer_factory=_factory,
+    )
+
+    p1_entered = asyncio.Event()
+    p0_order: list[str] = []
+
+    @consumer.on("item.par", step="etl")
+    async def handle_par(ctx: EventContext):
+        seq = ctx.summary["seq"]
+        if seq == "p0-0":
+            # Wait for partition 1 to enter concurrently before completing p0-0
+            await asyncio.wait_for(p1_entered.wait(), timeout=2.0)
+            p0_order.append("p0-0-done")
+        elif seq == "p0-1":
+            p0_order.append("p0-1-start")
+        elif seq == "p1-0":
+            p1_entered.set()
+        return {"seq": seq}
+
+    await consumer.start()
+    assert len(created) == 1
+    fake_c = created[0]
+
+    tp0 = TopicPartition("cs.events.biz-par.item.par", 0)
+    tp1 = TopicPartition("cs.events.biz-par.item.par", 1)
+
+    def _rec(tp, offset, seq, extra_headers=None):
+        payload = json.dumps(
+            {
+                "event_id": f"ev-{seq}",
+                "trace_id": f"tr-{seq}",
+                "business_id": "biz-par",
+                "event_type": "item.par",
+                "depth": 0,
+                "emitted_at_ms": 1,
+                "summary": {"seq": seq},
+            }
+        ).encode("utf-8")
+        hdrs = [("x-cs-dispatch-kind", b"normal")]
+        if extra_headers:
+            hdrs.extend(extra_headers)
+        return _BatchFakeRecord(
+            topic=tp.topic,
+            partition=tp.partition,
+            offset=offset,
+            value=payload,
+            headers=hdrs,
+        )
+
+    fake_c.push_batch(
+        {
+            tp0: [
+                _rec(tp0, 0, "p0-0"),
+                _rec(tp0, 1, "p0-1"),
+            ],
+            tp1: [
+                _rec(tp1, 0, "p1-0"),
+                _rec(
+                    tp1,
+                    1,
+                    "p1-skip",
+                    extra_headers=[
+                        ("x-cs-dispatch-kind", b"rerun"),
+                        ("x-cs-target-service", b"other-svc"),
+                        ("x-cs-target-step", b"other-step"),
+                    ],
+                ),
+            ],
+        }
+    )
+
+    await asyncio.sleep(0.2)
+    assert p1_entered.is_set()
+    assert p0_order == ["p0-0-done", "p0-1-start"]
+
+    # Verify per-partition commits with exact offset + 1
+    p0_commits = [c[tp0].offset for c in fake_c.committed_offsets if tp0 in c]
+    p1_commits = [c[tp1].offset for c in fake_c.committed_offsets if tp1 in c]
+    assert p0_commits == [1, 2]
+    assert p1_commits == [1, 2]  # includes skipped rerun message
+
+    await consumer.stop()
+    await sdk.aclose()
+    assert fake_c.stopped is True
+
+
+async def test_multi_consumer_lifecycle_and_reload(sdk_kafka_env):
+    app, admin_http, _ = sdk_kafka_env
+    _, svc_headers = await seed_service(app, "svc-mc", business="biz-mc")
+    await admin_http.put(
+        "/api/v1/admin/services/svc-mc/kafka-config",
+        json={"bootstrap_servers": "kafka:9092", "security_protocol": "PLAINTEXT"},
+    )
+    await admin_http.put(
+        "/api/v1/admin/event-types/biz-mc/item.mc",
+        json={"enabled": True},
+    )
+    await admin_http.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-mc",
+            "event_type": "item.mc",
+            "recipient_service": "svc-mc",
+            "step": "etl",
+            "delivery_mode": "kafka",
+        },
+    )
+
+    created: list[_FakeAioKafkaConsumer] = []
+
+    def _factory(conn, topic, group_id):
+        c = _FakeAioKafkaConsumer(conn, topic, group_id)
+        created.append(c)
+        return c
+
+    sdk = _client_for(app, svc_headers)
+    consumer = KafkaEventConsumer(
+        client=sdk,
+        concurrency_mode="multi_consumer",
+        consumer_instances=3,
+        config_poll_interval=60.0,
+        consumer_factory=_factory,
+    )
+
+    await consumer.start()
+    assert len(created) == 3
+    assert all(c.started and not c.stopped for c in created)
+    assert len({c.group_id for c in created}) == 1
+
+    # Disable subscription -> all 3 instances stop
+    await admin_http.patch(
+        "/api/v1/admin/subscriptions/biz-mc/item.mc/svc-mc/etl",
+        json={"enabled": False},
+    )
+    assert await consumer.sync_config_once() is True
+    assert all(c.stopped for c in created)
+
+    # Re-enable subscription -> 3 new instances start, then stop on shutdown
+    await admin_http.patch(
+        "/api/v1/admin/subscriptions/biz-mc/item.mc/svc-mc/etl",
+        json={"enabled": True},
+    )
+    assert await consumer.sync_config_once() is True
+    assert len(created) == 6
+    assert all(c.started and not c.stopped for c in created[3:])
+
+    await consumer.stop()
+    await sdk.aclose()
+    assert all(c.stopped for c in created[3:])
+
+
+async def test_serial_mode_uses_getone(sdk_kafka_env):
+    import json
+
+    app, admin_http, _ = sdk_kafka_env
+    _, svc_headers = await seed_service(app, "svc-ser", business="biz-ser")
+    await admin_http.put(
+        "/api/v1/admin/services/svc-ser/kafka-config",
+        json={"bootstrap_servers": "kafka:9092", "security_protocol": "PLAINTEXT"},
+    )
+    await admin_http.put(
+        "/api/v1/admin/event-types/biz-ser/item.ser",
+        json={"enabled": True},
+    )
+    await admin_http.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-ser",
+            "event_type": "item.ser",
+            "recipient_service": "svc-ser",
+            "step": "etl",
+            "delivery_mode": "kafka",
+        },
+    )
+
+    created: list[_FakeAioKafkaConsumer] = []
+
+    def _factory(conn, topic, group_id):
+        c = _FakeAioKafkaConsumer(conn, topic, group_id)
+        created.append(c)
+        return c
+
+    sdk = _client_for(app, svc_headers)
+    consumer = KafkaEventConsumer(
+        client=sdk,
+        concurrency_mode="serial",
+        config_poll_interval=60.0,
+        receipt_batch_size=10,
+        receipt_flush_interval=0.05,
+        consumer_factory=_factory,
+    )
+
+    seen: list[str] = []
+
+    @consumer.on("item.ser", step="etl")
+    async def handle_ser(ctx: EventContext):
+        seen.append(ctx.event_id)
+        return {"ok": True}
+
+    await consumer.start()
+    assert len(created) == 1
+    fake_c = created[0]
+
+    for idx in range(2):
+        fake_c.push(
+            _FakeRecord(
+                topic="cs.events.biz-ser.item.ser",
+                value=json.dumps(
+                    {
+                        "event_id": f"ev-ser-{idx}",
+                        "trace_id": f"tr-ser-{idx}",
+                        "business_id": "biz-ser",
+                        "event_type": "item.ser",
+                        "depth": 0,
+                        "emitted_at_ms": 1,
+                        "summary": {},
+                    }
+                ).encode("utf-8"),
+                headers=[("x-cs-dispatch-kind", b"normal")],
+            )
+        )
+
+    await asyncio.sleep(0.15)
+    assert seen == ["ev-ser-0", "ev-ser-1"]
+    assert fake_c.commits == 2
+
+    await consumer.stop()
+    await sdk.aclose()
+    assert fake_c.stopped is True

@@ -20,14 +20,14 @@ The `web/` directory provides a built-in management console built with `React 19
 |---|---|---|
 | `/` | **Overview Dashboard** | Queue watermarks, success/failure breakdown, delivery backlog, and active worker summary |
 | `/tasks` | **Task Center** | Filter by `queue`, `status`, `worker_id`, `business_id`, `trace_id`, and time range with cursor pagination; submit tasks by `queue`; open the detail drawer for Payload, Receipt, `trace_id`/`trigger_event_id`/`depth`, and multi-hop trace timeline |
-| `/events` | **Event Center** | Browse autonomous and task-emitted events; manually emit test events; open the event detail drawer to inspect `summary`, `artifacts`, downstream `deliveries`, and trigger step-level reruns |
+| `/events` | **Event Center** | Browse autonomous and task-emitted events; manually emit test events; open the event detail drawer to inspect `summary`, `artifacts`, downstream `deliveries` (showing Kafka topic, group, and `P{partition} · offset {offset}`), and trigger step-level reruns |
 | `/dlq` | **Dead Letter Queue** | Inspect `DEAD` tasks and trigger batch retries |
 | `/queues` | **Queue Management** | View registered and **unmanaged active queues** (Ready / Running / DLQ / Workers); admins can register/adopt queues, set `default_max_retries` and `default_lease_seconds`, pause/resume consumption, and safely delete (`409` if backlogged or referenced) |
 | `/workers` | **Workers Monitor** | Inspect recently active workers by service and queue, last-seen IP, and heartbeat window |
 | `/cron-jobs` | **Cron Jobs** | Create/edit/toggle Cron rules with **human-readable descriptions** and **next 5 trigger previews** |
-| `/admin/event-types` | **Event Types** | Dynamically configure `business_id + event_type` (no queue binding), retention, `e2e_timeout_seconds`, and `default_services` / `shared_grants` without restarts |
-| `/admin/subscriptions` | **Subscriptions** | Create, disable, and re-enable downstream subscriptions bound to an `event_type` |
-| `/admin/services` | **Services & Access** | Manage services, issue/rotate/revoke credentials (one-time copy prompt), and add/remove grants with self-lockout and last-admin protection |
+| `/admin/event-types` | **Event Types** | Dynamically configure `business_id + event_type` (no queue binding), `kafka_topic` and `kafka_partitions` (`1..128`, online expansion on existing topics, shrink rejected), retention, `e2e_timeout_seconds`, and `default_services` / `shared_grants` without restarts |
+| `/admin/subscriptions` | **Subscriptions** | Create, disable, and re-enable downstream subscriptions bound to an `event_type` (supporting `queue` and `kafka` delivery modes plus `kafka_group_id`) |
+| `/admin/services` | **Services & Access** | Manage services, bind encrypted per-service Kafka consumer configs, issue/rotate/revoke credentials (one-time copy prompt), and add/remove grants with self-lockout and last-admin protection |
 
 ---
 

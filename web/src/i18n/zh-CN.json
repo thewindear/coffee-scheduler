@@ -530,7 +530,8 @@
       "retention": "产物保留(秒)",
       "e2eTimeout": "E2E 超时(秒)",
       "updatedAt": "更新时间",
-      "kafkaTopic": "Kafka Topic"
+      "kafkaTopic": "Kafka Topic",
+      "kafkaPartitions": "分区数"
     },
     "rulesCount": "默认 {{defaults}} / 共享 {{shared}}",
     "form": {
@@ -550,7 +551,9 @@
       "addRule": "添加规则",
       "emptyRules": "暂无规则，点击上方「添加规则」或切换至 JSON 模式编辑。",
       "kafkaTopic": "Kafka 共享 Topic（可选）",
-      "kafkaTopicPlaceholder": "留空默认 cs.events.{business_id}.{event_type}"
+      "kafkaTopicPlaceholder": "留空默认 cs.events.{business_id}.{event_type}",
+      "kafkaPartitions": "Kafka 分区数（可选）",
+      "kafkaPartitionsPlaceholder": "留空默认 3（支持 1~128，已有 Topic 仅支持调大）"
     },
     "rule": {
       "recipientService": "接收服务",
@@ -568,6 +571,7 @@
       "ruleFieldsRequired": "每条规则的 recipient_service、step 与 queue 均不能为空（1–64 字符）",
       "invalidJsonArray": "JSON 必须是有效的规则数组（[...]）",
       "positiveIntRequired": "请输入大于 0 的整数",
+      "kafkaPartitionsRange": "Kafka 分区数必须为 1 到 128 之间的整数",
       "fixJsonBeforeSwitch": "当前 JSON 内容无法解析为有效规则数组，请先修正后再切换回结构化模式"
     },
     "deleteDialog": {

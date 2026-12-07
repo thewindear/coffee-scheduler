@@ -174,7 +174,11 @@ async def open_subscription(
     )
     if existing_kafka is None and kafka_client is not None:
         topic = cfg.kafka_topic or default_kafka_topic(business_id, event_type)
-        num_partitions = settings.kafka_default_partitions if settings else 3
+        num_partitions = (
+            cfg.kafka_partitions
+            if cfg.kafka_partitions is not None
+            else (settings.kafka_default_partitions if settings else 3)
+        )
         rep_factor = settings.kafka_default_replication_factor if settings else 1
         auto_create = settings.kafka_auto_create_topics if settings else True
         await kafka_client.ensure_topic(
