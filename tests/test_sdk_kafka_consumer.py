@@ -490,6 +490,7 @@ def test_concurrency_mode_validation():
 
 async def test_per_partition_concurrent_execution_and_intra_partition_order(sdk_kafka_env):
     import json
+
     from aiokafka.structs import TopicPartition
 
     app, admin_http, _ = sdk_kafka_env
