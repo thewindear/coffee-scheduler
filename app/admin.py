@@ -15,6 +15,7 @@ from app.core.access import (
     validate_grant_scope,
 )
 from app.core.config import get_settings
+from app.core.crypto import encrypt_secret
 from app.core.db import create_db_engine, create_session_factory
 from app.core.delivery_config import (
     EventTypeConfig,
@@ -30,6 +31,7 @@ from app.models.tables import (
     EventTypeConfigRecord,
     ServiceCredential,
     ServiceIdentity,
+    ServiceKafkaConfig,
 )
 
 
@@ -65,17 +67,34 @@ def parser() -> argparse.ArgumentParser:
         action.add_argument("service", type=name)
         action.add_argument("step", type=name)
         if command == "open-subscription":
-            action.add_argument("queue", type=name)
-            action.add_argument("--delivery-mode", choices=("http", "kafka"), default="http")
-            action.add_argument("--kafka-topic")
+            action.add_argument("queue", nargs="?", type=name)
+            action.add_argument("--delivery-mode", choices=("queue", "kafka"), default="queue")
+            action.add_argument("--kafka-group-id")
     listing = sub.add_parser("list-subscriptions")
     listing.add_argument("--business", type=name)
     listing.add_argument("--event-type", type=name)
+
+    set_kafka = sub.add_parser("set-kafka-config")
+    set_kafka.add_argument("service", type=name)
+    set_kafka.add_argument("bootstrap_servers")
+    set_kafka.add_argument(
+        "--security-protocol",
+        choices=("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"),
+        default="PLAINTEXT",
+    )
+    set_kafka.add_argument("--sasl-mechanism", choices=("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"))
+    set_kafka.add_argument("--sasl-username")
+    set_kafka.add_argument("--sasl-password")
+    set_kafka.add_argument("--ssl-ca-pem")
+
+    clear_kafka = sub.add_parser("clear-kafka-config")
+    clear_kafka.add_argument("service", type=name)
 
     upsert_et = sub.add_parser("upsert-event-type")
     upsert_et.add_argument("business", type=name)
     upsert_et.add_argument("event_type", type=name)
     upsert_et.add_argument("--disabled", action="store_true")
+    upsert_et.add_argument("--kafka-topic")
     upsert_et.add_argument("--artifact-retention-seconds", type=int)
     upsert_et.add_argument("--e2e-timeout-seconds", type=int)
     upsert_et.add_argument("--default-services-json")
@@ -99,9 +118,9 @@ def subscription_view(row: EventSubscription) -> dict:
             "event_type",
             "recipient_service",
             "step",
-            "queue",
             "delivery_mode",
-            "kafka_topic",
+            "queue",
+            "kafka_group_id",
             "enabled",
         )
     }
@@ -112,6 +131,7 @@ def event_type_view(row: EventTypeConfigRecord) -> dict:
         "business_id": row.business_id,
         "event_type": row.event_type,
         "enabled": row.enabled,
+        "kafka_topic": row.kafka_topic,
         "default_services": row.default_services or [],
         "shared_grants": row.shared_grants or [],
         "artifact_retention_seconds": row.artifact_retention_seconds,
@@ -163,6 +183,45 @@ async def execute(session, args):
             "operation": args.operation,
             "revoked": command == "revoke-grant",
         }
+    if command == "set-kafka-config":
+        if not await session.get(ServiceIdentity, args.service):
+            raise ValueError("Service does not exist")
+        cfg = get_settings()
+        encrypted_pw = (
+            encrypt_secret(args.sasl_password, cfg.kafka_config_encryption_key)
+            if args.sasl_password is not None
+            else None
+        )
+        row = await session.get(ServiceKafkaConfig, args.service)
+        if row is None:
+            row = ServiceKafkaConfig(
+                service_name=args.service,
+                bootstrap_servers=args.bootstrap_servers.strip(),
+                security_protocol=args.security_protocol,
+                sasl_mechanism=args.sasl_mechanism,
+                sasl_username=args.sasl_username,
+                sasl_password_encrypted=encrypted_pw,
+                ssl_ca_pem=args.ssl_ca_pem,
+                config_version=1,
+            )
+            session.add(row)
+        else:
+            row.bootstrap_servers = args.bootstrap_servers.strip()
+            row.security_protocol = args.security_protocol
+            row.sasl_mechanism = args.sasl_mechanism
+            row.sasl_username = args.sasl_username
+            if args.sasl_password is not None:
+                row.sasl_password_encrypted = encrypted_pw
+            row.ssl_ca_pem = args.ssl_ca_pem
+            row.config_version += 1
+        await session.flush()
+        return {"service_name": row.service_name, "config_version": row.config_version}
+    if command == "clear-kafka-config":
+        row = await session.get(ServiceKafkaConfig, args.service)
+        if row is None:
+            raise ValueError("Service Kafka config does not exist")
+        await session.delete(row)
+        return {"service_name": args.service, "cleared": True}
     if command == "list-subscriptions":
         stmt = select(EventSubscription)
         if args.business:
@@ -185,6 +244,7 @@ async def execute(session, args):
             business_id=args.business,
             event_type=args.event_type,
             enabled=not args.disabled,
+            kafka_topic=args.kafka_topic,
             default_services=default_services,
             shared_grants=shared_grants,
             artifact_retention_seconds=args.artifact_retention_seconds,
@@ -205,7 +265,7 @@ async def execute(session, args):
             *binding,
             args.queue,
             delivery_mode=args.delivery_mode,
-            kafka_topic=args.kafka_topic,
+            kafka_group_id=args.kafka_group_id,
         )
     else:
         row = await set_subscription_enabled(
@@ -220,16 +280,18 @@ def _invalidation_events(args, result) -> list[dict]:
         return [{"scope": "credential", "credential_id": result["credential_id"]}]
     if command == "revoke-credential":
         return [{"scope": "credential", "credential_id": args.credential_id}]
-    if command in ("grant", "revoke-grant"):
+    if command in ("grant", "revoke-grant", "set-kafka-config", "clear-kafka-config"):
         return [{"scope": "service", "service_name": args.service}]
     if command in ("upsert-event-type", "delete-event-type"):
         return [{"scope": "event_type", "business_id": args.business, "event_type": args.event_type}]
     if command == "open-subscription":
-        return [
+        events = [
             {"scope": "subscription", "business_id": args.business, "event_type": args.event_type},
-            {"scope": "subscription_queue", "queue": args.queue},
             {"scope": "service", "service_name": args.service},
         ]
+        if args.queue:
+            events.append({"scope": "subscription_queue", "queue": args.queue})
+        return events
     if command in ("disable-subscription", "enable-subscription"):
         return [{"scope": "subscription", "business_id": args.business, "event_type": args.event_type}]
     return []

@@ -79,9 +79,10 @@
     "SKIPPED": "Skipped",
     "DELAYED": "Delayed",
     "DISPATCHED": "Dispatched",
-    "KAFKA_PUBLISHED": "Kafka Published",
     "PENDING_DISPATCH": "Pending Dispatch",
-    "UNKNOWN": "Unknown"
+    "UNKNOWN": "Unknown",
+    "KAFKA_PUBLISHED": "Kafka Published",
+    "CONSUMED": "Consumed"
   },
   "json": {
     "invalidSyntax": "Invalid JSON syntax",
@@ -115,7 +116,7 @@
     },
     "charts": {
       "deliveryStatsTitle": "Delivery Statistics",
-      "deliveryStatsSubtitle": "Aggregated counts across processing, retries, and Kafka deliveries",
+      "deliveryStatsSubtitle": "Aggregated counts across downstream tasks and retries",
       "deliveryBacklogTitle": "Delivery Backlog",
       "deliveryBacklogSubtitle": "Pending dispatches and ready target tasks",
       "count": "Count",
@@ -123,13 +124,13 @@
       "metrics": {
         "autoRetry": "Auto Retry",
         "manualRerun": "Manual Rerun",
-        "kafkaPublished": "Kafka Sent",
-        "kafkaFailed": "Kafka Failed",
-        "kafkaUnknown": "Kafka Unknown",
         "e2eTimeout": "E2E Timeout",
         "eventEmitted": "Events emitted",
         "targetSucceeded": "Targets succeeded",
-        "targetFailed": "Targets failed"
+        "targetFailed": "Targets failed",
+        "kafkaPublished": "Kafka Published",
+        "kafkaConsumed": "Kafka Consumed",
+        "kafkaFailed": "Kafka Failed"
       },
       "buckets": {
         "dispatchPending": "Dispatch Pending",
@@ -528,7 +529,8 @@
       "rulesSummary": "Rules",
       "retention": "Retention (s)",
       "e2eTimeout": "E2E Timeout (s)",
-      "updatedAt": "Updated At"
+      "updatedAt": "Updated At",
+      "kafkaTopic": "Kafka Topic"
     },
     "rulesCount": "Default {{defaults}} / Shared {{shared}}",
     "form": {
@@ -541,23 +543,19 @@
       "e2eTimeoutSeconds": "E2E Timeout Seconds (Optional)",
       "optionalPlaceholder": "Leave empty for system default",
       "defaultServices": "Default Services (default_services)",
-      "defaultServicesHint": "Default HTTP recipients must use Event Subscriptions; only Kafka rules are allowed here.",
+      "defaultServicesHint": "Default recipients must be registered via Event Subscriptions.",
       "sharedGrants": "Shared Grants (shared_grants)",
       "modeStructured": "Structured Rows",
       "modeJson": "JSON Editor",
       "addRule": "Add Rule",
-      "emptyRules": "No rules configured. Click Add Rule or switch to JSON Editor."
+      "emptyRules": "No rules configured. Click Add Rule or switch to JSON Editor.",
+      "kafkaTopic": "Kafka Shared Topic (optional)",
+      "kafkaTopicPlaceholder": "Blank defaults to cs.events.{business_id}.{event_type}"
     },
     "rule": {
       "recipientService": "Recipient Service",
       "step": "Step",
       "queue": "Target Queue",
-      "deliveryMode": "Delivery Mode",
-      "modeHttp": "HTTP",
-      "modeKafka": "Kafka",
-      "kafkaTopic": "Kafka Topic",
-      "kafkaTopicPlaceholder": "e.g. order.export.events",
-      "kafkaHandoffConfirmed": "Kafka Handoff Confirmed",
       "enabled": "Enabled",
       "remove": "Remove"
     },
@@ -565,9 +563,8 @@
       "businessIdRequired": "business_id is required",
       "eventTypeRequired": "event_type is required",
       "keySegmentInvalid": "business_id and event_type must be 1–64 chars, cannot contain '/', and cannot be '.' or '..'",
-      "defaultHttpForbidden": "HTTP delivery_mode is not allowed in default_services; use Event Subscriptions instead",
+      "defaultHttpForbidden": "default_services cannot be configured here; use Event Subscriptions instead",
       "duplicateRecipientStep": "Duplicate (recipient_service, step): {{service}} / {{step}}",
-      "kafkaRequiresTopicAndConfirm": "Enabled Kafka rule requires kafka_topic and handoff confirmation ({{service}} / {{step}})",
       "ruleFieldsRequired": "recipient_service, step, and queue are required (1–64 chars) for every rule",
       "invalidJsonArray": "JSON must be a valid array of rules ([...])",
       "positiveIntRequired": "Must be a positive integer (>= 1)",
@@ -606,7 +603,9 @@
       "recipientService": "Recipient Service",
       "step": "Step",
       "queue": "Delivery Queue",
-      "enabled": "Enabled"
+      "enabled": "Enabled",
+      "deliveryMode": "Mode",
+      "target": "Target (Queue / Topic)"
     },
     "dialog": {
       "title": "Create Event Subscription",
@@ -620,7 +619,11 @@
       "step": "Step",
       "stepPlaceholder": "e.g. notify",
       "queue": "Delivery Queue",
-      "queuePlaceholder": "e.g. delivery.billing"
+      "queuePlaceholder": "e.g. delivery.billing",
+      "deliveryMode": "Delivery Mode",
+      "kafkaGroupId": "Kafka Group ID (optional)",
+      "kafkaGroupIdPlaceholder": "Blank defaults to cs.{business_id}.{recipient_service}.{step}",
+      "kafkaConfigHint": "In Kafka mode, SDKs fetch config automatically; make sure the recipient service has Kafka consumer settings bound."
     },
     "validation": {
       "allFieldsRequired": "All fields are required",
@@ -631,6 +634,10 @@
       "created": "Subscription created",
       "toggledOn": "Enabled subscription {{service}} / {{step}}",
       "toggledOff": "Disabled subscription {{service}} / {{step}}"
+    },
+    "mode": {
+      "queue": "Queue (Pull)",
+      "kafka": "Kafka (Shared Topic)"
     }
   },
   "services": {
@@ -700,7 +707,8 @@
       "noGrants": "No grants configured",
       "metricsScopeHint": "Metrics access is deployment-wide and cannot be scoped",
       "noEventTypeScopeHint": "This operation is scoped by business and queue only",
-      "scopeBlankHint": "Leave scope fields blank to allow any value"
+      "scopeBlankHint": "Leave scope fields blank to allow any value",
+      "tabKafka": "Kafka Consumer"
     },
     "tokenDialog": {
       "title": "Credential Issued",
@@ -722,7 +730,24 @@
       "credentialIssued": "New credential issued",
       "credentialRevoked": "Credential revoked",
       "grantAdded": "Grant added",
-      "grantRevoked": "Grant revoked"
+      "grantRevoked": "Grant revoked",
+      "kafkaSaved": "Kafka consumer config saved",
+      "kafkaCleared": "Kafka consumer config cleared"
+    },
+    "kafka": {
+      "hint": "Bind internal or cross-LAN Kafka consumer settings for this service; SDKs fetch it automatically by token.",
+      "bootstrapServers": "Bootstrap Servers",
+      "securityProtocol": "Security Protocol",
+      "saslMechanism": "SASL Mechanism",
+      "noneOption": "None",
+      "saslUsername": "SASL Username",
+      "saslPassword": "SASL Password",
+      "passwordPlaceholder": "Enter consumer password",
+      "passwordUnchangedPlaceholder": "Configured (leave blank to keep unchanged)",
+      "sslCaPem": "TLS CA Certificate (PEM, optional)",
+      "configured": "Configured",
+      "save": "Save Kafka Config",
+      "clear": "Clear Config"
     }
   },
   "events": {

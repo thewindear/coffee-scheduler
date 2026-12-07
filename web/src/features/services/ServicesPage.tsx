@@ -118,6 +118,11 @@ export function ServicesPage() {
           return (
             <div className="flex items-center gap-2">
               <span className="font-mono text-xs font-medium">{row.original.service_name}</span>
+              {row.original.kafka_configured && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  Kafka
+                </Badge>
+              )}
               {isCurrent && (
                 <Badge variant="outline" className="text-[10px]">
                   {t('services.currentAccount')}

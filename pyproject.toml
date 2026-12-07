@@ -33,6 +33,9 @@ dev = [
 browser-test = [
     "playwright>=1.55,<2",
 ]
+kafka = [
+    "aiokafka>=0.11.0",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

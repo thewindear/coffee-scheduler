@@ -29,6 +29,7 @@ class EventTypeUpsertRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
+    kafka_topic: str | None = Field(default=None, min_length=1, max_length=128)
     default_services: list[RecipientRule] = Field(default_factory=list)
     shared_grants: list[RecipientRule] = Field(default_factory=list)
     artifact_retention_seconds: int | None = Field(default=None, ge=1)
@@ -39,6 +40,7 @@ class EventTypeConfigResponse(BaseModel):
     business_id: str
     event_type: str
     enabled: bool
+    kafka_topic: str | None = None
     default_services: list[RecipientRule] = Field(default_factory=list)
     shared_grants: list[RecipientRule] = Field(default_factory=list)
     artifact_retention_seconds: int | None = None
@@ -58,6 +60,7 @@ def _row_to_response(row: EventTypeConfigRecord) -> EventTypeConfigResponse:
         business_id=row.business_id,
         event_type=row.event_type,
         enabled=row.enabled,
+        kafka_topic=row.kafka_topic,
         default_services=[
             RecipientRule.model_validate(item) for item in (row.default_services or [])
         ],
@@ -118,6 +121,7 @@ async def put_event_type_config(
         business_id=business_id,
         event_type=event_type,
         enabled=req.enabled,
+        kafka_topic=req.kafka_topic,
         default_services=req.default_services,
         shared_grants=req.shared_grants,
         artifact_retention_seconds=req.artifact_retention_seconds,

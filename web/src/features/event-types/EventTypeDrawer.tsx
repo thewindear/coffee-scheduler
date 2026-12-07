@@ -44,10 +44,9 @@ function normalizeRulesForSubmit(rules: RecipientRule[]): RecipientRule[] {
   return rules.map((r) => ({
     recipient_service: r.recipient_service.trim(),
     step: r.step.trim(),
-    queue: r.queue.trim(),
-    delivery_mode: r.delivery_mode,
-    kafka_topic: r.delivery_mode === 'kafka' ? (r.kafka_topic?.trim() || null) : null,
-    kafka_handoff_confirmed: r.delivery_mode === 'kafka' ? Boolean(r.kafka_handoff_confirmed) : false,
+    delivery_mode: r.delivery_mode ?? 'queue',
+    queue: r.delivery_mode === 'kafka' ? null : (r.queue ?? '').trim(),
+    kafka_group_id: r.delivery_mode === 'kafka' ? (r.kafka_group_id?.trim() || null) : null,
     enabled: Boolean(r.enabled),
   }))
 }
@@ -60,6 +59,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
   const [businessId, setBusinessId] = useState('')
   const [eventType, setEventType] = useState('')
   const [enabled, setEnabled] = useState(true)
+  const [kafkaTopic, setKafkaTopic] = useState('')
   const [retentionSeconds, setRetentionSeconds] = useState('')
   const [e2eTimeoutSeconds, setE2eTimeoutSeconds] = useState('')
   const [defaultServices, setDefaultServices] = useState<RecipientRule[]>([])
@@ -76,6 +76,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       setBusinessId(editingConfig.business_id)
       setEventType(editingConfig.event_type)
       setEnabled(editingConfig.enabled)
+      setKafkaTopic(editingConfig.kafka_topic ?? '')
       setRetentionSeconds(
         editingConfig.artifact_retention_seconds !== null
           ? String(editingConfig.artifact_retention_seconds)
@@ -92,6 +93,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       setBusinessId('')
       setEventType('')
       setEnabled(true)
+      setKafkaTopic('')
       setRetentionSeconds('')
       setE2eTimeoutSeconds('')
       setDefaultServices([])
@@ -171,22 +173,21 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
     const normalizedDefaults = normalizeRulesForSubmit(defaultServices)
     const normalizedShared = normalizeRulesForSubmit(sharedGrants)
 
-    for (const rule of normalizedDefaults) {
-      if (rule.delivery_mode === 'http') {
-        setFormError(t('eventTypes.validation.defaultHttpForbidden'))
-        return
-      }
+    if (normalizedDefaults.length > 0) {
+      setFormError(t('eventTypes.validation.defaultHttpForbidden'))
+      return
     }
 
     const seen = new Set<string>()
     for (const rule of [...normalizedDefaults, ...normalizedShared]) {
+      const needsQueue = (rule.delivery_mode ?? 'queue') === 'queue'
       if (
         !rule.recipient_service ||
         !rule.step ||
-        !rule.queue ||
+        (needsQueue && !rule.queue) ||
         rule.recipient_service.length > 64 ||
         rule.step.length > 64 ||
-        rule.queue.length > 64
+        (rule.queue && rule.queue.length > 64)
       ) {
         setFormError(t('eventTypes.validation.ruleFieldsRequired'))
         return
@@ -202,20 +203,6 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
         return
       }
       seen.add(key)
-
-      if (
-        rule.delivery_mode === 'kafka' &&
-        rule.enabled &&
-        (!rule.kafka_topic || !rule.kafka_handoff_confirmed)
-      ) {
-        setFormError(
-          t('eventTypes.validation.kafkaRequiresTopicAndConfirm', {
-            service: rule.recipient_service,
-            step: rule.step,
-          }),
-        )
-        return
-      }
     }
 
     upsertMutation.mutate({
@@ -223,6 +210,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       type,
       body: {
         enabled,
+        kafka_topic: kafkaTopic.trim() ? kafkaTopic.trim() : null,
         default_services: normalizedDefaults,
         shared_grants: normalizedShared,
         artifact_retention_seconds: retention.value,
@@ -270,6 +258,21 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
             <div className="flex items-center justify-between rounded-md border px-3 py-2">
               <Label htmlFor="event-type-enabled">{t('eventTypes.form.enabled')}</Label>
               <Switch id="event-type-enabled" checked={enabled} onCheckedChange={setEnabled} />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="tt-kafka-topic">{t('eventTypes.form.kafkaTopic')}</Label>
+              <Input
+                id="tt-kafka-topic"
+                value={kafkaTopic}
+                onChange={(e) => setKafkaTopic(e.target.value)}
+                placeholder={
+                  businessId.trim() && eventType.trim()
+                    ? `cs.events.${businessId.trim()}.${eventType.trim()}`
+                    : t('eventTypes.form.kafkaTopicPlaceholder')
+                }
+                className="font-mono text-xs"
+              />
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

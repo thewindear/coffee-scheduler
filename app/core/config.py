@@ -55,6 +55,19 @@ class Settings(BaseSettings):
     default_e2e_timeout_seconds: int = 3600
     max_event_depth: int = Field(default=8, ge=1, le=64)
 
+    kafka_enabled: bool = False
+    kafka_bootstrap_servers: str = ""
+    kafka_security_protocol: str = "PLAINTEXT"
+    kafka_sasl_mechanism: str | None = None
+    kafka_sasl_username: str | None = None
+    kafka_sasl_password: str | None = None
+    kafka_ssl_ca_pem: str | None = None
+    kafka_auto_create_topics: bool = True
+    kafka_default_partitions: int = Field(default=3, ge=1)
+    kafka_default_replication_factor: int = Field(default=1, ge=1)
+    kafka_publish_interval_ms: int = Field(default=100, ge=10)
+    kafka_config_encryption_key: str = ""
+
     log_level: str = "INFO"
     log_format: str = "text"
     web_dist_dir: str = "web/dist"

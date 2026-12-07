@@ -18,6 +18,27 @@ export const SERVICE_OPERATIONS = [
 
 export type ServiceOperation = (typeof SERVICE_OPERATIONS)[number]
 
+export interface ServiceKafkaConfigResponse {
+  service_name: string
+  bootstrap_servers: string
+  security_protocol: string
+  sasl_mechanism: string | null
+  sasl_username: string | null
+  has_sasl_password: boolean
+  has_ssl_ca_pem: boolean
+  config_version: number
+  updated_at: string
+}
+
+export interface ServiceKafkaConfigUpsertRequest {
+  bootstrap_servers: string
+  security_protocol: 'PLAINTEXT' | 'SSL' | 'SASL_PLAINTEXT' | 'SASL_SSL'
+  sasl_mechanism?: 'PLAIN' | 'SCRAM-SHA-256' | 'SCRAM-SHA-512' | null
+  sasl_username?: string | null
+  sasl_password?: string | null
+  ssl_ca_pem?: string | null
+}
+
 export interface ServiceSummaryResponse {
   service_name: string
   business_id: string | null
@@ -25,6 +46,7 @@ export interface ServiceSummaryResponse {
   active_credential_count: number
   total_credential_count: number
   grant_count: number
+  kafka_configured?: boolean
 }
 
 export interface CredentialResponse {
@@ -42,6 +64,7 @@ export interface ServiceDetailResponse {
   administrator: boolean
   credentials: CredentialResponse[]
   grants: Grant[]
+  kafka_config?: ServiceKafkaConfigResponse | null
 }
 
 export interface ServiceListParams {
@@ -140,4 +163,28 @@ export async function revokeServiceGrant(
     `/api/v1/admin/services/${encodeURIComponent(serviceName)}/grants/revoke`,
     body,
   )
+}
+
+export async function getServiceKafkaConfig(
+  serviceName: string,
+): Promise<ServiceKafkaConfigResponse> {
+  const response = await apiClient.get<ServiceKafkaConfigResponse>(
+    `/api/v1/admin/services/${encodeURIComponent(serviceName)}/kafka-config`,
+  )
+  return response.data
+}
+
+export async function upsertServiceKafkaConfig(
+  serviceName: string,
+  body: ServiceKafkaConfigUpsertRequest,
+): Promise<ServiceKafkaConfigResponse> {
+  const response = await apiClient.put<ServiceKafkaConfigResponse>(
+    `/api/v1/admin/services/${encodeURIComponent(serviceName)}/kafka-config`,
+    body,
+  )
+  return response.data
+}
+
+export async function deleteServiceKafkaConfig(serviceName: string): Promise<void> {
+  await apiClient.delete(`/api/v1/admin/services/${encodeURIComponent(serviceName)}/kafka-config`)
 }

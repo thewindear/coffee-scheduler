@@ -199,28 +199,28 @@ export function DashboardPage() {
         color: '#8b5cf6',
       },
       {
-        key: 'kafka_published_count',
-        label: t('dashboard.charts.metrics.kafkaPublished'),
-        count: s.kafka_published_count,
-        color: '#14b8a6',
-      },
-      {
-        key: 'kafka_failed_count',
-        label: t('dashboard.charts.metrics.kafkaFailed'),
-        count: s.kafka_failed_count,
-        color: '#f43f5e',
-      },
-      {
-        key: 'kafka_unknown_target_count',
-        label: t('dashboard.charts.metrics.kafkaUnknown'),
-        count: s.kafka_unknown_target_count,
-        color: '#64748b',
-      },
-      {
         key: 'e2e_timeout_count',
         label: t('dashboard.charts.metrics.e2eTimeout'),
         count: s.e2e_timeout_count,
         color: '#ea580c',
+      },
+      {
+        key: 'kafka_published_count',
+        label: t('dashboard.charts.metrics.kafkaPublished'),
+        count: s.kafka_published_count ?? 0,
+        color: '#0284c7',
+      },
+      {
+        key: 'kafka_consumed_count',
+        label: t('dashboard.charts.metrics.kafkaConsumed'),
+        count: s.kafka_consumed_count ?? 0,
+        color: '#059669',
+      },
+      {
+        key: 'kafka_failed_count',
+        label: t('dashboard.charts.metrics.kafkaFailed'),
+        count: s.kafka_failed_count ?? 0,
+        color: '#dc2626',
       },
     ]
   }, [statsQuery.data, t])

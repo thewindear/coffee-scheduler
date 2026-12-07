@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.access import Identity, forbidden
 from app.core.config import Settings
 from app.core.delivery_config import (
+    default_kafka_topic,
     get_event_type,
     is_subscription_target_queue,
     resolve_event_emission,
@@ -25,12 +26,13 @@ from app.core.metrics import TASKS_ACKED, TASKS_NACKED, TASKS_PULLED, TASKS_SUBM
 from app.core.redis_client import RedisLuaManager
 from app.core.subscriptions import (
     get_subscription_queue,
-    snapshot_recipients,
+    snapshot_recipient_deliveries,
 )
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms, uuid7
 from app.models.tables import (
     CronJob,
     DeliveryDispatch,
+    EventKafkaOutbox,
     EventRecord,
     EventSubscription,
     QueueRecord,
@@ -563,11 +565,15 @@ class TaskDispatcher:
         now_ms: int,
         receipt_hash: str,
     ) -> tuple[str, int]:
-        recipients = await snapshot_recipients(
+        recipient_deliveries = await snapshot_recipient_deliveries(
             session, business_id, event_type, recipient_services, cache=self.metadata_cache
         )
+        recipients = [rule for rule, _ in recipient_deliveries]
         cfg = await get_event_type(session, business_id, event_type, cache=self.metadata_cache)
         retention = cfg.artifact_retention_seconds if cfg else None
+        resolved_topic = (
+            (cfg.kafka_topic if cfg else None) or default_kafka_topic(business_id, event_type)
+        )
         session.add(
             EventRecord(
                 event_id=event_id,
@@ -592,27 +598,82 @@ class TaskDispatcher:
                 artifact_deleted=False,
             )
         )
-        for rule in recipients:
+        normal_kafka_outbox_added = False
+        for rule, is_shared_only in recipient_deliveries:
             dedup = hashlib.sha256(
                 json.dumps([event_id, rule.recipient_service, rule.step]).encode()
             ).hexdigest()
-            session.add(
-                DeliveryDispatch(
-                    dispatch_id=uuid7(now_ms),
-                    event_id=event_id,
-                    trace_id=trace_id,
-                    business_id=business_id,
-                    recipient_service=rule.recipient_service,
-                    step=rule.step,
-                    target_queue=rule.queue,
-                    delivery_mode=rule.delivery_mode,
-                    dispatch_kind="normal",
-                    normal_dedup_key=dedup,
-                    status="PENDING",
-                    kafka_topic=rule.kafka_topic,
-                    emitted_at_ms=now_ms,
+            disp_id = uuid7(now_ms)
+            if rule.delivery_mode == "kafka":
+                group_id = (
+                    rule.kafka_group_id
+                    or f"cs.{business_id}.{rule.recipient_service}.{rule.step}"
                 )
-            )
+                session.add(
+                    DeliveryDispatch(
+                        dispatch_id=disp_id,
+                        event_id=event_id,
+                        trace_id=trace_id,
+                        business_id=business_id,
+                        recipient_service=rule.recipient_service,
+                        step=rule.step,
+                        target_queue=None,
+                        delivery_mode="kafka",
+                        kafka_topic=resolved_topic,
+                        kafka_group_id=group_id,
+                        dispatch_kind="normal",
+                        normal_dedup_key=dedup,
+                        status="PENDING",
+                        emitted_at_ms=now_ms,
+                    )
+                )
+                if is_shared_only:
+                    session.add(
+                        EventKafkaOutbox(
+                            outbox_id=uuid7(now_ms),
+                            event_id=event_id,
+                            trace_id=trace_id,
+                            business_id=business_id,
+                            event_type=event_type,
+                            topic=resolved_topic,
+                            dispatch_kind="shared",
+                            target_service=rule.recipient_service,
+                            target_step=rule.step,
+                            target_dispatch_id=disp_id,
+                            status="PENDING",
+                        )
+                    )
+                elif not normal_kafka_outbox_added:
+                    session.add(
+                        EventKafkaOutbox(
+                            outbox_id=uuid7(now_ms),
+                            event_id=event_id,
+                            trace_id=trace_id,
+                            business_id=business_id,
+                            event_type=event_type,
+                            topic=resolved_topic,
+                            dispatch_kind="normal",
+                            status="PENDING",
+                        )
+                    )
+                    normal_kafka_outbox_added = True
+            else:
+                session.add(
+                    DeliveryDispatch(
+                        dispatch_id=disp_id,
+                        event_id=event_id,
+                        trace_id=trace_id,
+                        business_id=business_id,
+                        recipient_service=rule.recipient_service,
+                        step=rule.step,
+                        target_queue=rule.queue,
+                        delivery_mode="queue",
+                        dispatch_kind="normal",
+                        normal_dedup_key=dedup,
+                        status="PENDING",
+                        emitted_at_ms=now_ms,
+                    )
+                )
         return event_id, len(recipients)
 
     async def emit_event(
@@ -645,6 +706,12 @@ class TaskDispatcher:
                     session_factory=self.session_factory,
                 )
                 validate_recipients(cfg, item.recipient_services)
+                ev_depth = item.depth if item.depth is not None else 0
+                if ev_depth > self.settings.max_event_depth:
+                    raise HTTPException(
+                        422,
+                        detail=f"Event depth {ev_depth} exceeds maximum allowed depth {self.settings.max_event_depth}",
+                    )
                 artifacts = [a.model_dump() for a in item.artifacts]
                 rhash = _compute_receipt_hash(item.summary, artifacts, item.extra)
                 event_id = uuid7(now_ms)
@@ -732,6 +799,8 @@ class TaskDispatcher:
                             )
                             continue
                     eid = p["event_id"]
+                    ev_trace_id = req_item.trace_id or eid
+                    ev_depth = req_item.depth if req_item.depth is not None else 0
                     _, dcount = await self._emit_event_in_tx(
                         session,
                         event_id=eid,
@@ -745,10 +814,10 @@ class TaskDispatcher:
                         recipient_services=req_item.recipient_services,
                         business_request_id=req_item.business_request_id,
                         idempotency_key=req_item.idempotency_key,
-                        trace_id=eid,
-                        parent_event_id=None,
+                        trace_id=ev_trace_id,
+                        parent_event_id=req_item.parent_event_id,
                         source_task_id=None,
-                        depth=0,
+                        depth=ev_depth,
                         now_ms=now_ms,
                         receipt_hash=p["receipt_hash"],
                     )
@@ -756,8 +825,8 @@ class TaskDispatcher:
                         event_id=eid,
                         event_type=req_item.event_type,
                         business_id=p["business_id"],
-                        trace_id=eid,
-                        depth=0,
+                        trace_id=ev_trace_id,
+                        depth=ev_depth,
                         dispatch_count=dcount,
                         deduplicated=False,
                     )

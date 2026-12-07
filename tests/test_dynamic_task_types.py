@@ -122,7 +122,7 @@ async def test_dynamic_event_type_validation_conflicts_and_delete_protection(app
     _, admin_headers = await seed_service(app, "ops-admin", administrator=True)
     await seed_service(app, "etl-svc")
 
-    # Reject HTTP rule inside default_services
+    # Reject rules inside default_services (use subscriptions instead)
     bad_http = await client.put(
         "/api/v1/admin/event-types/biz-val/order.sync",
         headers=admin_headers,
@@ -132,31 +132,11 @@ async def test_dynamic_event_type_validation_conflicts_and_delete_protection(app
                     "recipient_service": "etl-svc",
                     "step": "etl",
                     "queue": "proc.orders",
-                    "delivery_mode": "http",
                 }
             ],
         },
     )
     assert bad_http.status_code == 400
-
-    # Reject unconfirmed Kafka rule
-    bad_kafka = await client.put(
-        "/api/v1/admin/event-types/biz-val/order.sync",
-        headers=admin_headers,
-        json={
-            "default_services": [
-                {
-                    "recipient_service": "etl-svc",
-                    "step": "etl",
-                    "queue": "proc.orders",
-                    "delivery_mode": "kafka",
-                    "kafka_topic": "orders.topic",
-                    "kafka_handoff_confirmed": False,
-                }
-            ],
-        },
-    )
-    assert bad_kafka.status_code == 400
 
     # Create valid config and bind a subscription on queue proc.orders
     ok = await client.put(

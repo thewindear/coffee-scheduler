@@ -36,7 +36,6 @@ FEATURE_NAMESPACES = (
 EXTENDED_STATUSES = (
     "DELAYED",
     "DISPATCHED",
-    "KAFKA_PUBLISHED",
     "PENDING_DISPATCH",
     "UNKNOWN",
 )
@@ -86,7 +85,7 @@ def test_f19_i18n_runtime_translation_switching_in_node():
 
     sample_keys = [
         *[f"{ns}.{next(iter(flatten_i18n_keys(zh[ns]).keys()))}" for ns in FEATURE_NAMESPACES],
-        "status.KAFKA_PUBLISHED",
+        "status.DISPATCHED",
     ]
     res = run_node_json(
         f"""

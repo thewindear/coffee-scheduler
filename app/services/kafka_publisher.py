@@ -1,150 +1,216 @@
-import logging
-import time
-from typing import Any, Protocol
+"""Kafka client abstraction with lazy aiokafka implementation and in-memory test double."""
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+import ssl
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
 
-from app.core.delivery_config import get_event_type
-from app.core.logging import log_event
-from app.core.uuidv7 import uuid7
-from app.models.tables import DeliveryDispatch, EventRecord
-
-logger = logging.getLogger(__name__)
+from app.core.config import Settings
 
 
-class KafkaProducerProtocol(Protocol):
-    async def publish(self, topic: str, key: str, value: dict[str, Any]) -> None: ...
+class KafkaAdminError(RuntimeError):
+    """Raised when ensuring or inspecting a Kafka topic fails."""
 
 
-class InMemoryKafkaProducer:
-    """In-memory Kafka producer for testing and local verification."""
-
-    def __init__(self) -> None:
-        self.messages: list[dict[str, Any]] = []
-        self.fail_next: bool = False
-
-    async def publish(self, topic: str, key: str, value: dict[str, Any]) -> None:
-        if self.fail_next:
-            self.fail_next = False
-            raise RuntimeError("Simulated Kafka broker failure")
-        self.messages.append({"topic": topic, "key": key, "value": value})
+class KafkaPublishError(RuntimeError):
+    """Raised when publishing an event message to Kafka fails."""
 
 
-class KafkaCompatPublisher:
-    """Publishes legacy Kafka messages for event dispatches configured with delivery_mode='kafka'."""
+@dataclass(frozen=True)
+class KafkaPublishResult:
+    partition: int
+    offset: int
 
-    def __init__(
+
+@runtime_checkable
+class KafkaClientProtocol(Protocol):
+    async def ensure_topic(
         self,
-        session_factory: async_sessionmaker[AsyncSession],
-        producer: KafkaProducerProtocol | None = None,
-        batch_size: int = 100,
+        topic: str,
+        *,
+        num_partitions: int = 3,
+        replication_factor: int = 1,
+        create_if_missing: bool = True,
+    ) -> None: ...
+
+    async def publish(
+        self,
+        topic: str,
+        *,
+        key: str | None,
+        value: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> KafkaPublishResult: ...
+
+    async def close(self) -> None: ...
+
+
+class AioKafkaClient:
+    """Async Kafka producer and admin client backed by aiokafka (lazily imported)."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._producer: Any | None = None
+
+    def _connection_kwargs(self) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "bootstrap_servers": self.settings.kafka_bootstrap_servers,
+            "security_protocol": self.settings.kafka_security_protocol,
+        }
+        if self.settings.kafka_sasl_mechanism:
+            kwargs["sasl_mechanism"] = self.settings.kafka_sasl_mechanism
+        if self.settings.kafka_sasl_username is not None:
+            kwargs["sasl_plain_username"] = self.settings.kafka_sasl_username
+        if self.settings.kafka_sasl_password is not None:
+            kwargs["sasl_plain_password"] = self.settings.kafka_sasl_password
+        if self.settings.kafka_ssl_ca_pem:
+            ctx = ssl.create_default_context(cadata=self.settings.kafka_ssl_ca_pem)
+            kwargs["ssl_context"] = ctx
+        return kwargs
+
+    async def _get_producer(self) -> Any:
+        if self._producer is None:
+            try:
+                from aiokafka import AIOKafkaProducer  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise KafkaPublishError(
+                    "aiokafka is required when KAFKA_ENABLED=true; install coffee-scheduler[kafka]"
+                ) from exc
+            producer = AIOKafkaProducer(**self._connection_kwargs())
+            await producer.start()
+            self._producer = producer
+        return self._producer
+
+    async def ensure_topic(
+        self,
+        topic: str,
+        *,
+        num_partitions: int = 3,
+        replication_factor: int = 1,
+        create_if_missing: bool = True,
     ) -> None:
-        self.session_factory = session_factory
-        self.producer: KafkaProducerProtocol = producer or InMemoryKafkaProducer()
-        self.batch_size = batch_size
-
-    async def publish_pending_once(self) -> int:
-        published_count = 0
-        async with self.session_factory() as session:
-            stmt = (
-                select(DeliveryDispatch)
-                .where(
-                    DeliveryDispatch.status == "PENDING",
-                    DeliveryDispatch.delivery_mode == "kafka",
-                )
-                .order_by(DeliveryDispatch.created_at.asc())
-                .limit(self.batch_size)
+        try:
+            from aiokafka.admin import (  # type: ignore[import-not-found]
+                AIOKafkaAdminClient,
+                NewTopic,
             )
-            dispatches = (await session.execute(stmt)).scalars().all()
-            for dispatch in dispatches:
-                ev = await session.get(EventRecord, dispatch.event_id)
-                if ev is None:
-                    continue
+            from aiokafka.errors import TopicAlreadyExistsError  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise KafkaAdminError(
+                "aiokafka is required for Kafka topic administration; install coffee-scheduler[kafka]"
+            ) from exc
 
-                et_cfg = await get_event_type(
-                    session, dispatch.business_id, ev.event_type
+        admin = AIOKafkaAdminClient(**self._connection_kwargs())
+        try:
+            await admin.start()
+            existing = await admin.list_topics()
+            if topic in existing:
+                return
+            if not create_if_missing:
+                raise KafkaAdminError(
+                    f"Kafka topic '{topic}' does not exist and auto-creation is disabled; please pre-create it"
                 )
-                if et_cfg is not None:
-                    matching_rule = next(
-                        (
-                            r
-                            for r in [*et_cfg.default_services, *et_cfg.shared_grants]
-                            if r.recipient_service == dispatch.recipient_service
-                            and r.step == dispatch.step
-                        ),
-                        None,
-                    )
-                    if (
-                        matching_rule is not None
-                        and matching_rule.delivery_mode == "kafka"
-                        and not matching_rule.kafka_handoff_confirmed
-                    ):
-                        dispatch.last_error = "KAFKA_HANDOFF_NOT_CONFIRMED"
-                        await session.commit()
-                        log_event(
-                            logger,
-                            logging.WARNING,
-                            "kafka_handoff_not_confirmed",
-                            dispatch_id=dispatch.dispatch_id,
-                            event_id=dispatch.event_id,
-                            trace_id=dispatch.trace_id,
-                            recipient_service=dispatch.recipient_service,
-                            step=dispatch.step,
+            try:
+                await admin.create_topics(
+                    [
+                        NewTopic(
+                            name=topic,
+                            num_partitions=num_partitions,
+                            replication_factor=replication_factor,
                         )
-                        continue
+                    ]
+                )
+            except TopicAlreadyExistsError:
+                return
+        except KafkaAdminError:
+            raise
+        except Exception as exc:
+            raise KafkaAdminError(
+                f"Failed to ensure Kafka topic '{topic}': {exc}. Please verify broker permissions or pre-create the topic."
+            ) from exc
+        finally:
+            await admin.close()
 
-                if not dispatch.kafka_delivery_id:
-                    dispatch.kafka_delivery_id = uuid7(int(time.time() * 1000))
-                    await session.commit()
+    async def publish(
+        self,
+        topic: str,
+        *,
+        key: str | None,
+        value: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> KafkaPublishResult:
+        try:
+            producer = await self._get_producer()
+            kafka_headers = (
+                [(k, v.encode("utf-8")) for k, v in headers.items()] if headers else None
+            )
+            key_bytes = key.encode("utf-8") if key is not None else None
+            metadata = await producer.send_and_wait(
+                topic, value=value, key=key_bytes, headers=kafka_headers
+            )
+            return KafkaPublishResult(partition=int(metadata.partition), offset=int(metadata.offset))
+        except KafkaPublishError:
+            raise
+        except Exception as exc:
+            raise KafkaPublishError(f"Failed to publish message to topic '{topic}': {exc}") from exc
 
-                topic = dispatch.kafka_topic or f"coffee.delivery.{dispatch.recipient_service}"
-                message = {
-                    "delivery_id": dispatch.kafka_delivery_id,
-                    "event_id": dispatch.event_id,
-                    "trace_id": dispatch.trace_id,
-                    "source_task_id": ev.source_task_id,
-                    "business_id": dispatch.business_id,
-                    "business_request_id": ev.business_request_id,
-                    "event_type": ev.event_type,
-                    "recipient_service": dispatch.recipient_service,
-                    "step": dispatch.step,
-                    "emitted_at_ms": ev.emitted_at_ms,
-                    "summary": ev.summary,
-                    "artifacts": ev.artifacts,
-                }
-                try:
-                    await self.producer.publish(
-                        topic=topic,
-                        key=dispatch.event_id,
-                        value=message,
-                    )
-                    dispatch.status = "KAFKA_PUBLISHED"
-                    dispatch.kafka_topic = topic
-                    dispatch.kafka_published_at_ms = int(time.time() * 1000)
-                    dispatch.last_error = None
-                    await session.commit()
-                    published_count += 1
-                    log_event(
-                        logger,
-                        logging.INFO,
-                        "kafka_published",
-                        dispatch_id=dispatch.dispatch_id,
-                        event_id=dispatch.event_id,
-                        topic=topic,
-                        recipient_service=dispatch.recipient_service,
-                        step=dispatch.step,
-                    )
-                except Exception as exc:
-                    dispatch.last_error = str(exc)[:500]
-                    await session.commit()
-                    log_event(
-                        logger,
-                        logging.WARNING,
-                        "kafka_publish_failed",
-                        dispatch_id=dispatch.dispatch_id,
-                        event_id=dispatch.event_id,
-                        topic=topic,
-                        error=type(exc).__name__,
-                    )
-        return published_count
+    async def close(self) -> None:
+        if self._producer is not None:
+            await self._producer.stop()
+            self._producer = None
+
+
+@dataclass
+class InMemoryKafkaClient:
+    """In-memory Kafka client double for deterministic unit and API testing."""
+
+    topics: set[str] = field(default_factory=set)
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    fail_ensure_topic: Exception | None = None
+    fail_publish: Exception | None = None
+    _offsets: dict[str, int] = field(default_factory=dict)
+
+    async def ensure_topic(
+        self,
+        topic: str,
+        *,
+        num_partitions: int = 3,
+        replication_factor: int = 1,
+        create_if_missing: bool = True,
+    ) -> None:
+        if self.fail_ensure_topic is not None:
+            raise KafkaAdminError(str(self.fail_ensure_topic))
+        if topic in self.topics:
+            return
+        if not create_if_missing:
+            raise KafkaAdminError(
+                f"Kafka topic '{topic}' does not exist and auto-creation is disabled"
+            )
+        self.topics.add(topic)
+
+    async def publish(
+        self,
+        topic: str,
+        *,
+        key: str | None,
+        value: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> KafkaPublishResult:
+        if self.fail_publish is not None:
+            raise KafkaPublishError(str(self.fail_publish))
+        self.topics.add(topic)
+        offset = self._offsets.get(topic, 0)
+        self._offsets[topic] = offset + 1
+        self.messages.append(
+            {
+                "topic": topic,
+                "key": key,
+                "value": value,
+                "headers": dict(headers or {}),
+                "partition": 0,
+                "offset": offset,
+            }
+        )
+        return KafkaPublishResult(partition=0, offset=offset)
+
+    async def close(self) -> None:
+        return None

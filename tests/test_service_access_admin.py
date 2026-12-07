@@ -67,6 +67,7 @@ async def test_service_crud_filters_and_update(app_bundle):
         "administrator": False,
         "credentials": [],
         "grants": [],
+        "kafka_config": None,
     }
 
     # Duplicate -> 409

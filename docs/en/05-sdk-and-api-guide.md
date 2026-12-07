@@ -103,7 +103,7 @@ worker = Worker(
 | `GET` | `/api/v1/admin/workers` | List recently active workers |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/queues` | Register/adopt queues, set defaults, pause/resume, safe delete |
 | `GET/PUT/DELETE` | `/api/v1/admin/event-types` | Manage dynamic event type configs (decoupled from queues) |
-| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | Manage downstream subscriptions (HTTP / Kafka) |
+| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | Manage downstream subscriptions |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/services` | Manage services, credentials, and grants |
 
 ---

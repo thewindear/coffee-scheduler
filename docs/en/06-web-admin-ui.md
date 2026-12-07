@@ -26,7 +26,7 @@ The `web/` directory provides a built-in management console built with `React 19
 | `/workers` | **Workers Monitor** | Inspect recently active workers by service and queue, last-seen IP, and heartbeat window |
 | `/cron-jobs` | **Cron Jobs** | Create/edit/toggle Cron rules with **human-readable descriptions** and **next 5 trigger previews** |
 | `/admin/event-types` | **Event Types** | Dynamically configure `business_id + event_type` (no queue binding), retention, `e2e_timeout_seconds`, and `default_services` / `shared_grants` without restarts |
-| `/admin/subscriptions` | **Subscriptions** | Create, disable, and re-enable downstream HTTP / Kafka subscriptions bound to an `event_type` |
+| `/admin/subscriptions` | **Subscriptions** | Create, disable, and re-enable downstream subscriptions bound to an `event_type` |
 | `/admin/services` | **Services & Access** | Manage services, issue/rotate/revoke credentials (one-time copy prompt), and add/remove grants with self-lockout and last-admin protection |
 
 ---

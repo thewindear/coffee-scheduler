@@ -1,9 +1,18 @@
+from datetime import datetime
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import AuthenticatedRoute, get_identity, get_metadata_cache, get_session_factory
+from app.api.deps import (
+    AuthenticatedRoute,
+    get_app_settings,
+    get_identity,
+    get_metadata_cache,
+    get_session_factory,
+)
 from app.api.v1.auth import GrantResponse
 from app.core.access import (
     Grant,
@@ -13,6 +22,8 @@ from app.core.access import (
     set_grant,
     validate_grant_scope,
 )
+from app.core.config import Settings
+from app.core.crypto import encrypt_secret
 from app.core.metadata_cache import MetadataCache
 from app.models.tables import (
     CronJob,
@@ -20,6 +31,7 @@ from app.models.tables import (
     ServiceCredential,
     ServiceGrant,
     ServiceIdentity,
+    ServiceKafkaConfig,
     SubscriptionQueue,
 )
 
@@ -80,6 +92,37 @@ class ServiceUpdateRequest(BaseModel):
         return _validate_optional_name(value, "business_id")
 
 
+class ServiceKafkaConfigUpsertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bootstrap_servers: str = Field(..., min_length=1, max_length=512)
+    security_protocol: Literal["PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"] = "PLAINTEXT"
+    sasl_mechanism: Literal["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"] | None = None
+    sasl_username: str | None = Field(default=None, max_length=128)
+    sasl_password: str | None = Field(default=None, max_length=512)
+    ssl_ca_pem: str | None = None
+
+    @field_validator("bootstrap_servers")
+    @classmethod
+    def check_bootstrap_servers(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("bootstrap_servers must not be empty")
+        return stripped
+
+
+class ServiceKafkaConfigResponse(BaseModel):
+    service_name: str
+    bootstrap_servers: str
+    security_protocol: str
+    sasl_mechanism: str | None = None
+    sasl_username: str | None = None
+    has_sasl_password: bool = False
+    has_ssl_ca_pem: bool = False
+    config_version: int
+    updated_at: datetime
+
+
 class ServiceSummaryResponse(BaseModel):
     service_name: str
     business_id: str | None = None
@@ -87,6 +130,7 @@ class ServiceSummaryResponse(BaseModel):
     active_credential_count: int
     total_credential_count: int
     grant_count: int
+    kafka_configured: bool = False
 
 
 class CredentialResponse(BaseModel):
@@ -104,6 +148,7 @@ class ServiceDetailResponse(BaseModel):
     administrator: bool
     credentials: list[CredentialResponse] = Field(default_factory=list)
     grants: list[GrantResponse] = Field(default_factory=list)
+    kafka_config: ServiceKafkaConfigResponse | None = None
 
 
 class GrantMutationRequest(BaseModel):
@@ -154,6 +199,20 @@ async def _admin_count(session: AsyncSession) -> int:
     return int(count or 0)
 
 
+def _kafka_config_to_response(row: ServiceKafkaConfig) -> ServiceKafkaConfigResponse:
+    return ServiceKafkaConfigResponse(
+        service_name=row.service_name,
+        bootstrap_servers=row.bootstrap_servers,
+        security_protocol=row.security_protocol,
+        sasl_mechanism=row.sasl_mechanism,
+        sasl_username=row.sasl_username,
+        has_sasl_password=bool(row.sasl_password_encrypted),
+        has_ssl_ca_pem=bool(row.ssl_ca_pem),
+        config_version=row.config_version,
+        updated_at=row.updated_at,
+    )
+
+
 async def _build_service_detail(
     session: AsyncSession, service: ServiceIdentity
 ) -> ServiceDetailResponse:
@@ -176,6 +235,7 @@ async def _build_service_detail(
             )
         )
     ).all()
+    kafka_row = await session.get(ServiceKafkaConfig, service.name)
     return ServiceDetailResponse(
         service_name=service.name,
         business_id=service.business_id,
@@ -193,6 +253,7 @@ async def _build_service_detail(
             )
             for row in grant_rows
         ],
+        kafka_config=_kafka_config_to_response(kafka_row) if kafka_row is not None else None,
     )
 
 
@@ -233,6 +294,15 @@ async def list_services(
                 .group_by(ServiceGrant.service_name)
             )
         ).all()
+        kafka_rows = set(
+            (
+                await session.scalars(
+                    select(ServiceKafkaConfig.service_name).where(
+                        ServiceKafkaConfig.service_name.in_(names)
+                    )
+                )
+            ).all()
+        )
 
     active_creds: dict[str, int] = {}
     total_creds: dict[str, int] = {}
@@ -250,6 +320,7 @@ async def list_services(
             active_credential_count=active_creds.get(row.name, 0),
             total_credential_count=total_creds.get(row.name, 0),
             grant_count=grant_counts.get(row.name, 0),
+            kafka_configured=row.name in kafka_rows,
         )
         for row in services
     ]
@@ -375,6 +446,9 @@ async def delete_service(
                 detail=f"Service is referenced by: {', '.join(blockers)}",
             )
 
+        await session.execute(
+            delete(ServiceKafkaConfig).where(ServiceKafkaConfig.service_name == service_name)
+        )
         await session.execute(delete(ServiceGrant).where(ServiceGrant.service_name == service_name))
         await session.execute(
             delete(ServiceCredential).where(ServiceCredential.service_name == service_name)
@@ -513,6 +587,95 @@ async def revoke_service_grant(
             Grant(req.operation, req.business_id, req.queue, req.event_type),
             revoke=True,
         )
+    if cache is not None:
+        await cache.publish_invalidation(scope="service", service_name=service_name)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{service_name}/kafka-config", response_model=ServiceKafkaConfigResponse)
+async def get_service_kafka_config(
+    service_name: str,
+    identity: Identity = Depends(get_identity),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> ServiceKafkaConfigResponse:
+    _require_admin(identity)
+    async with session_factory() as session:
+        await _get_service_or_404(session, service_name)
+        row = await session.get(ServiceKafkaConfig, service_name)
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Service Kafka config does not exist",
+            )
+        return _kafka_config_to_response(row)
+
+
+@router.put("/{service_name}/kafka-config", response_model=ServiceKafkaConfigResponse)
+async def upsert_service_kafka_config(
+    service_name: str,
+    req: ServiceKafkaConfigUpsertRequest,
+    identity: Identity = Depends(get_identity),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
+    cfg: Settings = Depends(get_app_settings),
+) -> ServiceKafkaConfigResponse:
+    _require_admin(identity)
+    encrypted_password: str | None = None
+    if req.sasl_password is not None:
+        try:
+            encrypted_password = encrypt_secret(req.sasl_password, cfg.kafka_config_encryption_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    async with session_factory.begin() as session:
+        await _get_service_or_404(session, service_name, lock=True)
+        row = await session.get(ServiceKafkaConfig, service_name, with_for_update=True)
+        if row is None:
+            row = ServiceKafkaConfig(
+                service_name=service_name,
+                bootstrap_servers=req.bootstrap_servers,
+                security_protocol=req.security_protocol,
+                sasl_mechanism=req.sasl_mechanism,
+                sasl_username=req.sasl_username,
+                sasl_password_encrypted=encrypted_password,
+                ssl_ca_pem=req.ssl_ca_pem,
+                config_version=1,
+            )
+            session.add(row)
+        else:
+            row.bootstrap_servers = req.bootstrap_servers
+            row.security_protocol = req.security_protocol
+            row.sasl_mechanism = req.sasl_mechanism
+            row.sasl_username = req.sasl_username
+            if req.sasl_password is not None:
+                row.sasl_password_encrypted = encrypted_password
+            row.ssl_ca_pem = req.ssl_ca_pem
+            row.config_version += 1
+        await session.flush()
+        await session.refresh(row)
+        resp = _kafka_config_to_response(row)
+    if cache is not None:
+        await cache.publish_invalidation(scope="service", service_name=service_name)
+    return resp
+
+
+@router.delete("/{service_name}/kafka-config", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_service_kafka_config(
+    service_name: str,
+    identity: Identity = Depends(get_identity),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
+) -> Response:
+    _require_admin(identity)
+    async with session_factory.begin() as session:
+        await _get_service_or_404(session, service_name, lock=True)
+        row = await session.get(ServiceKafkaConfig, service_name, with_for_update=True)
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Service Kafka config does not exist",
+            )
+        await session.delete(row)
     if cache is not None:
         await cache.publish_invalidation(scope="service", service_name=service_name)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

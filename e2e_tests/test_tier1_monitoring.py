@@ -435,9 +435,6 @@ async def test_f03_delivery_stats_and_backlog_aggregation(app_bundle):
         "target_failed_count",
         "auto_retry_count",
         "manual_rerun_count",
-        "kafka_published_count",
-        "kafka_failed_count",
-        "kafka_unknown_target_count",
         "e2e_timeout_count",
     }
     assert expected_counters.issubset(stats.keys())
@@ -1058,7 +1055,7 @@ def test_f09_drawers_share_multi_hop_trace_and_event_actions():
 
 def test_f09_status_badge_supports_extended_delivery_statuses():
     content = read_frontend_file("src/components/common/StatusBadge.tsx")
-    for status_name in ("DELAYED", "DISPATCHED", "KAFKA_PUBLISHED", "PENDING_DISPATCH", "UNKNOWN"):
+    for status_name in ("DELAYED", "DISPATCHED", "PENDING_DISPATCH", "UNKNOWN"):
         assert status_name in content, (
             f"StatusBadge.tsx missing extended status style for {status_name!r}"
         )

@@ -41,6 +41,21 @@ FLUSHER_DURATION = Histogram(
     "coffee_scheduler_flusher_duration_seconds",
     "Time spent executing and committing a task record batch",
 )
+KAFKA_EVENTS_PUBLISHED = Counter(
+    "coffee_scheduler_kafka_events_published_total",
+    "Total number of event outbox messages published to Kafka",
+    ["topic", "dispatch_kind"],
+)
+KAFKA_PUBLISH_ERRORS = Counter(
+    "coffee_scheduler_kafka_publish_errors_total",
+    "Total number of Kafka outbox publish failures",
+    ["topic"],
+)
+KAFKA_RECEIPTS_REPORTED = Counter(
+    "coffee_scheduler_kafka_receipts_reported_total",
+    "Total number of Kafka consumption receipts reported by SDK",
+    ["status"],
+)
 
 
 async def refresh_queue_metrics(request: Request) -> None:

@@ -63,7 +63,6 @@ async def test_dispatch_once_continuous_drain_and_batch_event_load(app_bundle):
                     recipient_service=f"rec-{idx}",
                     step="step-1",
                     target_queue="proc_q",
-                    delivery_mode="http",
                     dispatch_kind="normal",
                     normal_dedup_key=f"dedup-{idx}",
                     status="PENDING",

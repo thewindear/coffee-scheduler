@@ -2,7 +2,12 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from app.api.deps import AuthenticatedRoute, get_dispatcher, get_identity
 from app.core.access import Identity
-from app.schemas.delivery import RerunStepRequest, RerunStepResponse
+from app.schemas.delivery import (
+    KafkaReceiptBatchRequest,
+    KafkaReceiptBatchResponse,
+    RerunStepRequest,
+    RerunStepResponse,
+)
 from app.schemas.events import (
     EventArtifactsResponse,
     EventBatchEmitRequest,
@@ -101,6 +106,15 @@ async def rerun_event_delivery_step(
     delivery_dispatcher: DeliveryDispatcher = Depends(get_delivery_dispatcher),
 ) -> RerunStepResponse:
     return await delivery_dispatcher.rerun_step(event_id, recipient_service, step, req, identity)
+
+
+@router.post("/events/kafka-receipts/batch", response_model=KafkaReceiptBatchResponse)
+async def report_kafka_receipts_batch(
+    req: KafkaReceiptBatchRequest,
+    identity: Identity = Depends(get_identity),
+    delivery_dispatcher: DeliveryDispatcher = Depends(get_delivery_dispatcher),
+) -> KafkaReceiptBatchResponse:
+    return await delivery_dispatcher.report_kafka_receipts_batch(req, identity)
 
 
 @router.get("/traces/{trace_id}", response_model=TraceResponse)

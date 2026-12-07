@@ -108,7 +108,7 @@ worker = Worker(
 | `GET` | `/api/v1/admin/workers` | 查询近期活跃 Worker |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/queues` | 队列注册/纳管、默认参数、暂停/恢复与安全删除 |
 | `GET/PUT/DELETE` | `/api/v1/admin/event-types` | 动态事件类型配置（无队列绑定） |
-| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | 下游结果订阅管理（HTTP / Kafka） |
+| `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | 下游结果订阅管理 |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/services` | 服务身份、凭证签发/吊销与操作授权 |
 
 ---

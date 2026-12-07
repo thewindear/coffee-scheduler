@@ -129,7 +129,24 @@ Reusing an `idempotency_key` with identical content returns the original event w
 | `get_event_artifacts(event_id)` | `GET /events/{id}/artifacts` |
 | `rerun_event_delivery(event_id, recipient_service, step, idempotency_key=)` | `POST /events/{id}/deliveries/{svc}/{step}/rerun` |
 | `get_trace(trace_id)` | `GET /traces/{trace_id}` |
+| `get_kafka_config(version=)` → `KafkaConfigResponse \| None` | `GET /sdk/kafka-config` |
+| `report_kafka_receipts_batch(receipts)` → `KafkaReceiptBatchResult` | `POST /events/kafka-receipts/batch` |
 
 `TaskAckResult` carries `event_id`, `trace_id` and `dispatch_count` when the ACK emitted
 an event. See [`examples/`](../../examples/README.md) for a complete collector → ETL / QA
 pipeline.
+
+## Kafka Event Consumer
+
+Install the optional Kafka extra when consuming event subscriptions via Kafka:
+
+```bash
+pip install "coffee-scheduler-worker[kafka]"
+```
+
+With only `SCHEDULER_URL` and `SCHEDULER_TOKEN`, `KafkaEventConsumer` pulls connection
+credentials and active subscriptions from the platform, polls `config_version` for hot
+reloads, filters targeted `rerun` / `shared` headers, retries transient failures before
+committing offsets, micro-batches consumption receipts back to the scheduler, and supports
+downstream DAG emission via `await ctx.emit_event(...)`. See
+[`examples/kafka_event_consumer.py`](../../examples/kafka_event_consumer.py).

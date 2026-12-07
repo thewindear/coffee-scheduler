@@ -5,8 +5,9 @@ export interface SubscriptionResponse {
   event_type: string
   recipient_service: string
   step: string
-  queue: string
-  delivery_mode: 'http' | 'kafka'
+  delivery_mode: 'queue' | 'kafka'
+  queue: string | null
+  kafka_group_id: string | null
   kafka_topic: string | null
   enabled: boolean
 }
@@ -21,9 +22,9 @@ export interface SubscriptionCreateRequest {
   event_type: string
   recipient_service: string
   step: string
-  queue: string
-  delivery_mode?: 'http' | 'kafka'
-  kafka_topic?: string | null
+  delivery_mode?: 'queue' | 'kafka'
+  queue?: string | null
+  kafka_group_id?: string | null
 }
 
 export interface SubscriptionUpdateRequest {

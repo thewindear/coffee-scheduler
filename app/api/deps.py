@@ -7,9 +7,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, authenticate_cached
+from app.core.config import Settings
 from app.core.logging import log_event
 from app.core.metadata_cache import MetadataCache
 from app.services.dispatcher import TaskDispatcher
+from app.services.kafka_publisher import KafkaClientProtocol
 
 logger = logging.getLogger(__name__)
 bearer = HTTPBearer(auto_error=False)
@@ -25,6 +27,14 @@ def get_session_factory(request: Request) -> async_sessionmaker[AsyncSession]:
 
 def get_metadata_cache(request: Request) -> MetadataCache | None:
     return getattr(request.app.state, "metadata_cache", None)
+
+
+def get_app_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def get_kafka_client(request: Request) -> KafkaClientProtocol | None:
+    return getattr(request.app.state, "kafka_client", None)
 
 
 async def get_identity(

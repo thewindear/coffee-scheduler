@@ -12,6 +12,7 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -325,11 +326,32 @@ class DeliveryDispatch(Base):
     step: Mapped[str] = mapped_column(
         ScopeName, nullable=False, comment="目标接收服务的订阅步骤名"
     )
-    target_queue: Mapped[str] = mapped_column(
-        ScopeName, nullable=False, comment="下游任务投递的目标逻辑队列名"
+    target_queue: Mapped[str | None] = mapped_column(
+        ScopeName, nullable=True, comment="下游任务投递的目标逻辑队列名（queue 模式必填）"
     )
     delivery_mode: Mapped[str] = mapped_column(
-        String(16), nullable=False, comment="交付方式（http 下游拉取任务 / kafka 兼容发布）"
+        String(16),
+        nullable=False,
+        default="queue",
+        comment="交付模式（queue 队列拉取 / kafka 共享 Topic）",
+    )
+    kafka_topic: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="Kafka 交付目标共享 Topic 名称"
+    )
+    kafka_group_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="Kafka 订阅方独立消费组 ID"
+    )
+    kafka_published_at_ms: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment="事件成功写入 Kafka 的时间戳（ms）"
+    )
+    consumed_at_ms: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment="SDK 上报消费完成或失败的时间戳（ms）"
+    )
+    duration_ms: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="SDK 业务回调执行耗时（ms）"
+    )
+    receipt: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True, comment="SDK 上报的消费回执摘要（JSON）"
     )
     dispatch_kind: Mapped[str] = mapped_column(
         String(16),
@@ -356,15 +378,6 @@ class DeliveryDispatch(Base):
     )
     parent_dispatch_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True, comment="补跑派发关联的原派发记录 ID"
-    )
-    kafka_delivery_id: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, comment="Kafka 兼容发布的固定交付标识，用于重试幂等"
-    )
-    kafka_topic: Mapped[str | None] = mapped_column(
-        String(128), nullable=True, comment="Kafka 兼容发布的目标 Topic 名"
-    )
-    kafka_published_at_ms: Mapped[int | None] = mapped_column(
-        BigInteger, nullable=True, comment="Kafka Broker 确认发布的时间戳（ms）"
     )
     last_error: Mapped[str | None] = mapped_column(
         String(512), nullable=True, comment="最近一次派发或发布失败的错误信息"
@@ -522,18 +535,21 @@ class EventSubscription(Base):
     step: Mapped[str] = mapped_column(
         ScopeName, primary_key=True, comment="接收服务对应的处理步骤名"
     )
-    queue: Mapped[str] = mapped_column(
+    queue: Mapped[str | None] = mapped_column(
         ForeignKey("subscription_queues.queue"),
-        comment="派发目标处理队列名，关联 subscription_queues.queue",
+        nullable=True,
+        comment="派发目标处理队列名，关联 subscription_queues.queue（queue 模式必填）",
     )
     delivery_mode: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
-        default="http",
-        comment="订阅交付方式（http 下游拉取任务 / kafka 兼容发布）",
+        default="queue",
+        comment="交付模式（queue 队列拉取 / kafka 共享 Topic）",
     )
-    kafka_topic: Mapped[str | None] = mapped_column(
-        String(128), nullable=True, comment="Kafka 兼容发布的目标 Topic 名"
+    kafka_group_id: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        comment="Kafka 模式下该订阅方的独立消费组 ID",
     )
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, comment="订阅是否启用（true 启用 / false 停用）"
@@ -562,6 +578,11 @@ class EventTypeConfigRecord(Base):
         nullable=False,
         default=True,
         comment="该事件类型是否允许发射与派发",
+    )
+    kafka_topic: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        comment="Kafka 共享 Topic 名称（未配置时默认 cs.events.{business_id}.{event_type}）",
     )
     default_services: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON,
@@ -627,6 +648,130 @@ class QueueRecord(Base):
         nullable=False,
         default=False,
         comment="是否暂停消费（true 暂停拉取但允许入队 / false 正常消费）",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False),
+        nullable=False,
+        server_default=func.now(),
+        comment="记录创建时间（UTC）",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+        comment="记录最后更新时间（UTC）",
+    )
+
+
+class ServiceKafkaConfig(Base):
+    __tablename__ = "service_kafka_configs"
+    __table_args__ = {
+        "mysql_charset": "utf8mb4",
+        "mysql_collate": "utf8mb4_0900_bin",
+        "comment": "服务级 Kafka 消费端接入配置表，支持按服务绑定跨局域网接入地址与加密凭证",
+    }
+
+    service_name: Mapped[str] = mapped_column(
+        ForeignKey("service_identities.name"),
+        primary_key=True,
+        comment="关联的服务身份名称，关联 service_identities.name",
+    )
+    bootstrap_servers: Mapped[str] = mapped_column(
+        String(512), nullable=False, comment="下发给该服务 SDK 的 Kafka Broker 地址列表"
+    )
+    security_protocol: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="PLAINTEXT",
+        comment="Kafka 安全协议（PLAINTEXT / SSL / SASL_PLAINTEXT / SASL_SSL）",
+    )
+    sasl_mechanism: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, comment="SASL 认证机制（PLAIN / SCRAM-SHA-256 / SCRAM-SHA-512）"
+    )
+    sasl_username: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="SASL 认证用户名"
+    )
+    sasl_password_encrypted: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="对称加密存储的 SASL 认证密码"
+    )
+    ssl_ca_pem: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="可选 TLS CA 证书内容（PEM 格式）"
+    )
+    config_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, comment="配置递增版本号，变更时递增触发 SDK 热更新"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+        comment="配置最后更新时间（UTC）",
+    )
+
+
+class EventKafkaOutbox(Base):
+    __tablename__ = "event_kafka_outbox"
+    __table_args__ = (
+        Index("idx_kafka_outbox_pending", "status", "created_at"),
+        Index("idx_kafka_outbox_event", "event_id"),
+        {
+            "mysql_engine": "InnoDB",
+            "mysql_charset": "utf8mb4",
+            "comment": "事件级 Kafka 可靠发布 Outbox 表，保证同一事件向共享 Topic 仅发布一次及定向补跑投递",
+        },
+    )
+
+    outbox_id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, comment="Outbox 记录唯一 ID（UUIDv7）"
+    )
+    event_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, comment="关联的事件唯一 ID"
+    )
+    trace_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, comment="全局链路追踪 ID（兼作 Kafka Partition Key）"
+    )
+    business_id: Mapped[str] = mapped_column(
+        ScopeName, nullable=False, comment="所属业务标识"
+    )
+    event_type: Mapped[str] = mapped_column(
+        ScopeName, nullable=False, comment="事件类型"
+    )
+    topic: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment="目标 Kafka Topic 名称"
+    )
+    dispatch_kind: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="normal",
+        comment="投递类型（normal 共享广播 / rerun 单步定向补跑 / shared 按需共享）",
+    )
+    target_service: Mapped[str | None] = mapped_column(
+        ScopeName, nullable=True, comment="定向投递的目标接收服务身份"
+    )
+    target_step: Mapped[str | None] = mapped_column(
+        ScopeName, nullable=True, comment="定向投递的目标处理步骤名"
+    )
+    target_dispatch_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, comment="定向投递关联的 DeliveryDispatch ID"
+    )
+    status: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default="PENDING",
+        comment="Outbox 发布状态（PENDING 待发布 / PUBLISHED 已发布）",
+    )
+    partition: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="写入成功的 Kafka 分区号"
+    )
+    offset: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment="写入成功的 Kafka Offset"
+    )
+    last_error: Mapped[str | None] = mapped_column(
+        String(512), nullable=True, comment="最近一次发布失败的错误信息"
+    )
+    published_at_ms: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment="成功发布到 Kafka 的时间戳（ms）"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=False),

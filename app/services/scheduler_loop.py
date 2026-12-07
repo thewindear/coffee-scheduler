@@ -39,7 +39,6 @@ class SchedulerEngine:
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
         delivery_dispatcher: Any | None = None,
-        kafka_publisher: Any | None = None,
     ) -> None:
         self.redis_mgr = redis_mgr
         self.redis = redis_mgr.redis
@@ -49,7 +48,6 @@ class SchedulerEngine:
         self.session_factory = session_factory
         self.settings = settings
         self.delivery_dispatcher = delivery_dispatcher
-        self.kafka_publisher = kafka_publisher
         self._stop_event = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -393,17 +391,17 @@ class SchedulerEngine:
                     name="sched-delivery-reconcile",
                 )
             )
-        if self.kafka_publisher is not None:
-            self._tasks.append(
-                asyncio.create_task(
-                    self._run_periodic(
-                        "kafka-publish",
-                        self.settings.delivery_dispatch_interval_ms,
-                        self.kafka_publisher.publish_pending_once,
-                    ),
-                    name="sched-kafka-publish",
+            if getattr(self.delivery_dispatcher, "kafka_client", None) is not None:
+                self._tasks.append(
+                    asyncio.create_task(
+                        self._run_periodic(
+                            "kafka-publish",
+                            self.settings.kafka_publish_interval_ms,
+                            self.delivery_dispatcher.publish_kafka_once,
+                        ),
+                        name="sched-kafka-publish",
+                    )
                 )
-            )
 
     async def stop(self) -> None:
         self._stop_event.set()

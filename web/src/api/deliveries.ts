@@ -22,16 +22,19 @@ export interface DispatchTraceItem {
   dispatch_id: string
   recipient_service: string
   step: string
-  target_queue: string
-  delivery_mode: string
+  delivery_mode?: string
+  target_queue: string | null
+  kafka_topic?: string | null
+  kafka_group_id?: string | null
+  kafka_published_at_ms?: number | null
+  consumed_at_ms?: number | null
+  duration_ms?: number | null
+  receipt?: Record<string, unknown> | null
   dispatch_kind: string
   status: string
   target_task_id: string | null
   parent_dispatch_id: string | null
   rerun_idempotency_key: string | null
-  kafka_delivery_id: string | null
-  kafka_topic: string | null
-  kafka_published_at_ms: number | null
   last_error: string | null
   target_status: string
   target_task: TargetTaskTrace | null
@@ -69,10 +72,10 @@ export interface DeliveryStatsResponse {
   target_failed_count: number
   auto_retry_count: number
   manual_rerun_count: number
-  kafka_published_count: number
-  kafka_failed_count: number
-  kafka_unknown_target_count: number
   e2e_timeout_count: number
+  kafka_published_count?: number
+  kafka_consumed_count?: number
+  kafka_failed_count?: number
 }
 
 export interface DeliveryBacklogParams {

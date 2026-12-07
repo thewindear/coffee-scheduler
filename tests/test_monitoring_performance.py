@@ -104,7 +104,6 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             recipient_service="rec",
                             step="s1",
                             target_queue="proc_q",
-                            delivery_mode="http",
                             dispatch_kind="normal",
                             normal_dedup_key=f"d-{s_idx}-{d_idx}",
                             status="DISPATCHED",
@@ -112,8 +111,8 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             emitted_at_ms=now_ms - 30_000,
                         )
                     )
-                elif d_idx < 5:
-                    # HTTP DEAD (2 retries) -> timed out
+                else:
+                    # DEAD (2 retries) -> timed out
                     proc_id = uuid7(now_ms + 2000 + s_idx * 10 + d_idx)
                     session.add(
                         TaskRecord(
@@ -140,48 +139,10 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                             recipient_service="rec",
                             step="s2",
                             target_queue="proc_q",
-                            delivery_mode="http",
                             dispatch_kind="rerun",
                             rerun_idempotency_key=f"r-{s_idx}-{d_idx}",
                             status="DISPATCHED",
                             target_task_id=proc_id,
-                            emitted_at_ms=now_ms - 30_000,
-                        )
-                    )
-                elif d_idx < 8:
-                    # Kafka published (not timed out)
-                    session.add(
-                        DeliveryDispatch(
-                            dispatch_id=disp_id,
-                            event_id=ev_id,
-                            trace_id=trace_id,
-                            business_id="biz-mon",
-                            recipient_service="rec",
-                            step="s3",
-                            target_queue="proc_q",
-                            delivery_mode="kafka",
-                            dispatch_kind="normal",
-                            normal_dedup_key=f"d-{s_idx}-{d_idx}",
-                            status="KAFKA_PUBLISHED",
-                            emitted_at_ms=now_ms - 30_000,
-                        )
-                    )
-                else:
-                    # Kafka failed -> timed out
-                    session.add(
-                        DeliveryDispatch(
-                            dispatch_id=disp_id,
-                            event_id=ev_id,
-                            trace_id=trace_id,
-                            business_id="biz-mon",
-                            recipient_service="rec",
-                            step="s4",
-                            target_queue="proc_q",
-                            delivery_mode="kafka",
-                            dispatch_kind="normal",
-                            normal_dedup_key=f"d-{s_idx}-{d_idx}",
-                            status="PENDING",
-                            last_error="broker_down",
                             emitted_at_ms=now_ms - 30_000,
                         )
                     )
@@ -193,13 +154,10 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
 
     assert body["event_emitted_count"] == 2
     assert body["target_succeeded_count"] == 6
-    assert body["target_failed_count"] == 4
-    assert body["auto_retry_count"] == 6 * 1 + 4 * 2
-    assert body["manual_rerun_count"] == 4
-    assert body["kafka_published_count"] == 6
-    assert body["kafka_failed_count"] == 4
-    assert body["kafka_unknown_target_count"] == 6
-    assert body["e2e_timeout_count"] == 4 + 4  # 4 HTTP DEAD + 4 Kafka failed
+    assert body["target_failed_count"] == 14
+    assert body["auto_retry_count"] == 6 * 1 + 14 * 2
+    assert body["manual_rerun_count"] == 14
+    assert body["e2e_timeout_count"] == 14
 
     # Constant number of SQL queries (2 aggregate queries), never N+1
     assert len(queries) <= 3

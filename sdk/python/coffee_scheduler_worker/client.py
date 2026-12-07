@@ -97,6 +97,9 @@ class EventEmitItem:
     idempotency_key: str | None = None
     producer_id: str | None = None
     recipient_services: list[str] | None = None
+    trace_id: str | None = None
+    parent_event_id: str | None = None
+    depth: int | None = None
 
     @classmethod
     def from_value(cls, value: "EventEmitItem | Mapping[str, Any]") -> "EventEmitItem":
@@ -123,6 +126,9 @@ class EventEmitItem:
                 "recipient_services": (
                     None if self.recipient_services is None else list(self.recipient_services)
                 ),
+                "trace_id": self.trace_id,
+                "parent_event_id": self.parent_event_id,
+                "depth": self.depth,
             }
         )
 
@@ -136,6 +142,77 @@ class EventEmitResult:
     depth: int = 0
     dispatch_count: int = 0
     deduplicated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class KafkaConnectionConfig:
+    bootstrap_servers: str
+    security_protocol: str = "PLAINTEXT"
+    sasl_mechanism: str | None = None
+    sasl_username: str | None = None
+    sasl_password: str | None = None
+    ssl_ca_pem: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class KafkaSubscriptionItem:
+    business_id: str
+    event_type: str
+    topic: str
+    group_id: str
+    step: str
+
+
+@dataclass(frozen=True, slots=True)
+class KafkaConfigResponse:
+    service_name: str
+    config_version: str
+    kafka_configured: bool
+    connection: KafkaConnectionConfig | None = None
+    subscriptions: list[KafkaSubscriptionItem] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class KafkaReceiptItem:
+    event_id: str
+    step: str
+    status: str
+    dispatch_id: str | None = None
+    consumed_at_ms: int | None = None
+    duration_ms: int | None = None
+    error_message: str | None = None
+    receipt: dict[str, Any] | None = None
+
+    @classmethod
+    def from_value(cls, value: "KafkaReceiptItem | Mapping[str, Any]") -> "KafkaReceiptItem":
+        if isinstance(value, KafkaReceiptItem):
+            return value
+        if isinstance(value, Mapping):
+            unknown = set(value) - {f.name for f in fields(cls)}
+            if unknown:
+                raise ValueError(f"Unknown kafka receipt fields: {sorted(unknown)}")
+            return cls(**value)
+        raise TypeError("receipts must be KafkaReceiptItem instances or mappings")
+
+    def to_payload(self) -> dict[str, Any]:
+        return _compact(
+            {
+                "event_id": self.event_id,
+                "step": self.step,
+                "status": self.status,
+                "dispatch_id": self.dispatch_id,
+                "consumed_at_ms": self.consumed_at_ms,
+                "duration_ms": self.duration_ms,
+                "error_message": self.error_message,
+                "receipt": self.receipt,
+            }
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class KafkaReceiptBatchResult:
+    updated_count: int
+    deduplicated_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,6 +510,9 @@ class SchedulerClient:
         idempotency_key: str | None = None,
         producer_id: str | None = None,
         recipient_services: list[str] | None = None,
+        trace_id: str | None = None,
+        parent_event_id: str | None = None,
+        depth: int | None = None,
     ) -> EventEmitResult:
         """Report one autonomous event (``POST /events``).
 
@@ -449,6 +529,9 @@ class SchedulerClient:
             idempotency_key=idempotency_key,
             producer_id=producer_id,
             recipient_services=recipient_services,
+            trace_id=trace_id,
+            parent_event_id=parent_event_id,
+            depth=depth,
         )
         response = await self._request("POST", "events", item.to_payload())
         return _from_mapping(EventEmitResult, response)
@@ -469,6 +552,33 @@ class SchedulerClient:
 
     async def get_event_artifacts(self, event_id: str) -> dict[str, Any]:
         return await self._request("GET", f"events/{quote(event_id, safe='')}/artifacts")
+
+    async def get_kafka_config(self, *, version: str | None = None) -> KafkaConfigResponse | None:
+        """Fetch service-level Kafka connection and subscription config (None on 304)."""
+        params = {"version": version} if version is not None else None
+        response = await self._http.get("sdk/kafka-config", params=params)
+        if response.status_code == 304:
+            return None
+        response.raise_for_status()
+        data = response.json()
+        conn_raw = data.get("connection")
+        conn = _from_mapping(KafkaConnectionConfig, conn_raw) if conn_raw is not None else None
+        subs = [_from_mapping(KafkaSubscriptionItem, item) for item in data.get("subscriptions", [])]
+        return KafkaConfigResponse(
+            service_name=data["service_name"],
+            config_version=data["config_version"],
+            kafka_configured=bool(data["kafka_configured"]),
+            connection=conn,
+            subscriptions=subs,
+        )
+
+    async def report_kafka_receipts_batch(
+        self, receipts: Sequence[KafkaReceiptItem | Mapping[str, Any]]
+    ) -> KafkaReceiptBatchResult:
+        """Report a micro-batch of Kafka consumption receipts."""
+        body = {"receipts": [KafkaReceiptItem.from_value(item).to_payload() for item in receipts]}
+        response = await self._request("POST", "events/kafka-receipts/batch", body)
+        return _from_mapping(KafkaReceiptBatchResult, response)
 
     async def rerun_event_delivery(
         self,

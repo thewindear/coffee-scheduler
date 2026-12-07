@@ -31,7 +31,9 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
   const [eventType, setEventType] = useState('')
   const [recipientService, setRecipientService] = useState('')
   const [step, setStep] = useState('')
+  const [deliveryMode, setDeliveryMode] = useState<'queue' | 'kafka'>('queue')
   const [queue, setQueue] = useState('')
+  const [kafkaGroupId, setKafkaGroupId] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
 
   const types = useQuery({
@@ -46,7 +48,9 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
     setEventType('')
     setRecipientService('')
     setStep('')
+    setDeliveryMode('queue')
     setQueue('')
+    setKafkaGroupId('')
     setFormError(null)
   }, [open])
 
@@ -71,8 +75,9 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
     const svc = recipientService.trim()
     const stp = step.trim()
     const q = queue.trim()
+    const grp = kafkaGroupId.trim()
 
-    if (!biz || !type || !svc || !stp || !q) {
+    if (!biz || !type || !svc || !stp || (deliveryMode === 'queue' && !q)) {
       setFormError(t('subscriptions.validation.allFieldsRequired'))
       return
     }
@@ -82,7 +87,8 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
       type.length > 64 ||
       svc.length > 64 ||
       stp.length > 64 ||
-      q.length > 64
+      (deliveryMode === 'queue' && q.length > 64) ||
+      (deliveryMode === 'kafka' && grp.length > 128)
     ) {
       setFormError(t('subscriptions.validation.maxLength64'))
       return
@@ -93,13 +99,25 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
       return
     }
 
-    createMutation.mutate({
-      business_id: biz,
-      event_type: type,
-      recipient_service: svc,
-      step: stp,
-      queue: q,
-    })
+    createMutation.mutate(
+      deliveryMode === 'kafka'
+        ? {
+            business_id: biz,
+            event_type: type,
+            recipient_service: svc,
+            step: stp,
+            delivery_mode: 'kafka',
+            kafka_group_id: grp || null,
+          }
+        : {
+            business_id: biz,
+            event_type: type,
+            recipient_service: svc,
+            step: stp,
+            delivery_mode: 'queue',
+            queue: q,
+          },
+    )
   }
 
   return (
@@ -173,15 +191,57 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="sub-queue">{t('subscriptions.dialog.queue')}</Label>
-            <Input
-              id="sub-queue"
-              value={queue}
-              onChange={(e) => setQueue(e.target.value)}
-              placeholder={t('subscriptions.dialog.queuePlaceholder')}
-              className="font-mono"
-            />
+            <Label>{t('subscriptions.dialog.deliveryMode')}</Label>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant={deliveryMode === 'queue' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setDeliveryMode('queue')}
+              >
+                {t('subscriptions.mode.queue')}
+              </Button>
+              <Button
+                type="button"
+                variant={deliveryMode === 'kafka' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setDeliveryMode('kafka')}
+              >
+                {t('subscriptions.mode.kafka')}
+              </Button>
+            </div>
           </div>
+
+          {deliveryMode === 'queue' ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="sub-queue">{t('subscriptions.dialog.queue')}</Label>
+              <Input
+                id="sub-queue"
+                value={queue}
+                onChange={(e) => setQueue(e.target.value)}
+                placeholder={t('subscriptions.dialog.queuePlaceholder')}
+                className="font-mono"
+              />
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor="sub-kafka-group">{t('subscriptions.dialog.kafkaGroupId')}</Label>
+              <Input
+                id="sub-kafka-group"
+                value={kafkaGroupId}
+                onChange={(e) => setKafkaGroupId(e.target.value)}
+                placeholder={
+                  businessId.trim() && recipientService.trim() && step.trim()
+                    ? `cs.${businessId.trim()}.${recipientService.trim()}.${step.trim()}`
+                    : t('subscriptions.dialog.kafkaGroupIdPlaceholder')
+                }
+                className="font-mono text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {t('subscriptions.dialog.kafkaConfigHint')}
+              </p>
+            </div>
+          )}
 
           {formError && (
             <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">

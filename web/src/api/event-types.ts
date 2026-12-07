@@ -1,14 +1,11 @@
 import { apiClient } from './client'
 
-export type DeliveryMode = 'http' | 'kafka'
-
 export interface RecipientRule {
   recipient_service: string
   step: string
-  queue: string
-  delivery_mode: DeliveryMode
-  kafka_topic?: string | null
-  kafka_handoff_confirmed: boolean
+  delivery_mode?: 'queue' | 'kafka'
+  queue?: string | null
+  kafka_group_id?: string | null
   enabled: boolean
 }
 
@@ -16,6 +13,7 @@ export interface EventTypeConfigResponse {
   business_id: string
   event_type: string
   enabled: boolean
+  kafka_topic?: string | null
   default_services: RecipientRule[]
   shared_grants: RecipientRule[]
   artifact_retention_seconds: number | null
@@ -26,6 +24,7 @@ export interface EventTypeConfigResponse {
 
 export interface EventTypeUpsertRequest {
   enabled?: boolean
+  kafka_topic?: string | null
   default_services?: RecipientRule[]
   shared_grants?: RecipientRule[]
   artifact_retention_seconds?: number | null

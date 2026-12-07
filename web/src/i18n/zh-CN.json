@@ -79,9 +79,10 @@
     "SKIPPED": "已跳过",
     "DELAYED": "延迟",
     "DISPATCHED": "已下发",
-    "KAFKA_PUBLISHED": "Kafka 已发布",
     "PENDING_DISPATCH": "待派发",
-    "UNKNOWN": "未知"
+    "UNKNOWN": "未知",
+    "KAFKA_PUBLISHED": "Kafka 已发布",
+    "CONSUMED": "已消费"
   },
   "json": {
     "invalidSyntax": "JSON 语法错误",
@@ -123,13 +124,13 @@
       "metrics": {
         "autoRetry": "自动重试",
         "manualRerun": "手动补跑",
-        "kafkaPublished": "Kafka 已发",
-        "kafkaFailed": "Kafka 失败",
-        "kafkaUnknown": "Kafka 未知",
         "e2eTimeout": "端到端超时",
         "eventEmitted": "已发射事件",
         "targetSucceeded": "目标任务成功",
-        "targetFailed": "目标任务失败"
+        "targetFailed": "目标任务失败",
+        "kafkaPublished": "Kafka 已发布",
+        "kafkaConsumed": "Kafka 已消费",
+        "kafkaFailed": "Kafka 消费失败"
       },
       "buckets": {
         "dispatchPending": "待派发",
@@ -528,7 +529,8 @@
       "rulesSummary": "派发规则",
       "retention": "产物保留(秒)",
       "e2eTimeout": "E2E 超时(秒)",
-      "updatedAt": "更新时间"
+      "updatedAt": "更新时间",
+      "kafkaTopic": "Kafka Topic"
     },
     "rulesCount": "默认 {{defaults}} / 共享 {{shared}}",
     "form": {
@@ -541,23 +543,19 @@
       "e2eTimeoutSeconds": "端到端超时时间（秒，可选）",
       "optionalPlaceholder": "留空使用系统默认值",
       "defaultServices": "默认派发服务 (default_services)",
-      "defaultServicesHint": "默认 HTTP 订阅请使用事件订阅管理；此处仅允许 Kafka 默认规则。",
+      "defaultServicesHint": "默认订阅请使用「事件订阅管理」开通。",
       "sharedGrants": "按需共享授权 (shared_grants)",
       "modeStructured": "结构化表单",
       "modeJson": "JSON 编辑",
       "addRule": "添加规则",
-      "emptyRules": "暂无规则，点击上方「添加规则」或切换至 JSON 模式编辑。"
+      "emptyRules": "暂无规则，点击上方「添加规则」或切换至 JSON 模式编辑。",
+      "kafkaTopic": "Kafka 共享 Topic（可选）",
+      "kafkaTopicPlaceholder": "留空默认 cs.events.{business_id}.{event_type}"
     },
     "rule": {
       "recipientService": "接收服务",
       "step": "步骤名",
       "queue": "目标队列",
-      "deliveryMode": "投递模式",
-      "modeHttp": "HTTP",
-      "modeKafka": "Kafka",
-      "kafkaTopic": "Kafka Topic",
-      "kafkaTopicPlaceholder": "例如 order.export.events",
-      "kafkaHandoffConfirmed": "已确认 Kafka 交接",
       "enabled": "启用",
       "remove": "移除"
     },
@@ -565,9 +563,8 @@
       "businessIdRequired": "请输入 business_id",
       "eventTypeRequired": "请输入 event_type",
       "keySegmentInvalid": "business_id 与 event_type 长度须为 1–64，不能包含 '/'，且不能为 '.' 或 '..'",
-      "defaultHttpForbidden": "default_services 不允许配置 HTTP 模式，请改用「事件订阅管理」开通默认 HTTP 订阅",
+      "defaultHttpForbidden": "default_services 不允许在此配置，请改用「事件订阅管理」开通默认订阅",
       "duplicateRecipientStep": "存在重复的 (recipient_service, step) 组合：{{service}} / {{step}}",
-      "kafkaRequiresTopicAndConfirm": "已启用的 Kafka 规则必须填写 kafka_topic 且勾选交接确认（{{service}} / {{step}}）",
       "ruleFieldsRequired": "每条规则的 recipient_service、step 与 queue 均不能为空（1–64 字符）",
       "invalidJsonArray": "JSON 必须是有效的规则数组（[...]）",
       "positiveIntRequired": "请输入大于 0 的整数",
@@ -606,7 +603,9 @@
       "recipientService": "接收服务",
       "step": "步骤名",
       "queue": "投递队列",
-      "enabled": "启用状态"
+      "enabled": "启用状态",
+      "deliveryMode": "交付模式",
+      "target": "目标（队列 / Topic）"
     },
     "dialog": {
       "title": "开通事件订阅",
@@ -620,7 +619,11 @@
       "step": "步骤名 (step)",
       "stepPlaceholder": "例如 notify",
       "queue": "投递队列 (queue)",
-      "queuePlaceholder": "例如 delivery.billing"
+      "queuePlaceholder": "例如 delivery.billing",
+      "deliveryMode": "交付模式",
+      "kafkaGroupId": "Kafka Group ID（可选）",
+      "kafkaGroupIdPlaceholder": "留空默认 cs.{business_id}.{recipient_service}.{step}",
+      "kafkaConfigHint": "Kafka 模式下业务方通过 SDK 自动拉取配置消费；请确保接收服务已绑定 Kafka 消费配置。"
     },
     "validation": {
       "allFieldsRequired": "请填写全部必填字段",
@@ -631,6 +634,10 @@
       "created": "订阅开通成功",
       "toggledOn": "已启用订阅 {{service}} / {{step}}",
       "toggledOff": "已停用订阅 {{service}} / {{step}}"
+    },
+    "mode": {
+      "queue": "Queue（拉取队列）",
+      "kafka": "Kafka（共享 Topic）"
     }
   },
   "services": {
@@ -700,7 +707,8 @@
       "noGrants": "暂无操作授权",
       "metricsScopeHint": "metrics 权限为部署级全局权限，不可限定业务/队列/事件类型",
       "noEventTypeScopeHint": "该操作仅支持按业务与队列维度授权",
-      "scopeBlankHint": "留空字段表示对该维度不限制（通配）"
+      "scopeBlankHint": "留空字段表示对该维度不限制（通配）",
+      "tabKafka": "Kafka 消费配置"
     },
     "tokenDialog": {
       "title": "新凭证已签发",
@@ -722,7 +730,24 @@
       "credentialIssued": "新凭证已签发",
       "credentialRevoked": "凭证已吊销",
       "grantAdded": "已添加操作授权",
-      "grantRevoked": "已撤销操作授权"
+      "grantRevoked": "已撤销操作授权",
+      "kafkaSaved": "Kafka 消费配置已保存",
+      "kafkaCleared": "Kafka 消费配置已清除"
+    },
+    "kafka": {
+      "hint": "为该服务手动绑定内网或跨局域网 Kafka 消费连接参数，SDK 凭 Token 自动拉取。",
+      "bootstrapServers": "Bootstrap Servers",
+      "securityProtocol": "安全协议",
+      "saslMechanism": "SASL 认证机制",
+      "noneOption": "无（不使用 SASL）",
+      "saslUsername": "SASL 用户名",
+      "saslPassword": "SASL 密码",
+      "passwordPlaceholder": "输入消费端密码",
+      "passwordUnchangedPlaceholder": "已配置密码（留空保持不变）",
+      "sslCaPem": "TLS CA 证书（PEM 可选）",
+      "configured": "已配置",
+      "save": "保存 Kafka 配置",
+      "clear": "清除配置"
     }
   },
   "events": {

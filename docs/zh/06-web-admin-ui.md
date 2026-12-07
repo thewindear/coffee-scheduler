@@ -26,7 +26,7 @@ Coffee Scheduler 在 `web/` 目录内置了基于 `React 19 + TypeScript + Vite 
 | `/workers` | **Worker 监控** | 按服务与队列查看近期活跃 Worker 实例、上次心跳 IP 与在线窗口 |
 | `/cron-jobs` | **Cron 定时任务** | 创建/编辑/启停 Cron 规则，支持**实时语义解析**与**未来 5 次触发时间预览** |
 | `/admin/event-types` | **事件类型配置** | 动态增删改 `business_id + event_type`（无需绑定采集队列），配置产物保留时间、`e2e_timeout_seconds`、`default_services` 与 `shared_grants`，无需重启服务 |
-| `/admin/subscriptions` | **结果订阅管理** | 围绕 `event_type` 开通下游 HTTP / Kafka 订阅、查看绑定状态，支持一键停用或恢复 |
+| `/admin/subscriptions` | **结果订阅管理** | 围绕 `event_type` 开通下游订阅、查看绑定状态，支持一键停用或恢复 |
 | `/admin/services` | **服务与权限管理** | 创建/删除服务、分配 `business_id` 与管理员角色、签发/轮换凭证（一次性明文复制提示）、吊销旧凭证及增删 `Grant` 授权（含防自锁与最后管理员保护） |
 
 ---

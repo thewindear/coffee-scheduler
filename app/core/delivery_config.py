@@ -1,8 +1,9 @@
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -12,6 +13,21 @@ from app.models.tables import EventSubscription, EventTypeConfigRecord, Subscrip
 if TYPE_CHECKING:
     from app.core.metadata_cache import MetadataCache
 
+_KAFKA_TOPIC_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def default_kafka_topic(business_id: str, event_type: str) -> str:
+    return f"cs.events.{business_id}.{event_type}"
+
+
+def validate_kafka_topic(topic: str) -> str:
+    stripped = topic.strip()
+    if not stripped or len(stripped) > 128 or not _KAFKA_TOPIC_RE.match(stripped):
+        raise ValueError(
+            "kafka_topic must be 1..128 characters matching [A-Za-z0-9._-]"
+        )
+    return stripped
+
 
 class EventTypeConflictError(ValueError):
     """Raised when an event type configuration conflicts with existing routes or subscriptions."""
@@ -20,21 +36,39 @@ class EventTypeConflictError(ValueError):
 class RecipientRule(BaseModel):
     recipient_service: str = Field(..., min_length=1, max_length=64)
     step: str = Field(..., min_length=1, max_length=64)
-    queue: str = Field(..., min_length=1, max_length=64)
-    delivery_mode: Literal["http", "kafka"] = "http"
-    kafka_topic: str | None = Field(default=None, max_length=128)
-    kafka_handoff_confirmed: bool = False
+    delivery_mode: Literal["queue", "kafka"] = "queue"
+    queue: str | None = Field(default=None, min_length=1, max_length=64)
+    kafka_group_id: str | None = Field(default=None, min_length=1, max_length=128)
     enabled: bool = True
+
+    @model_validator(mode="after")
+    def validate_delivery_fields(self) -> "RecipientRule":
+        if self.delivery_mode == "queue":
+            if not self.queue:
+                raise ValueError("queue is required when delivery_mode is 'queue'")
+            if self.kafka_group_id is not None:
+                raise ValueError("kafka_group_id is only allowed when delivery_mode is 'kafka'")
+        elif self.queue is not None:
+            raise ValueError("queue must be omitted when delivery_mode is 'kafka'")
+        return self
 
 
 class EventTypeConfig(BaseModel):
     event_type: str = Field(..., min_length=1, max_length=64)
     business_id: str = Field(..., min_length=1, max_length=64)
     enabled: bool = True
+    kafka_topic: str | None = Field(default=None, min_length=1, max_length=128)
     default_services: list[RecipientRule] = Field(default_factory=list)
     shared_grants: list[RecipientRule] = Field(default_factory=list)
     artifact_retention_seconds: int | None = Field(default=None, ge=1)
     e2e_timeout_seconds: int | None = Field(default=None, ge=1)
+
+    @field_validator("kafka_topic")
+    @classmethod
+    def check_kafka_topic(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_kafka_topic(value)
 
 
 def record_to_event_type_config(row: EventTypeConfigRecord) -> EventTypeConfig:
@@ -42,6 +76,7 @@ def record_to_event_type_config(row: EventTypeConfigRecord) -> EventTypeConfig:
         business_id=row.business_id,
         event_type=row.event_type,
         enabled=row.enabled,
+        kafka_topic=row.kafka_topic,
         default_services=[RecipientRule.model_validate(item) for item in (row.default_services or [])],
         shared_grants=[RecipientRule.model_validate(item) for item in (row.shared_grants or [])],
         artifact_retention_seconds=row.artifact_retention_seconds,
@@ -132,7 +167,7 @@ async def is_subscription_target_queue(
             for raw_grants in rows:
                 for raw_rule in raw_grants or []:
                     rule = RecipientRule.model_validate(raw_rule)
-                    if rule.delivery_mode == "http":
+                    if rule.delivery_mode == "queue" and rule.queue:
                         queues.add(rule.queue)
             return frozenset(queues)
 
@@ -149,7 +184,7 @@ async def is_subscription_target_queue(
             continue
         for raw_rule in row.shared_grants or []:
             rule = RecipientRule.model_validate(raw_rule)
-            if rule.delivery_mode == "http" and rule.queue == queue:
+            if rule.delivery_mode == "queue" and rule.queue == queue:
                 return True
     return False
 
@@ -169,7 +204,7 @@ async def subscription_queue_allowed(
         for raw_rule in row.shared_grants or []:
             rule = RecipientRule.model_validate(raw_rule)
             if (
-                rule.delivery_mode == "http"
+                rule.delivery_mode == "queue"
                 and rule.queue == queue
                 and (row.business_id != business_id or rule.recipient_service != service)
             ):
@@ -178,28 +213,21 @@ async def subscription_queue_allowed(
 
 
 async def validate_event_type_config(session: AsyncSession, cfg: EventTypeConfig) -> None:
-    if any(rule.delivery_mode == "http" for rule in cfg.default_services):
-        raise ValueError("Register default HTTP recipients with the subscription API")
+    if cfg.default_services:
+        raise ValueError("Register default recipients with the subscription API")
     seen: set[tuple[str, str]] = set()
     for rule in [*cfg.default_services, *cfg.shared_grants]:
         pair = (rule.recipient_service, rule.step)
         if pair in seen:
             raise ValueError(f"Duplicate recipient/step {pair} for {cfg.event_type}")
         seen.add(pair)
-        if (
-            rule.delivery_mode == "kafka"
-            and rule.enabled
-            and not (rule.kafka_topic and rule.kafka_handoff_confirmed)
-        ):
-            raise ValueError(
-                f"Kafka delivery for {pair} requires a topic and confirmed handoff"
-            )
 
     exclude = (cfg.business_id, cfg.event_type)
     http_owners: dict[str, str] = {}
     for rule in cfg.shared_grants:
-        if rule.delivery_mode != "http":
+        if rule.delivery_mode != "queue":
             continue
+        assert rule.queue is not None
         if not await subscription_queue_allowed(
             session, rule.queue, cfg.business_id, rule.recipient_service, exclude=exclude
         ):
@@ -234,6 +262,7 @@ async def upsert_event_type(
             business_id=cfg.business_id,
             event_type=cfg.event_type,
             enabled=cfg.enabled,
+            kafka_topic=cfg.kafka_topic,
             default_services=default_services,
             shared_grants=shared_grants,
             artifact_retention_seconds=cfg.artifact_retention_seconds,
@@ -244,6 +273,7 @@ async def upsert_event_type(
         session.add(row)
     else:
         row.enabled = cfg.enabled
+        row.kafka_topic = cfg.kafka_topic
         row.default_services = default_services
         row.shared_grants = shared_grants
         row.artifact_retention_seconds = cfg.artifact_retention_seconds

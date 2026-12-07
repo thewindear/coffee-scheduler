@@ -13,11 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.access import Identity, forbidden
 from app.core.config import Settings
 from app.core.logging import log_event
-from app.core.metrics import TASKS_SUBMITTED
+from app.core.metrics import (
+    KAFKA_EVENTS_PUBLISHED,
+    KAFKA_PUBLISH_ERRORS,
+    KAFKA_RECEIPTS_REPORTED,
+    TASKS_SUBMITTED,
+)
 from app.core.redis_client import RedisLuaManager
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms, uuid7
 from app.models.tables import (
     DeliveryDispatch,
+    EventKafkaOutbox,
     EventRecord,
     EventTypeConfigRecord,
     TaskRecord,
@@ -27,6 +33,8 @@ from app.schemas.delivery import (
     DeliveryBacklogResponse,
     DeliveryStatsResponse,
     DispatchTraceItem,
+    KafkaReceiptBatchRequest,
+    KafkaReceiptBatchResponse,
     RerunStepRequest,
     RerunStepResponse,
     TargetTaskTrace,
@@ -47,6 +55,7 @@ from app.services.dispatcher import (
     _naive_utc,
     build_task_hash_fields,
 )
+from app.services.kafka_publisher import KafkaClientProtocol, KafkaPublishError
 
 logger = logging.getLogger(__name__)
 
@@ -60,12 +69,14 @@ class DeliveryDispatcher:
         dispatcher: TaskDispatcher,
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
+        kafka_client: KafkaClientProtocol | None = None,
     ) -> None:
         self.redis_mgr = redis_mgr
         self.redis = redis_mgr.redis
         self.dispatcher = dispatcher
         self.session_factory = session_factory
         self.settings = settings
+        self.kafka_client = kafka_client
 
     @staticmethod
     def _event_to_detail(row: EventRecord, *, now_ms: int | None = None) -> EventDetailResponse:
@@ -200,12 +211,12 @@ class DeliveryDispatcher:
         return (await self._project_tasks_to_redis([(task_row, artifacts)]))[0]
 
     async def _dispatch_batch(self) -> tuple[int, int]:
-        """Process one batch of pending HTTP dispatches and project to Redis."""
+        """Process one batch of pending dispatches and project to Redis."""
         projections: list[tuple[TaskRecord, list[dict[str, Any]] | None]] = []
         async with self.session_factory.begin() as session:
             pending = (
                 DeliveryDispatch.status == "PENDING",
-                DeliveryDispatch.delivery_mode == "http",
+                DeliveryDispatch.delivery_mode == "queue",
             )
             if session.get_bind().dialect.name == "sqlite":
                 await session.execute(
@@ -342,6 +353,160 @@ class DeliveryDispatcher:
                 break
         return total
 
+    async def _publish_kafka_batch(self) -> tuple[int, int]:
+        if self.kafka_client is None:
+            return 0, 0
+        async with self.session_factory() as session:
+            stmt = (
+                select(EventKafkaOutbox)
+                .where(EventKafkaOutbox.status == "PENDING")
+                .order_by(EventKafkaOutbox.created_at.asc())
+                .limit(self.settings.delivery_batch_size)
+            )
+            outbox_rows = (await session.scalars(stmt)).all()
+            if not outbox_rows:
+                return 0, 0
+            event_ids = {row.event_id for row in outbox_rows}
+            events_map = {
+                ev.event_id: ev
+                for ev in (
+                    await session.scalars(
+                        select(EventRecord).where(EventRecord.event_id.in_(event_ids))
+                    )
+                ).all()
+            }
+            shared_dispatch_ids = {
+                row.target_dispatch_id
+                for row in outbox_rows
+                if row.dispatch_kind == "shared" and row.target_dispatch_id
+            }
+
+        published = 0
+        for outbox in outbox_rows:
+            ev = events_map.get(outbox.event_id)
+            if ev is None:
+                continue
+            envelope = {
+                "event_id": ev.event_id,
+                "trace_id": ev.trace_id,
+                "parent_event_id": ev.parent_event_id,
+                "source_task_id": ev.source_task_id,
+                "business_id": ev.business_id,
+                "business_request_id": ev.business_request_id,
+                "event_type": ev.event_type,
+                "depth": ev.depth,
+                "emitted_at_ms": ev.emitted_at_ms,
+                "summary": ev.summary or {},
+                "artifacts": ev.artifacts or [],
+                "extra": ev.extra or {},
+            }
+            headers = {
+                "x-cs-event-id": ev.event_id,
+                "x-cs-dispatch-kind": outbox.dispatch_kind,
+                "x-cs-emitted-at-ms": str(ev.emitted_at_ms),
+            }
+            if outbox.dispatch_kind in ("rerun", "shared"):
+                if outbox.target_service:
+                    headers["x-cs-target-service"] = outbox.target_service
+                if outbox.target_step:
+                    headers["x-cs-target-step"] = outbox.target_step
+                if outbox.target_dispatch_id:
+                    headers["x-cs-dispatch-id"] = outbox.target_dispatch_id
+
+            now_ms = int(time.time() * 1000)
+            try:
+                res = await self.kafka_client.publish(
+                    outbox.topic,
+                    key=ev.trace_id,
+                    value=json.dumps(
+                        envelope, separators=(",", ":"), ensure_ascii=False
+                    ).encode("utf-8"),
+                    headers=headers,
+                )
+            except (KafkaPublishError, Exception) as exc:
+                err_msg = str(exc)[:512]
+                KAFKA_PUBLISH_ERRORS.labels(topic=outbox.topic).inc()
+                async with self.session_factory.begin() as session:
+                    row = await session.get(EventKafkaOutbox, outbox.outbox_id)
+                    if row is not None and row.status == "PENDING":
+                        row.last_error = err_msg
+                    await self._mark_kafka_dispatches(
+                        session,
+                        outbox,
+                        shared_dispatch_ids=shared_dispatch_ids,
+                        error=err_msg,
+                    )
+                continue
+
+            async with self.session_factory.begin() as session:
+                row = await session.get(EventKafkaOutbox, outbox.outbox_id)
+                if row is not None and row.status == "PENDING":
+                    row.status = "PUBLISHED"
+                    row.partition = res.partition
+                    row.offset = res.offset
+                    row.published_at_ms = now_ms
+                    row.last_error = None
+                await self._mark_kafka_dispatches(
+                    session,
+                    outbox,
+                    shared_dispatch_ids=shared_dispatch_ids,
+                    published_at_ms=now_ms,
+                )
+            KAFKA_EVENTS_PUBLISHED.labels(
+                topic=outbox.topic, dispatch_kind=outbox.dispatch_kind
+            ).inc()
+            published += 1
+        return len(outbox_rows), published
+
+    async def _mark_kafka_dispatches(
+        self,
+        session: AsyncSession,
+        outbox: EventKafkaOutbox,
+        *,
+        shared_dispatch_ids: set[str],
+        published_at_ms: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        if outbox.target_dispatch_id:
+            disp = await session.get(DeliveryDispatch, outbox.target_dispatch_id)
+            if disp is not None and disp.status == "PENDING":
+                if published_at_ms is not None:
+                    disp.status = "KAFKA_PUBLISHED"
+                    disp.kafka_published_at_ms = published_at_ms
+                    disp.last_error = None
+                elif error is not None:
+                    disp.last_error = error
+            return
+
+        conds = [
+            DeliveryDispatch.event_id == outbox.event_id,
+            DeliveryDispatch.delivery_mode == "kafka",
+            DeliveryDispatch.dispatch_kind == "normal",
+            DeliveryDispatch.status == "PENDING",
+        ]
+        if shared_dispatch_ids:
+            conds.append(DeliveryDispatch.dispatch_id.notin_(shared_dispatch_ids))
+        disps = (await session.scalars(select(DeliveryDispatch).where(*conds))).all()
+        for disp in disps:
+            if published_at_ms is not None:
+                disp.status = "KAFKA_PUBLISHED"
+                disp.kafka_published_at_ms = published_at_ms
+                disp.last_error = None
+            elif error is not None:
+                disp.last_error = error
+
+    async def publish_kafka_once(self) -> int:
+        """Publish pending event Kafka outbox records in batches."""
+        if self.kafka_client is None:
+            return 0
+        total = 0
+        for _ in range(20):
+            fetched, published = await self._publish_kafka_batch()
+            total += published
+            if fetched < self.settings.delivery_batch_size:
+                break
+        return total
+
     async def _reconcile_chunk(
         self, chunk: list[TaskRecord], remaining_budget: int
     ) -> int:
@@ -452,12 +617,7 @@ class DeliveryDispatcher:
                 if target is not None
                 else None
             )
-            if target is not None:
-                target_status = target.status
-            elif disp.delivery_mode == "kafka":
-                target_status = "UNKNOWN"
-            else:
-                target_status = disp.status
+            target_status = target.status if target is not None else disp.status
             items.append(
                 DispatchTraceItem(
                     dispatch_id=disp.dispatch_id,
@@ -465,16 +625,19 @@ class DeliveryDispatcher:
                     trace_id=disp.trace_id,
                     recipient_service=disp.recipient_service,
                     step=disp.step,
-                    target_queue=disp.target_queue,
                     delivery_mode=disp.delivery_mode,
+                    target_queue=disp.target_queue,
+                    kafka_topic=disp.kafka_topic,
+                    kafka_group_id=disp.kafka_group_id,
+                    kafka_published_at_ms=disp.kafka_published_at_ms,
+                    consumed_at_ms=disp.consumed_at_ms,
+                    duration_ms=disp.duration_ms,
+                    receipt=disp.receipt,
                     dispatch_kind=disp.dispatch_kind,
                     status=disp.status,
                     target_task_id=disp.target_task_id,
                     parent_dispatch_id=disp.parent_dispatch_id,
                     rerun_idempotency_key=disp.rerun_idempotency_key,
-                    kafka_delivery_id=disp.kafka_delivery_id,
-                    kafka_topic=disp.kafka_topic,
-                    kafka_published_at_ms=disp.kafka_published_at_ms,
                     last_error=disp.last_error,
                     target_status=target_status,
                     target_task=target_trace,
@@ -646,9 +809,14 @@ class DeliveryDispatcher:
                     detail=f"No dispatch found for ({recipient_service}, {step})",
                 )
 
-            identity.require(
-                "task_rerun", ev.business_id, orig_dispatch.target_queue, ev.event_type
-            )
+            if orig_dispatch.delivery_mode == "kafka":
+                identity.require(
+                    "task_rerun", ev.business_id, event_type=ev.event_type
+                )
+            else:
+                identity.require(
+                    "task_rerun", ev.business_id, orig_dispatch.target_queue, ev.event_type
+                )
 
             existing_rerun = (
                 await session.execute(
@@ -687,6 +855,73 @@ class DeliveryDispatcher:
                 )
 
             new_dispatch_id = uuid7(now_ms)
+            if orig_dispatch.delivery_mode == "kafka":
+                new_disp = DeliveryDispatch(
+                    dispatch_id=new_dispatch_id,
+                    event_id=event_id,
+                    trace_id=ev.trace_id,
+                    business_id=ev.business_id,
+                    recipient_service=recipient_service,
+                    step=step,
+                    target_queue=None,
+                    delivery_mode="kafka",
+                    kafka_topic=orig_dispatch.kafka_topic,
+                    kafka_group_id=orig_dispatch.kafka_group_id,
+                    dispatch_kind="rerun",
+                    normal_dedup_key=None,
+                    rerun_idempotency_key=scoped_idemp_key,
+                    status="PENDING",
+                    target_task_id=None,
+                    parent_dispatch_id=orig_dispatch.dispatch_id,
+                    emitted_at_ms=ev.emitted_at_ms,
+                )
+                new_outbox = EventKafkaOutbox(
+                    outbox_id=uuid7(now_ms),
+                    event_id=event_id,
+                    trace_id=ev.trace_id,
+                    business_id=ev.business_id,
+                    event_type=ev.event_type,
+                    topic=orig_dispatch.kafka_topic or "",
+                    dispatch_kind="rerun",
+                    target_service=recipient_service,
+                    target_step=step,
+                    target_dispatch_id=new_dispatch_id,
+                    status="PENDING",
+                )
+                session.add(new_disp)
+                session.add(new_outbox)
+                try:
+                    await session.commit()
+                except IntegrityError:
+                    await session.rollback()
+                    dup = (
+                        await session.execute(
+                            select(DeliveryDispatch).where(
+                                DeliveryDispatch.rerun_idempotency_key == scoped_idemp_key
+                            )
+                        )
+                    ).scalar_one()
+                    return RerunStepResponse(
+                        dispatch_id=dup.dispatch_id,
+                        target_task_id=dup.target_task_id or "",
+                        event_id=event_id,
+                        trace_id=ev.trace_id,
+                        recipient_service=recipient_service,
+                        step=step,
+                        status=dup.status,
+                        deduplicated=True,
+                    )
+                return RerunStepResponse(
+                    dispatch_id=new_dispatch_id,
+                    target_task_id="",
+                    event_id=event_id,
+                    trace_id=ev.trace_id,
+                    recipient_service=recipient_service,
+                    step=step,
+                    status="PENDING",
+                    deduplicated=False,
+                )
+
             new_target_task_id = uuid7(now_ms)
             priority = req.priority if req.priority is not None else 5
             payload = {
@@ -735,7 +970,6 @@ class DeliveryDispatcher:
                 recipient_service=recipient_service,
                 step=step,
                 target_queue=orig_dispatch.target_queue,
-                delivery_mode="http",
                 dispatch_kind="rerun",
                 normal_dedup_key=None,
                 rerun_idempotency_key=scoped_idemp_key,
@@ -864,22 +1098,13 @@ class DeliveryDispatcher:
                 )
                 * 1000
             )
-            is_kafka = DeliveryDispatch.delivery_mode == "kafka"
-            is_http = ~is_kafka
             e2e_timeout_cond = or_(
                 and_(
-                    is_kafka,
-                    DeliveryDispatch.status != "KAFKA_PUBLISHED",
-                    (now_ms - DeliveryDispatch.emitted_at_ms) > timeout_ms_expr,
-                ),
-                and_(
-                    is_http,
                     TaskRecord.status == "SUCCEEDED",
                     TaskRecord.finished_at.isnot(None),
                     (TaskRecord.finished_at - DeliveryDispatch.emitted_at_ms) > timeout_ms_expr,
                 ),
                 and_(
-                    is_http,
                     or_(TaskRecord.task_id.is_(None), TaskRecord.status != "SUCCEEDED"),
                     (now_ms - DeliveryDispatch.emitted_at_ms) > timeout_ms_expr,
                 ),
@@ -891,9 +1116,36 @@ class DeliveryDispatcher:
                         0,
                     ),
                     func.coalesce(
+                        func.sum(case((TaskRecord.status == "SUCCEEDED", 1), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(case((TaskRecord.status == "DEAD", 1), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
                         func.sum(
                             case(
-                                (and_(is_kafka, DeliveryDispatch.status == "KAFKA_PUBLISHED"), 1),
+                                (
+                                    TaskRecord.task_id.isnot(None),
+                                    func.coalesce(TaskRecord.retry_count, 0),
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(func.sum(case((e2e_timeout_cond, 1), else_=0)), 0),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    and_(
+                                        DeliveryDispatch.delivery_mode == "kafka",
+                                        DeliveryDispatch.status == "KAFKA_PUBLISHED",
+                                    ),
+                                    1,
+                                ),
                                 else_=0,
                             )
                         ),
@@ -904,10 +1156,8 @@ class DeliveryDispatcher:
                             case(
                                 (
                                     and_(
-                                        is_kafka,
-                                        DeliveryDispatch.status != "KAFKA_PUBLISHED",
-                                        DeliveryDispatch.last_error.isnot(None),
-                                        DeliveryDispatch.last_error != "",
+                                        DeliveryDispatch.delivery_mode == "kafka",
+                                        DeliveryDispatch.status == "CONSUMED",
                                     ),
                                     1,
                                 ),
@@ -917,26 +1167,20 @@ class DeliveryDispatcher:
                         0,
                     ),
                     func.coalesce(
-                        func.sum(case((and_(is_http, TaskRecord.status == "SUCCEEDED"), 1), else_=0)),
-                        0,
-                    ),
-                    func.coalesce(
-                        func.sum(case((and_(is_http, TaskRecord.status == "DEAD"), 1), else_=0)),
-                        0,
-                    ),
-                    func.coalesce(
                         func.sum(
                             case(
                                 (
-                                    and_(is_http, TaskRecord.task_id.isnot(None)),
-                                    func.coalesce(TaskRecord.retry_count, 0),
+                                    and_(
+                                        DeliveryDispatch.delivery_mode == "kafka",
+                                        DeliveryDispatch.status == "FAILED",
+                                    ),
+                                    1,
                                 ),
                                 else_=0,
                             )
                         ),
                         0,
                     ),
-                    func.coalesce(func.sum(case((e2e_timeout_cond, 1), else_=0)), 0),
                 )
                 .select_from(DeliveryDispatch)
                 .outerjoin(
@@ -960,12 +1204,13 @@ class DeliveryDispatcher:
             )
             (
                 manual_rerun,
-                kafka_published,
-                kafka_failed,
                 target_succeeded,
                 target_failed,
                 auto_retry,
                 e2e_timeout,
+                kafka_published,
+                kafka_consumed,
+                kafka_failed,
             ) = (await session.execute(agg_stmt)).one()
 
             return DeliveryStatsResponse(
@@ -976,11 +1221,76 @@ class DeliveryDispatcher:
                 target_failed_count=int(target_failed),
                 auto_retry_count=int(auto_retry),
                 manual_rerun_count=int(manual_rerun),
-                kafka_published_count=int(kafka_published),
-                kafka_failed_count=int(kafka_failed),
-                kafka_unknown_target_count=int(kafka_published),
                 e2e_timeout_count=int(e2e_timeout),
+                kafka_published_count=int(kafka_published),
+                kafka_consumed_count=int(kafka_consumed),
+                kafka_failed_count=int(kafka_failed),
             )
+
+    async def report_kafka_receipts_batch(
+        self, req: KafkaReceiptBatchRequest, identity: Identity
+    ) -> KafkaReceiptBatchResponse:
+        now_ms = int(time.time() * 1000)
+        for item in req.receipts:
+            if item.receipt is not None:
+                encoded = json.dumps(item.receipt, separators=(",", ":"), ensure_ascii=False).encode(
+                    "utf-8"
+                )
+                if len(encoded) > self.settings.max_receipt_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Receipt exceeds max_receipt_bytes ({self.settings.max_receipt_bytes})",
+                    )
+
+        updated_count = 0
+        deduplicated_count = 0
+        async with self.session_factory.begin() as session:
+            for item in req.receipts:
+                if item.dispatch_id is not None:
+                    disp = await session.get(DeliveryDispatch, item.dispatch_id)
+                else:
+                    disp = (
+                        await session.scalars(
+                            select(DeliveryDispatch)
+                            .where(
+                                DeliveryDispatch.event_id == item.event_id,
+                                DeliveryDispatch.recipient_service == identity.service_name,
+                                DeliveryDispatch.step == item.step,
+                                DeliveryDispatch.delivery_mode == "kafka",
+                                DeliveryDispatch.dispatch_kind == "normal",
+                            )
+                            .limit(1)
+                        )
+                    ).first()
+
+                if disp is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Kafka dispatch not found for event {item.event_id} step {item.step}",
+                    )
+                if disp.recipient_service != identity.service_name or disp.delivery_mode != "kafka":
+                    raise forbidden()
+
+                if (
+                    disp.status == item.status
+                    and disp.last_error == item.error_message
+                    and disp.receipt == item.receipt
+                ):
+                    deduplicated_count += 1
+                    continue
+
+                disp.status = item.status
+                disp.consumed_at_ms = item.consumed_at_ms if item.consumed_at_ms is not None else now_ms
+                disp.duration_ms = item.duration_ms
+                disp.last_error = item.error_message
+                disp.receipt = item.receipt
+                KAFKA_RECEIPTS_REPORTED.labels(status=item.status).inc()
+                updated_count += 1
+
+        return KafkaReceiptBatchResponse(
+            updated_count=updated_count,
+            deduplicated_count=deduplicated_count,
+        )
 
     async def get_backlog(
         self,

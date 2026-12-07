@@ -118,13 +118,33 @@ export function SubscriptionsPage() {
         cell: ({ row }) => <span className="font-mono text-xs">{row.original.step}</span>,
       },
       {
-        accessorKey: 'queue',
-        header: t('subscriptions.columns.queue'),
+        accessorKey: 'delivery_mode',
+        header: t('subscriptions.columns.deliveryMode'),
         cell: ({ row }) => (
-          <Badge variant="outline" className="font-mono text-xs">
-            {row.original.queue}
+          <Badge
+            variant={row.original.delivery_mode === 'kafka' ? 'default' : 'outline'}
+            className="font-mono text-[11px]"
+          >
+            {row.original.delivery_mode}
           </Badge>
         ),
+      },
+      {
+        id: 'target',
+        header: t('subscriptions.columns.target'),
+        cell: ({ row }) =>
+          row.original.delivery_mode === 'kafka' ? (
+            <div className="space-y-0.5 font-mono text-xs">
+              <div>{row.original.kafka_topic || '-'}</div>
+              <div className="text-[11px] text-muted-foreground">
+                {row.original.kafka_group_id || '-'}
+              </div>
+            </div>
+          ) : (
+            <Badge variant="outline" className="font-mono text-xs">
+              {row.original.queue || '-'}
+            </Badge>
+          ),
       },
       {
         accessorKey: 'enabled',

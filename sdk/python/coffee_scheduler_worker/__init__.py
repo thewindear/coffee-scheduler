@@ -2,6 +2,11 @@ from .client import (
     EmitEvent,
     EventEmitItem,
     EventEmitResult,
+    KafkaConfigResponse,
+    KafkaConnectionConfig,
+    KafkaReceiptBatchResult,
+    KafkaReceiptItem,
+    KafkaSubscriptionItem,
     SchedulerClient,
     Task,
     TaskAckResult,
@@ -9,15 +14,23 @@ from .client import (
     TaskSubmitItem,
     TaskSubmitResult,
 )
+from .kafka_consumer import EventContext, KafkaEventConsumer
 from .worker import Handler, HandlerResult, JobError, Worker, resolve_result
 
 __all__ = [
     "EmitEvent",
+    "EventContext",
     "EventEmitItem",
     "EventEmitResult",
     "Handler",
     "HandlerResult",
     "JobError",
+    "KafkaConfigResponse",
+    "KafkaConnectionConfig",
+    "KafkaEventConsumer",
+    "KafkaReceiptBatchResult",
+    "KafkaReceiptItem",
+    "KafkaSubscriptionItem",
     "SchedulerClient",
     "Task",
     "TaskAckResult",

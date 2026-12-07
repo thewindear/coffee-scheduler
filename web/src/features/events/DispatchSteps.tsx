@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { type DispatchTraceItem, rerunDeliveryStep } from '@/api/deliveries'
+import { StatusBadge } from '@/components/common/StatusBadge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { extractApiDetail, generateRerunKey } from '@/features/tasks/taskUtils'
 import { hasPermission } from '@/lib/permissions'
@@ -53,11 +55,24 @@ export function DispatchSteps({ steps }: { steps: DispatchTraceItem[] }) {
           <span className="font-medium">
             {step.recipient_service} / {step.step}
           </span>
-          <span className="font-mono">{step.target_queue}</span>
-          <span>
-            {step.dispatch_kind === 'rerun' && `${t('events.rerun')} · `}
-            {step.delivery_mode} · {step.status} · {step.target_status}
-          </span>
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {step.delivery_mode ?? 'queue'}
+          </Badge>
+          {step.delivery_mode === 'kafka' ? (
+            <span className="font-mono text-muted-foreground">
+              {step.kafka_topic || '-'} ({step.kafka_group_id || '-'})
+            </span>
+          ) : (
+            <span className="font-mono">{step.target_queue || '-'}</span>
+          )}
+          {step.dispatch_kind === 'rerun' && <span>{t('events.rerun')}</span>}
+          <StatusBadge status={step.status} />
+          {step.delivery_mode !== 'kafka' && step.target_status !== step.status && (
+            <StatusBadge status={step.target_status} />
+          )}
+          {step.duration_ms !== null && step.duration_ms !== undefined && (
+            <span className="font-mono text-muted-foreground">{step.duration_ms}ms</span>
+          )}
           {step.last_error && <span className="text-destructive">{step.last_error}</span>}
           {canRerun && step.dispatch_kind === 'normal' && <RerunButton step={step} />}
         </li>

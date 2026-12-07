@@ -1,17 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, Copy, KeyRound, Plus, Shield, Trash2 } from 'lucide-react'
-import { type FormEvent, useState } from 'react'
+import { AlertTriangle, Check, Copy, KeyRound, Plus, Radio, Shield, Trash2 } from 'lucide-react'
+import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { Grant } from '@/api/auth'
 import {
   type CredentialIssueResponse,
   SERVICE_OPERATIONS,
+  type ServiceKafkaConfigUpsertRequest,
   addServiceGrant,
+  deleteServiceKafkaConfig,
   getService,
   issueServiceCredential,
   revokeServiceCredential,
   revokeServiceGrant,
+  upsertServiceKafkaConfig,
 } from '@/api/services'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -81,11 +84,42 @@ export function ServiceDetailDrawer({
   const [grantQueue, setGrantQueue] = useState('')
   const [grantEventType, setGrantEventType] = useState('')
 
+  const [kafkaBootstrap, setKafkaBootstrap] = useState('')
+  const [kafkaProtocol, setKafkaProtocol] = useState<'PLAINTEXT' | 'SSL' | 'SASL_PLAINTEXT' | 'SASL_SSL'>('PLAINTEXT')
+  const [kafkaMechanism, setKafkaMechanism] = useState<string>('NONE')
+  const [kafkaUsername, setKafkaUsername] = useState('')
+  const [kafkaPassword, setKafkaPassword] = useState('')
+  const [kafkaCaPem, setKafkaCaPem] = useState('')
+
   const detailQuery = useQuery({
     queryKey: ['service', serviceName],
     queryFn: () => getService(serviceName!),
     enabled: Boolean(serviceName),
   })
+
+  const detail = detailQuery.data
+
+  useEffect(() => {
+    const kc = detail?.kafka_config
+    if (kc) {
+      setKafkaBootstrap(kc.bootstrap_servers)
+      setKafkaProtocol(
+        (kc.security_protocol as 'PLAINTEXT' | 'SSL' | 'SASL_PLAINTEXT' | 'SASL_SSL') ||
+          'PLAINTEXT',
+      )
+      setKafkaMechanism(kc.sasl_mechanism || 'NONE')
+      setKafkaUsername(kc.sasl_username || '')
+      setKafkaPassword('')
+      setKafkaCaPem('')
+    } else {
+      setKafkaBootstrap('')
+      setKafkaProtocol('PLAINTEXT')
+      setKafkaMechanism('NONE')
+      setKafkaUsername('')
+      setKafkaPassword('')
+      setKafkaCaPem('')
+    }
+  }, [detail?.service_name, detail?.kafka_config?.config_version])
 
   const invalidateServiceQueries = () => {
     void queryClient.invalidateQueries({ queryKey: ['services'] })
@@ -149,6 +183,49 @@ export function ServiceDetailDrawer({
     },
   })
 
+  const upsertKafkaMutation = useMutation({
+    mutationFn: (body: ServiceKafkaConfigUpsertRequest) =>
+      upsertServiceKafkaConfig(serviceName!, body),
+    onSuccess: () => {
+      setKafkaPassword('')
+      invalidateServiceQueries()
+      toast.success(t('services.toast.kafkaSaved'))
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('errors.unknown')))
+    },
+  })
+
+  const deleteKafkaMutation = useMutation({
+    mutationFn: () => deleteServiceKafkaConfig(serviceName!),
+    onSuccess: () => {
+      invalidateServiceQueries()
+      toast.success(t('services.toast.kafkaCleared'))
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('errors.unknown')))
+    },
+  })
+
+  const handleSaveKafkaConfig = (e: FormEvent) => {
+    e.preventDefault()
+    if (!serviceName || !kafkaBootstrap.trim()) return
+    const payload: ServiceKafkaConfigUpsertRequest = {
+      bootstrap_servers: kafkaBootstrap.trim(),
+      security_protocol: kafkaProtocol,
+      sasl_mechanism:
+        kafkaMechanism === 'NONE'
+          ? null
+          : (kafkaMechanism as 'PLAIN' | 'SCRAM-SHA-256' | 'SCRAM-SHA-512'),
+      sasl_username: kafkaUsername.trim() ? kafkaUsername.trim() : null,
+      ssl_ca_pem: kafkaCaPem.trim() ? kafkaCaPem.trim() : null,
+    }
+    if (kafkaPassword.length > 0) {
+      payload.sasl_password = kafkaPassword
+    }
+    upsertKafkaMutation.mutate(payload)
+  }
+
   const isMetricsOp = grantOperation === 'metrics'
   const isEventTypeDisabled = isMetricsOp || NO_EVENT_TYPE_OPS.has(grantOperation)
 
@@ -185,8 +262,6 @@ export function ServiceDetailDrawer({
     }
   }
 
-  const detail = detailQuery.data
-
   return (
     <>
       <Sheet open={Boolean(serviceName)} onOpenChange={(open) => !open && onClose()}>
@@ -210,7 +285,7 @@ export function ServiceDetailDrawer({
             </div>
           ) : (
             <Tabs defaultValue="credentials" className="flex-1">
-              <TabsList className="grid w-full grid-cols-2">
+              <TabsList className="grid w-full grid-cols-3">
                 <TabsTrigger value="credentials" className="gap-1.5">
                   <KeyRound className="h-3.5 w-3.5" />
                   <span>
@@ -222,6 +297,10 @@ export function ServiceDetailDrawer({
                   <span>
                     {t('services.drawer.tabGrants')} ({detail?.grants.length ?? 0})
                   </span>
+                </TabsTrigger>
+                <TabsTrigger value="kafka" className="gap-1.5">
+                  <Radio className="h-3.5 w-3.5" />
+                  <span>{t('services.drawer.tabKafka')}</span>
                 </TabsTrigger>
               </TabsList>
 
@@ -443,6 +522,155 @@ export function ServiceDetailDrawer({
                     </TableBody>
                   </Table>
                 </div>
+              </TabsContent>
+
+              <TabsContent value="kafka" className="mt-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">{t('services.kafka.hint')}</p>
+                  {detail?.kafka_config && (
+                    <Badge variant="outline" className="font-mono text-[11px]">
+                      v{detail.kafka_config.config_version}
+                    </Badge>
+                  )}
+                </div>
+
+                <form onSubmit={handleSaveKafkaConfig} className="space-y-3 rounded-md border p-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">{t('services.kafka.bootstrapServers')}</Label>
+                    <Input
+                      required
+                      value={kafkaBootstrap}
+                      onChange={(e) => setKafkaBootstrap(e.target.value)}
+                      placeholder="kafka.example.com:9094"
+                      className="font-mono text-xs"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">{t('services.kafka.securityProtocol')}</Label>
+                      <Select
+                        value={kafkaProtocol}
+                        onValueChange={(v) =>
+                          setKafkaProtocol(
+                            v as 'PLAINTEXT' | 'SSL' | 'SASL_PLAINTEXT' | 'SASL_SSL',
+                          )
+                        }
+                      >
+                        <SelectTrigger className="font-mono text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="PLAINTEXT" className="font-mono text-xs">
+                            PLAINTEXT
+                          </SelectItem>
+                          <SelectItem value="SSL" className="font-mono text-xs">
+                            SSL
+                          </SelectItem>
+                          <SelectItem value="SASL_PLAINTEXT" className="font-mono text-xs">
+                            SASL_PLAINTEXT
+                          </SelectItem>
+                          <SelectItem value="SASL_SSL" className="font-mono text-xs">
+                            SASL_SSL
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">{t('services.kafka.saslMechanism')}</Label>
+                      <Select value={kafkaMechanism} onValueChange={setKafkaMechanism}>
+                        <SelectTrigger className="font-mono text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="NONE" className="font-mono text-xs">
+                            {t('services.kafka.noneOption')}
+                          </SelectItem>
+                          <SelectItem value="PLAIN" className="font-mono text-xs">
+                            PLAIN
+                          </SelectItem>
+                          <SelectItem value="SCRAM-SHA-256" className="font-mono text-xs">
+                            SCRAM-SHA-256
+                          </SelectItem>
+                          <SelectItem value="SCRAM-SHA-512" className="font-mono text-xs">
+                            SCRAM-SHA-512
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">{t('services.kafka.saslUsername')}</Label>
+                      <Input
+                        value={kafkaUsername}
+                        onChange={(e) => setKafkaUsername(e.target.value)}
+                        placeholder="consumer-user"
+                        className="font-mono text-xs"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs">{t('services.kafka.saslPassword')}</Label>
+                      <Input
+                        type="password"
+                        value={kafkaPassword}
+                        onChange={(e) => setKafkaPassword(e.target.value)}
+                        placeholder={
+                          detail?.kafka_config?.has_sasl_password
+                            ? t('services.kafka.passwordUnchangedPlaceholder')
+                            : t('services.kafka.passwordPlaceholder')
+                        }
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">
+                      {t('services.kafka.sslCaPem')}
+                      {detail?.kafka_config?.has_ssl_ca_pem && (
+                        <span className="ml-2 text-[11px] text-emerald-600 dark:text-emerald-400">
+                          ({t('services.kafka.configured')})
+                        </span>
+                      )}
+                    </Label>
+                    <textarea
+                      value={kafkaCaPem}
+                      onChange={(e) => setKafkaCaPem(e.target.value)}
+                      rows={3}
+                      placeholder="-----BEGIN CERTIFICATE-----"
+                      className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {detail?.kafka_config ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="text-destructive hover:text-destructive"
+                        disabled={deleteKafkaMutation.isPending}
+                        onClick={() => deleteKafkaMutation.mutate()}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>{t('services.kafka.clear')}</span>
+                      </Button>
+                    ) : (
+                      <span />
+                    )}
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={upsertKafkaMutation.isPending || !kafkaBootstrap.trim()}
+                    >
+                      <span>{t('services.kafka.save')}</span>
+                    </Button>
+                  </div>
+                </form>
               </TabsContent>
             </Tabs>
           )}

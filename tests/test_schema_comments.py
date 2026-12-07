@@ -31,6 +31,8 @@ def test_orm_metadata_has_complete_table_and_column_comments() -> None:
         "event_subscriptions",
         "event_type_configs",
         "queues",
+        "service_kafka_configs",
+        "event_kafka_outbox",
     }
     assert set(Base.metadata.tables) == expected_tables
 

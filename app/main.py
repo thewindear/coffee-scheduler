@@ -19,6 +19,7 @@ from app.api.v1.deliveries import router as deliveries_router
 from app.api.v1.event_types import router as event_types_router
 from app.api.v1.events import router as events_router
 from app.api.v1.queues import router as queues_router
+from app.api.v1.sdk import router as sdk_router
 from app.api.v1.services import router as services_router
 from app.api.v1.subscriptions import router as subscriptions_router
 from app.api.v1.tasks import router as tasks_router
@@ -32,7 +33,7 @@ from app.core.redis_client import RedisLuaManager
 from app.services.delivery_dispatcher import DeliveryDispatcher
 from app.services.dispatcher import TaskDispatcher
 from app.services.flusher import AsyncFlusher
-from app.services.kafka_publisher import KafkaCompatPublisher
+from app.services.kafka_publisher import AioKafkaClient, KafkaClientProtocol
 from app.services.scheduler_loop import SchedulerEngine
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,7 @@ def create_app(
     settings: Settings | None = None,
     redis_client: Redis | None = None,
     db_engine: AsyncEngine | None = None,
+    kafka_client: KafkaClientProtocol | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     configure_logging(cfg.log_level, cfg.log_format)
@@ -60,6 +62,10 @@ def create_app(
     async def lifespan(app: FastAPI):
         own_redis = redis_client is None
         own_engine = db_engine is None
+        own_kafka = kafka_client is None and cfg.kafka_enabled
+        k_client: KafkaClientProtocol | None = (
+            kafka_client if kafka_client is not None else (AioKafkaClient(cfg) if cfg.kafka_enabled else None)
+        )
         r_client = redis_client or Redis.from_url(
             cfg.redis_url,
             decode_responses=False,
@@ -98,10 +104,7 @@ def create_app(
             dispatcher=dispatcher,
             session_factory=session_factory,
             settings=cfg,
-        )
-        kafka_publisher = KafkaCompatPublisher(
-            session_factory=session_factory,
-            batch_size=cfg.delivery_batch_size,
+            kafka_client=k_client,
         )
         scheduler = SchedulerEngine(
             redis_mgr=redis_mgr,
@@ -111,7 +114,6 @@ def create_app(
             session_factory=session_factory,
             settings=cfg,
             delivery_dispatcher=delivery_dispatcher,
-            kafka_publisher=kafka_publisher,
         )
 
         app.state.settings = cfg
@@ -123,8 +125,8 @@ def create_app(
         app.state.flusher = flusher
         app.state.dispatcher = dispatcher
         app.state.delivery_dispatcher = delivery_dispatcher
-        app.state.kafka_publisher = kafka_publisher
         app.state.scheduler = scheduler
+        app.state.kafka_client = k_client
 
         await metadata_cache.start()
         flusher.start()
@@ -149,6 +151,8 @@ def create_app(
                 await scheduler.stop()
             await flusher.stop()
             await metadata_cache.stop()
+            if own_kafka and k_client is not None:
+                await k_client.close()
             if own_redis:
                 await r_client.aclose()
             if own_engine:
@@ -186,6 +190,7 @@ def create_app(
     application.include_router(subscriptions_router)
     application.include_router(services_router)
     application.include_router(queues_router)
+    application.include_router(sdk_router)
     application.include_router(tasks_router)
     application.include_router(events_router)
     application.include_router(cron_router)

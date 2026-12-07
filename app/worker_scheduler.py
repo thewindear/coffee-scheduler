@@ -12,7 +12,7 @@ from app.core.redis_client import RedisLuaManager
 from app.services.delivery_dispatcher import DeliveryDispatcher
 from app.services.dispatcher import TaskDispatcher
 from app.services.flusher import AsyncFlusher
-from app.services.kafka_publisher import KafkaCompatPublisher
+from app.services.kafka_publisher import AioKafkaClient
 from app.services.scheduler_loop import SchedulerEngine
 
 logger = logging.getLogger(__name__)
@@ -52,15 +52,13 @@ async def run_worker_scheduler() -> None:
         settings=cfg,
         metadata_cache=metadata_cache,
     )
+    kafka_client = AioKafkaClient(cfg) if cfg.kafka_enabled else None
     delivery_dispatcher = DeliveryDispatcher(
         redis_mgr=redis_mgr,
         dispatcher=dispatcher,
         session_factory=session_factory,
         settings=cfg,
-    )
-    kafka_publisher = KafkaCompatPublisher(
-        session_factory=session_factory,
-        batch_size=cfg.delivery_batch_size,
+        kafka_client=kafka_client,
     )
     scheduler = SchedulerEngine(
         redis_mgr=redis_mgr,
@@ -70,7 +68,6 @@ async def run_worker_scheduler() -> None:
         session_factory=session_factory,
         settings=cfg,
         delivery_dispatcher=delivery_dispatcher,
-        kafka_publisher=kafka_publisher,
     )
 
     stop_event = asyncio.Event()
@@ -97,6 +94,8 @@ async def run_worker_scheduler() -> None:
         await scheduler.stop()
         await flusher.stop()
         await metadata_cache.stop()
+        if kafka_client is not None:
+            await kafka_client.close()
         await r_client.aclose()
         await engine.dispose()
         log_event(logger, logging.INFO, "service_stopped", component="worker_scheduler")

@@ -9,13 +9,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.access import Grant
 from app.core.delivery_config import (
     EventTypeConfig,
-    RecipientRule,
-    get_event_type,
     upsert_event_type,
 )
-from app.core.subscriptions import open_subscription, set_subscription_enabled
+from app.core.subscriptions import open_subscription
 from app.main import create_app
-from app.models.tables import DeliveryDispatch, EventRecord, EventTypeConfigRecord
+from app.models.tables import EventRecord
 from tests.conftest import seed_service
 
 
@@ -459,70 +457,3 @@ async def test_4_3_rerun_idempotency_expiry_and_backlog(delivery_bundle, credent
     )
     assert expired.status_code == 410
     assert expired.json()["detail"]["code"] == "ARTIFACT_EXPIRED"
-
-
-async def test_4_4_kafka_migration_cutover_and_rollback(delivery_bundle, credentials):
-    app, client, _, _, _ = delivery_bundle
-
-    # Configure Kafka shared_grants rule on event type (unconfirmed fails, confirmed succeeds)
-    async with app.state.session_factory.begin() as session:
-        et_row = await session.get(EventTypeConfigRecord, ("biz-goods", "product_link"))
-        assert et_row is not None
-        et_row.shared_grants = [
-            RecipientRule(
-                recipient_service="legacy-svc",
-                step="legacy",
-                queue="proc.legacy",
-                delivery_mode="kafka",
-                kafka_topic="goods.legacy",
-                kafka_handoff_confirmed=False,
-            ).model_dump()
-        ]
-        await set_subscription_enabled(
-            session, "biz-goods", "product_link", "product-etl", "etl", enabled=False
-        )
-        await set_subscription_enabled(
-            session, "biz-goods", "product_link", "quality-check", "qc", enabled=False
-        )
-        await app.state.metadata_cache.publish_invalidation(
-            scope="event_type", business_id="biz-goods", event_type="product_link"
-        )
-        await app.state.metadata_cache.publish_invalidation(
-            scope="subscription", business_id="biz-goods", event_type="product_link"
-        )
-
-    ev_resp = await client.post(
-        "/api/v1/events",
-        headers=credentials["tok-biz-goods"],
-        json={
-            "event_type": "product_link",
-            "summary": {"id": 1},
-            "recipient_services": ["legacy-svc"],
-        },
-    )
-    assert ev_resp.status_code == 200
-    ev_id = ev_resp.json()["event_id"]
-
-    # Unconfirmed Kafka handoff does not publish
-    assert await app.state.kafka_publisher.publish_pending_once() == 0
-    async with app.state.session_factory() as session:
-        disp = (
-            await session.scalars(
-                select(DeliveryDispatch).where(DeliveryDispatch.event_id == ev_id)
-            )
-        ).one()
-        assert disp.last_error == "KAFKA_HANDOFF_NOT_CONFIRMED"
-
-    # Confirm handoff -> publishes to Kafka
-    async with app.state.session_factory.begin() as session:
-        cfg = await get_event_type(session, "biz-goods", "product_link")
-        assert cfg is not None
-        cfg.shared_grants[0].kafka_handoff_confirmed = True
-        await upsert_event_type(session, cfg)
-        await app.state.metadata_cache.publish_invalidation(
-            scope="event_type", business_id="biz-goods", event_type="product_link"
-        )
-
-    assert await app.state.kafka_publisher.publish_pending_once() == 1
-    assert len(app.state.kafka_publisher.producer.messages) == 1
-    assert app.state.kafka_publisher.producer.messages[0]["topic"] == "goods.legacy"

@@ -145,6 +145,16 @@ export function EventTypesPage() {
         ),
       },
       {
+        accessorKey: 'kafka_topic',
+        header: t('eventTypes.columns.kafkaTopic'),
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {row.original.kafka_topic ||
+              `cs.events.${row.original.business_id}.${row.original.event_type}`}
+          </span>
+        ),
+      },
+      {
         accessorKey: 'artifact_retention_seconds',
         header: t('eventTypes.columns.retention'),
         cell: ({ row }) => (

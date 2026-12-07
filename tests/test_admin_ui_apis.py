@@ -288,8 +288,9 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
         "event_type": "doc.inspect",
         "recipient_service": "worker-archive",
         "step": "archive",
+        "delivery_mode": "queue",
         "queue": "proc.archive",
-        "delivery_mode": "http",
+        "kafka_group_id": None,
         "kafka_topic": None,
         "enabled": True,
     }
