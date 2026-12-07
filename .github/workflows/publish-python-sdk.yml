@@ -1,0 +1,116 @@
+name: Publish Python SDK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sdk/python/**"
+  workflow_dispatch:
+
+concurrency:
+  group: publish-python-sdk
+  cancel-in-progress: false
+
+jobs:
+  check-and-build:
+    runs-on: ubuntu-latest
+    outputs:
+      should_publish: ${{ steps.check.outputs.should_publish }}
+      package_name: ${{ steps.check.outputs.package_name }}
+      version: ${{ steps.check.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check whether SDK version is already on PyPI
+        id: check
+        shell: python
+        run: |
+          import os
+          import tomllib
+          import urllib.error
+          import urllib.request
+
+          with open("sdk/python/pyproject.toml", "rb") as f:
+              project = tomllib.load(f)["project"]
+
+          name = project["name"]
+          version = project["version"]
+          url = f"https://pypi.org/pypi/{name}/{version}/json"
+
+          should_publish = False
+          try:
+              with urllib.request.urlopen(url, timeout=15) as resp:
+                  if resp.status == 200:
+                      print(
+                          f"::notice::Version {version} of {name} already exists on PyPI; "
+                          "bump sdk/python/pyproject.toml to publish a new release."
+                      )
+          except urllib.error.HTTPError as exc:
+              if exc.code == 404:
+                  should_publish = True
+                  print(f"Version {version} of {name} is not on PyPI yet; proceeding with release.")
+              else:
+                  raise RuntimeError(f"Unexpected PyPI HTTP status {exc.code} for {url}") from exc
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"package_name={name}\n")
+              out.write(f"version={version}\n")
+              out.write(f"should_publish={'true' if should_publish else 'false'}\n")
+
+      - name: Install build and test dependencies
+        if: steps.check.outputs.should_publish == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" build twine
+
+      - name: Lint SDK with ruff
+        if: steps.check.outputs.should_publish == 'true'
+        run: ruff check sdk/python/
+
+      - name: Run SDK tests
+        if: steps.check.outputs.should_publish == 'true'
+        run: pytest -q tests/test_worker_sdk.py tests/test_sdk_kafka_consumer.py
+
+      - name: Build sdist and wheel
+        if: steps.check.outputs.should_publish == 'true'
+        run: python -m build sdk/python --outdir dist
+
+      - name: Check distribution metadata with twine
+        if: steps.check.outputs.should_publish == 'true'
+        run: twine check dist/*
+
+      - name: Upload distribution artifacts
+        if: steps.check.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-sdk-dist
+          path: dist/
+
+  publish-pypi:
+    needs: check-and-build
+    if: needs.check-and-build.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/${{ needs.check-and-build.outputs.package_name }}
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: python-sdk-dist
+          path: dist/
+
+      - name: Publish package to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

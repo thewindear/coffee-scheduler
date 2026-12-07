@@ -173,3 +173,21 @@ consumer = KafkaEventConsumer(
 ```
 
 See [`examples/kafka_event_consumer.py`](../../examples/kafka_event_consumer.py).
+
+## Publishing to PyPI (GitHub Actions)
+
+The workflow [`.github/workflows/publish-python-sdk.yml`](../../.github/workflows/publish-python-sdk.yml)
+publishes `coffee-scheduler-worker` to PyPI automatically via **Trusted Publishing (OIDC)**
+whenever `sdk/python/**` changes on `main` (or when triggered manually via `workflow_dispatch`):
+
+1. It checks `https://pypi.org/pypi/<name>/<version>/json` against `version` in `sdk/python/pyproject.toml`.
+   If that version already exists on PyPI, the workflow skips publishing cleanly (bump `version` to release a new version).
+2. Otherwise it runs `ruff check sdk/python/`, executes SDK tests, builds sdist + wheel, verifies with `twine check`, and publishes to the `pypi` GitHub Environment.
+
+### One-Time PyPI & GitHub Setup
+1. On PyPI (Account / Project → **Publishing**), add a **Trusted Publisher** (or Pending Publisher) with:
+   - **Owner**: your GitHub org/username
+   - **Repository**: `coffee-scheduler`
+   - **Workflow name**: `publish-python-sdk.yml`
+   - **Environment name**: `pypi`
+2. In GitHub Repository → **Settings → Environments**, create an environment named `pypi` (optionally with required reviewers).

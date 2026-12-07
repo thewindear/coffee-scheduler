@@ -385,6 +385,12 @@ async def test_kafka_consumer_e2e_filtering_retry_dag_and_hot_reload(sdk_kafka_e
     assert created_consumers[1].stopped is True
 
 
+@dataclass(frozen=True)
+class _FakeTopicPartition:
+    topic: str
+    partition: int
+
+
 @dataclass
 class _BatchFakeRecord:
     topic: str
@@ -491,8 +497,6 @@ def test_concurrency_mode_validation():
 async def test_per_partition_concurrent_execution_and_intra_partition_order(sdk_kafka_env):
     import json
 
-    from aiokafka.structs import TopicPartition
-
     app, admin_http, _ = sdk_kafka_env
     _, svc_headers = await seed_service(app, "svc-par", business="biz-par")
     await admin_http.put(
@@ -551,8 +555,8 @@ async def test_per_partition_concurrent_execution_and_intra_partition_order(sdk_
     assert len(created) == 1
     fake_c = created[0]
 
-    tp0 = TopicPartition("cs.events.biz-par.item.par", 0)
-    tp1 = TopicPartition("cs.events.biz-par.item.par", 1)
+    tp0 = _FakeTopicPartition("cs.events.biz-par.item.par", 0)
+    tp1 = _FakeTopicPartition("cs.events.biz-par.item.par", 1)
 
     def _rec(tp, offset, seq, extra_headers=None):
         payload = json.dumps(
@@ -604,8 +608,8 @@ async def test_per_partition_concurrent_execution_and_intra_partition_order(sdk_
     assert p0_order == ["p0-0-done", "p0-1-start"]
 
     # Verify per-partition commits with exact offset + 1
-    p0_commits = [c[tp0].offset for c in fake_c.committed_offsets if tp0 in c]
-    p1_commits = [c[tp1].offset for c in fake_c.committed_offsets if tp1 in c]
+    p0_commits = [getattr(c[tp0], "offset", c[tp0]) for c in fake_c.committed_offsets if tp0 in c]
+    p1_commits = [getattr(c[tp1], "offset", c[tp1]) for c in fake_c.committed_offsets if tp1 in c]
     assert p0_commits == [1, 2]
     assert p1_commits == [1, 2]  # includes skipped rerun message
 
