@@ -1234,7 +1234,7 @@ class TaskDispatcher:
                     event_type=emit_cfg.event_type,
                 )
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=f"Event depth {task_depth} exceeds maximum allowed depth {self.settings.max_event_depth}",
                 )
 
@@ -1299,7 +1299,7 @@ class TaskDispatcher:
                     event_type=emit_cfg.event_type,
                 )
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=f"Event depth {row.depth} exceeds maximum allowed depth {self.settings.max_event_depth}",
                 )
 

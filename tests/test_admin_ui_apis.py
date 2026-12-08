@@ -15,7 +15,7 @@ async def test_auth_me_admin_scoped_and_unauthorized(app_bundle):
         "business_id": None,
         "administrator": True,
         "grants": [],
-        "kafka_enabled": True,
+        "kafka_enabled": False,
         "kafka_auto_create_topics": True,
         "kafka_default_partitions": 3,
     }
@@ -52,7 +52,7 @@ async def test_auth_me_admin_scoped_and_unauthorized(app_bundle):
                 "event_type": "doc.fetch",
             },
         ],
-        "kafka_enabled": True,
+        "kafka_enabled": False,
         "kafka_auto_create_topics": True,
         "kafka_default_partitions": 3,
     }

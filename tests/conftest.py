@@ -10,6 +10,7 @@ from app.main import create_app
 @pytest.fixture
 def test_settings(tmp_path) -> Settings:
     return Settings(
+        _env_file=None,
         app_env="test",
         require_https=False,
         embedded_scheduler=False,
