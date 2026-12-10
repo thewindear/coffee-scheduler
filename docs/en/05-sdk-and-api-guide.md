@@ -12,7 +12,7 @@ The SDK lives in `sdk/python/` and depends only on `httpx`:
 
 ```bash
 uv build --wheel sdk/python
-pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
+pip install sdk/python/dist/coffee_scheduler_worker-0.1.1-py3-none-any.whl
 ```
 
 ---

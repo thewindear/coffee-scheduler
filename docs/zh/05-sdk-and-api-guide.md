@@ -15,7 +15,7 @@ SDK 位于仓库 `sdk/python/` 目录，零外部业务耦合，仅依赖 `httpx
 uv build --wheel sdk/python
 
 # 在你的业务服务环境中安装
-pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
+pip install sdk/python/dist/coffee_scheduler_worker-0.1.1-py3-none-any.whl
 ```
 
 ---

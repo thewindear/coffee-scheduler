@@ -157,7 +157,7 @@ curl -sS -X POST "http://127.0.0.1:8000/api/v1/tasks/$TASK_ID/ack" \
 
 ```bash
 uv build --wheel sdk/python
-pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
+pip install sdk/python/dist/coffee_scheduler_worker-0.1.1-py3-none-any.whl
 ```
 
 ```python

@@ -11,7 +11,7 @@
 
 ```bash
 uv build --wheel sdk/python
-python -m pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
+python -m pip install sdk/python/dist/coffee_scheduler_worker-0.1.1-py3-none-any.whl
 ```
 
 分别运行 `python -m app.admin issue <service>`，将输出中的 `token` 保存到对应服务的部署 Secret。将 `SCHEDULER_URL` 设为调度器的 HTTPS 地址。使用本机明文服务时，在启动服务时设定 `REQUIRE_HTTPS=false`。

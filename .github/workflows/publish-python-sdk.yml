@@ -75,7 +75,7 @@ jobs:
 
       - name: Run SDK tests
         if: steps.check.outputs.should_publish == 'true'
-        run: pytest -q tests/test_worker_sdk.py tests/test_sdk_kafka_consumer.py
+        run: pytest -q tests/test_worker_sdk.py tests/test_worker_app.py tests/test_sdk_kafka_consumer.py
 
       - name: Build sdist and wheel
         if: steps.check.outputs.should_publish == 'true'

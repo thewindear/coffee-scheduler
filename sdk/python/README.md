@@ -1,7 +1,7 @@
 # Coffee Scheduler Worker SDK
 
 Build the independent wheel from the repository root with `uv build --wheel sdk/python`.
-Install the resulting `coffee_scheduler_worker-0.1.0-py3-none-any.whl` in the Worker
+Install the resulting `coffee_scheduler_worker-0.1.1-py3-none-any.whl` in the Worker
 environment. The package uses the public JSON API and depends on HTTPX.
 
 ## Model
