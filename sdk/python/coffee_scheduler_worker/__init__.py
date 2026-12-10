@@ -1,3 +1,4 @@
+from .app import TaskRouter, WorkerApp
 from .client import (
     EmitEvent,
     EventEmitItem,
@@ -36,8 +37,10 @@ __all__ = [
     "Task",
     "TaskAckResult",
     "TaskNackResult",
+    "TaskRouter",
     "TaskSubmitItem",
     "TaskSubmitResult",
     "Worker",
+    "WorkerApp",
     "resolve_result",
 ]

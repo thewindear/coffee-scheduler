@@ -42,7 +42,32 @@ pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
 
 ---
 
-## 3. `Worker` 运行器与最佳实践
+## 3. `WorkerApp` / `TaskRouter` 与 `Worker` 运行器
+
+### 选型建议
+- **多队列或模块化业务服务（推荐）**：使用 `WorkerApp` + `TaskRouter`（装饰器 `@app.task` / `@router.task`），单进程托管多个队列并发消费、三层参数继承与优雅停机。
+- **底层单队列嵌入**：直接使用 `Worker(client, queue, worker_id, ...)`。
+
+```python
+from coffee_scheduler_worker import EmitEvent, Task, TaskRouter, WorkerApp
+
+router = TaskRouter(auto_renew=True, execution_timeout=30)
+
+@router.task("amz.collect.product", capacity=4)
+async def collect_product(task: Task) -> EmitEvent:
+    return EmitEvent("amz.product.collected", summary={"asin": task.payload["asin"]})
+
+app = WorkerApp(
+    base_url="http://127.0.0.1:8000",
+    token="<service-token>",
+    worker_id="collect-amz-w01",  # 可选，默认 "<hostname>-<pid>"
+)
+app.include_router(router)
+
+# asyncio.run(app.run())
+```
+
+> 说明：`capacity` 表示该队列在单线程 `asyncio` 事件循环内的最大并发协程槽位数（非多线程/多进程）；Handler 必须为 `async def`。完整示例见 [examples/worker_app.py](../../examples/worker_app.py)。
 
 `Worker` 自动管理并发槽位、租约看门狗、自动续租与异常转 NACK：
 

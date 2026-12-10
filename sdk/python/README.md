@@ -21,6 +21,42 @@ lineage:
 | `artifacts` | Artifact references of the triggering event |
 | `payload` | Submitted payload, or the event envelope (`summary`, `extra`, `event_type`, ...) |
 
+## WorkerApp & TaskRouter (Multi-Queue Decorators)
+
+For services consuming multiple queues in a single process, use `WorkerApp` (and optional `TaskRouter` for modular handler files) instead of wiring multiple `Worker` instances manually:
+
+```python
+import asyncio
+import os
+
+from coffee_scheduler_worker import EmitEvent, Task, TaskRouter, WorkerApp
+
+router = TaskRouter(auto_renew=True, execution_timeout=30)
+
+@router.task("documents.inspect", capacity=4)
+async def inspect_document(task: Task) -> EmitEvent:
+    return EmitEvent("document.inspected", summary={"title": task.payload["title"]})
+
+app = WorkerApp(
+    base_url=os.environ["SCHEDULER_URL"],
+    token=os.environ["SCHEDULER_TOKEN"],
+    worker_id="doc-worker-1",  # optional; defaults to "<hostname>-<pid>"
+)
+app.include_router(router)
+
+@app.task("documents.archive", capacity=2, execution_timeout=60)
+async def archive_document(task: Task) -> dict:
+    return {"archived": True}
+
+asyncio.run(app.run())
+```
+
+- `capacity` configures the maximum concurrent `asyncio` coroutine slots for that queue in the single-threaded event loop (not OS threads or processes).
+- Options inherit across three tiers: `@task(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` defaults.
+- Handlers must be `async def` (sync functions raise `TypeError` at registration); duplicate queue registrations raise `ValueError`.
+- `app.run()` handles `SIGINT`/`SIGTERM` gracefully (stops pulling new tasks, waits up to `shutdown_timeout=30.0` for in-flight tasks, and closes an app-owned `SchedulerClient`), and fails fast if any queue hits a non-transient error (e.g. HTTP 401/403).
+- Single-queue `Worker(client, queue, worker_id, ...)` remains 100% supported. See [`examples/worker_app.py`](../../examples/worker_app.py).
+
 ## Worker
 
 ```python

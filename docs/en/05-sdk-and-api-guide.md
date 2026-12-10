@@ -39,7 +39,32 @@ pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
 
 ---
 
-## 3. `Worker` Runner & Best Practices
+## 3. `WorkerApp` / `TaskRouter` & `Worker` Runner
+
+### Choosing Between `WorkerApp` and `Worker`
+- **Multi-queue or modular services (recommended)**: Use `WorkerApp` + `TaskRouter` (`@app.task` / `@router.task`) for multi-queue concurrency, three-tier option inheritance, and graceful `SIGINT`/`SIGTERM` shutdown.
+- **Low-level single-queue embedding**: Use `Worker(client, queue, worker_id, ...)` directly.
+
+```python
+from coffee_scheduler_worker import EmitEvent, Task, TaskRouter, WorkerApp
+
+router = TaskRouter(auto_renew=True, execution_timeout=30)
+
+@router.task("amz.collect.product", capacity=4)
+async def collect_product(task: Task) -> EmitEvent:
+    return EmitEvent("amz.product.collected", summary={"asin": task.payload["asin"]})
+
+app = WorkerApp(
+    base_url="http://127.0.0.1:8000",
+    token="<service-token>",
+    worker_id="collect-amz-w01",  # optional; defaults to "<hostname>-<pid>"
+)
+app.include_router(router)
+
+# asyncio.run(app.run())
+```
+
+> Note: `capacity` sets the maximum concurrent `asyncio` coroutine slots for that queue in the single-threaded event loop (not threads or processes); handlers must be `async def`. See [examples/worker_app.py](../../examples/worker_app.py).
 
 ```python
 worker = Worker(

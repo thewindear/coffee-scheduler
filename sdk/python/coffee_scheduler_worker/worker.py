@@ -1,6 +1,7 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from typing import Any
 
 import httpx
@@ -202,8 +203,84 @@ class Worker:
                 return None
             raise
 
-    async def run(self, handler: Handler) -> None:
-        """Run until cancelled. Cancelled handlers leave leases for scheduler recovery."""
+    async def _run_graceful(
+        self,
+        handler: Handler,
+        stop_event: asyncio.Event,
+        shutdown_timeout: float | None,
+    ) -> None:
+        if shutdown_timeout is not None and shutdown_timeout < 0:
+            raise ValueError("shutdown_timeout must be non-negative")
+        running: set[asyncio.Task[Any]] = set()
+        try:
+            while not stop_event.is_set():
+                done_now = {t for t in running if t.done()}
+                for t in done_now:
+                    t.result()
+                running -= done_now
+                available = self.capacity - len(running)
+                if available:
+                    try:
+                        jobs = await self.client.pull(
+                            self.queue, self.worker_id, batch_size=min(100, available)
+                        )
+                    except httpx.HTTPError as exc:
+                        if not transient(exc):
+                            raise
+                        jobs = []
+                    for task in jobs:
+                        running.add(asyncio.create_task(self.execute(task, handler)))
+                    if jobs and not stop_event.is_set():
+                        continue
+                if stop_event.is_set():
+                    break
+                stop_waiter = asyncio.create_task(stop_event.wait())
+                try:
+                    wait_targets: set[asyncio.Task[Any]] = {stop_waiter, *running}
+                    timeout = self.poll_interval if available else None
+                    await asyncio.wait(
+                        wait_targets,
+                        timeout=timeout,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    if not stop_waiter.done():
+                        stop_waiter.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await stop_waiter
+        except BaseException:
+            for t in running:
+                if not t.done():
+                    t.cancel()
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
+            raise
+
+        done_now = {t for t in running if t.done()}
+        for t in done_now:
+            t.result()
+        running -= done_now
+        if not running:
+            return
+        done, pending = await asyncio.wait(running, timeout=shutdown_timeout)
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for t in done:
+            t.result()
+
+    async def run(
+        self,
+        handler: Handler,
+        *,
+        stop_event: asyncio.Event | None = None,
+        shutdown_timeout: float | None = None,
+    ) -> None:
+        """Run until cancelled or ``stop_event`` is set."""
+        if stop_event is not None:
+            await self._run_graceful(handler, stop_event, shutdown_timeout)
+            return
         async with asyncio.TaskGroup() as group:
             running = set()
             while True:
