@@ -52,12 +52,30 @@ asyncio.run(app.run())
 ```
 
 - `capacity` configures the maximum concurrent `asyncio` coroutine slots for that queue in the single-threaded event loop (not OS threads or processes).
-- Options inherit across three tiers: `@task(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` defaults.
-- Handlers must be `async def` (sync functions raise `TypeError` at registration); duplicate queue registrations raise `ValueError`.
-- `app.run()` handles `SIGINT`/`SIGTERM` gracefully (stops pulling new tasks, waits up to `shutdown_timeout=30.0` for in-flight tasks, and closes an app-owned `SchedulerClient`), and fails fast if any queue hits a non-transient error (e.g. HTTP 401/403).
+- **Three-tier inheritance**: Options (`worker_id`, `capacity`, `poll_interval`, `auto_renew`, `extend_seconds`, `execution_timeout`) resolve in order `@task(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` defaults. Passing `None` explicitly (e.g. `execution_timeout=None` or `extend_seconds=None`) overrides a non-`None` upper-tier default.
+- **Client ownership**: Pass `base_url` + `token` to let `WorkerApp` manage and auto-close its `SchedulerClient` on `run()` / `async with app:` exit, or pass `client=external_client` (which `WorkerApp` will not close). `worker_id` defaults to `f"{socket.gethostname()}-{os.getpid()}"` and can be overridden per queue.
+- **Validation & error contracts**:
+  - Decorators return the original `async def` function unchanged so handlers stay directly unit-testable.
+  - Sync `def` handlers raise `TypeError` at registration.
+  - Duplicate `queue` registrations (including conflicts in `include_router`) raise `ValueError` atomically.
+  - Calling `app.run()` with zero registered handlers raises `RuntimeError`; calling `app.run_once(queue)` for an unregistered queue raises `KeyError`.
+- **Graceful shutdown & fail-fast**: `app.run(*, install_signal_handlers=True, shutdown_timeout=30.0)` listens to `SIGINT`/`SIGTERM`, stops pulling new tasks on shutdown, waits up to `shutdown_timeout` for in-flight tasks before cancelling stragglers, and fails fast (stopping all queues and propagating the error) if any queue hits a non-transient error (e.g. HTTP 401/403).
 - Single-queue `Worker(client, queue, worker_id, ...)` remains 100% supported. See [`examples/worker_app.py`](../../examples/worker_app.py).
 
+| API / Method | Purpose |
+| --- | --- |
+| `WorkerApp(client=\|base_url=, token=, ...)` | Multi-queue host with app-level defaults and optional `SchedulerClient` ownership |
+| `@app.task(queue, ...)` / `app.add_task(queue, fn, ...)` | Register an `async def` handler for `queue` (returns `fn` unchanged) |
+| `TaskRouter(...)` / `@router.task(queue, ...)` / `router.add_task(...)` | Declare modular queue handlers in separate files with router-level defaults |
+| `app.include_router(router)` | Atomically merge all routes from a `TaskRouter` into `app` |
+| `await app.run(install_signal_handlers=True, shutdown_timeout=30.0)` | Run all registered queues concurrently until stopped or failed |
+| `app.stop()` | Trigger graceful drain of all running queues |
+| `await app.run_once(queue)` | Pull at most one task from `queue` and execute it (`TaskAckResult \| TaskNackResult \| None`) |
+| `async with app:` | Context manager that closes an app-owned `SchedulerClient` on exit |
+
 ## Worker
+
+> `Worker.run(handler, *, stop_event=None, shutdown_timeout=None)` also accepts optional `stop_event` and `shutdown_timeout` keyword arguments for graceful draining of in-flight tasks without breaking single-queue callers.
 
 ```python
 import asyncio
@@ -209,6 +227,18 @@ consumer = KafkaEventConsumer(
 ```
 
 See [`examples/kafka_event_consumer.py`](../../examples/kafka_event_consumer.py).
+
+## Agent Skill
+
+To let AI coding agents in other repositories automatically follow `coffee_scheduler_worker` conventions (`WorkerApp`, `TaskRouter`, `SchedulerClient`, `KafkaEventConsumer`, idempotency, and `JobError` handling), install [`skills/coffee-scheduler-sdk`](skills/coffee-scheduler-sdk/SKILL.md):
+
+```bash
+# Global (all local projects)
+ln -s /path/to/coffee-scheduler/sdk/python/skills/coffee-scheduler-sdk ~/.agents/skills/coffee-scheduler-sdk
+
+# Or per-project
+cp -r /path/to/coffee-scheduler/sdk/python/skills/coffee-scheduler-sdk <your-project>/.agents/skills/coffee-scheduler-sdk
+```
 
 ## Publishing to PyPI (GitHub Actions)
 

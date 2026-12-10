@@ -18,6 +18,7 @@
 | **多租户细粒度 RBAC** | 基于服务身份、可轮换凭证与作用域授权（`business_id` / `queue` / `event_type`） |
 | **动态配置无需重启** | 队列参数、暂停/恢复消费、事件类型配置与下游订阅均可热更新 |
 | **内置 Web 管理后台** | `web/` 提供 React 19 + TS 管理台，单容器 `/` 托管，支持中英双语、时区与主题切换 |
+| **Python Worker SDK** | 独立 `coffee_scheduler_worker` 包，支持装饰器多队列 `WorkerApp` + `TaskRouter`、单队列 `Worker` 与零本地配置 `KafkaEventConsumer` |
 | **可观测性** | 内置 `/metrics` Prometheus 指标与 `X-Request-ID` 结构化脱敏日志 |
 
 ---
@@ -74,7 +75,9 @@ REQUIRE_HTTPS=false uvicorn app.main:app --no-proxy-headers --reload --host 127.
 
 其他资源：
 - 多层自驱采集与 ETL 示例：[examples/feed_pipeline.py](examples/feed_pipeline.py)（说明：[examples/README.md](examples/README.md)）
+- 装饰器多队列 Worker 示例：[examples/worker_app.py](examples/worker_app.py)
 - 零本地配置 Kafka 事件消费示例：[examples/kafka_event_consumer.py](examples/kafka_event_consumer.py)
+- Python Worker SDK 完整文档：[sdk/python/README.md](sdk/python/README.md)
 - 云托管 Kafka 说明：若云平台禁用 Admin API 自动建 Topic / 扩分区，请设置 `KAFKA_AUTO_CREATE_TOPICS=false`；系统将跳过写操作并保留只读校验，管理台会在事件类型抽屉与新建订阅弹窗中用红字提示需预创建的 Topic 名称与分区数。
 - 并发压测脚本：[scripts/bench_local.py](scripts/bench_local.py)
 - 全功能端到端实测脚本：[scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)

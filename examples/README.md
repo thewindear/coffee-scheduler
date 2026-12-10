@@ -1,9 +1,11 @@
 # 示例
 
-两个示例都只使用公开 HTTP/JSON API 与 Python Worker SDK（`coffee_scheduler_worker`）。统一模型下只有一种 `Task`：要么由业务直接按队列提交，要么由事件（`Event`）按订阅派发；任何 Worker 都可以在 ACK 时顺带发射一个下游事件，从而串成多层流水线。同一条链路上的事件与任务共享 `trace_id`。
+以下示例均只使用公开 HTTP/JSON API 与 Python Worker SDK（`coffee_scheduler_worker`）。统一模型下只有一种 `Task`：要么由业务直接按队列提交，要么由事件（`Event`）按订阅派发；任何 Worker 都可以在 ACK 时顺带发射一个下游事件，从而串成多层流水线。同一条链路上的事件与任务共享 `trace_id`。
 
 - [`feed_pipeline.py`](feed_pipeline.py)：自驱采集服务批量上报 `feed.raw` → 并行 ETL（ACK 时再发射 `feed.cleaned`）与质检 → 入库。
-- [`document_worker.py`](document_worker.py)：业务提交检查任务 → 检查服务 ACK 发射 `document.inspected` → 归档与预览两个独立订阅方。
+- [`document_worker.py`](document_worker.py)：业务提交检查任务 → 检查服务 ACK 发射 `document.inspected` → 归档与预览两个独立订阅方（底层 `Worker` 单队列用法）。
+- [`worker_app.py`](worker_app.py)：使用装饰器多队列运行时 `WorkerApp` + `TaskRouter` 在单进程内同时消费 `documents.inspect`、`documents.archive` 与 `documents.notify`。
+- [`kafka_event_consumer.py`](kafka_event_consumer.py)：零本地 Kafka/Redis 配置的事件订阅消费者（`KafkaEventConsumer`）。
 
 从仓库根目录构建独立 wheel，并安装到业务环境：
 
@@ -125,3 +127,15 @@ SCHEDULER_TOKEN="$PREVIEW_TOKEN" python examples/document_worker.py preview --wo
 ```
 
 每个 Worker 命令可加 `--once` 执行一条已就绪任务。归档和预览可用 `--database` 指定持久业务库文件，同一服务的示例实例使用同一文件。可在预览继续运行时关闭归档进程，再启动归档进程处理积压。
+
+## 装饰器多队列 WorkerApp（`WorkerApp` + `TaskRouter`）
+
+如果希望在单进程内用装饰器同时消费多个队列，可参考 [`worker_app.py`](worker_app.py)：
+
+```bash
+# 常驻运行多队列 Worker（默认监听 SIGINT/SIGTERM 优雅停机）
+SCHEDULER_TOKEN="$WORKER_TOKEN" python examples/worker_app.py
+
+# 单次拉取并执行指定队列的 1 条任务（用于本地调试）
+SCHEDULER_TOKEN="$WORKER_TOKEN" python examples/worker_app.py --once-queue documents.inspect
+```

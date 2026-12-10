@@ -66,6 +66,14 @@ app.include_router(router)
 
 > Note: `capacity` sets the maximum concurrent `asyncio` coroutine slots for that queue in the single-threaded event loop (not threads or processes); handlers must be `async def`. See [examples/worker_app.py](../../examples/worker_app.py).
 
+| Feature / Method | Behavior |
+|---|---|
+| `WorkerApp(client=\|base_url=, token=, ...)` | Accepts an injected `SchedulerClient` or `base_url` + `token` (auto-closed on exit); `worker_id` defaults to `f"{socket.gethostname()}-{os.getpid()}"` |
+| Three-tier option inheritance | `@task(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` defaults; explicit `None` (e.g. `execution_timeout=None`) overrides upper-tier defaults |
+| `@app.task` / `@router.task` / `include_router` | Returns the original function unchanged for direct unit testing; sync functions raise `TypeError`, duplicate queues (including router conflicts) raise `ValueError` atomically |
+| `await app.run(install_signal_handlers=True, shutdown_timeout=30.0)` | Handles `SIGINT`/`SIGTERM`, stops pulling new tasks and drains in-flight work up to `shutdown_timeout`; fails fast on non-transient errors (e.g. `401`/`403`) |
+| `app.stop()` / `await app.run_once(queue)` | Triggers graceful drain, or pulls and executes one task from `queue` (`KeyError` if unregistered) |
+
 ```python
 worker = Worker(
     client,

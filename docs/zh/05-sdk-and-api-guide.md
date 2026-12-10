@@ -69,6 +69,14 @@ app.include_router(router)
 
 > 说明：`capacity` 表示该队列在单线程 `asyncio` 事件循环内的最大并发协程槽位数（非多线程/多进程）；Handler 必须为 `async def`。完整示例见 [examples/worker_app.py](../../examples/worker_app.py)。
 
+| 能力 / 方法 | 说明 |
+|---|---|
+| `WorkerApp(client=\|base_url=, token=, ...)` | 支持注入已有 `SchedulerClient`，或传 `base_url` + `token` 自动托管并在退出时 `aclose()`；`worker_id` 默认 `f"{socket.gethostname()}-{os.getpid()}"` |
+| 三层参数继承 | `@task(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` 默认值，显式传入 `None`（如 `execution_timeout=None`）可覆盖上层默认值 |
+| `@app.task` / `@router.task` / `include_router` | 原样返回原函数便于直接单测；同步函数抛 `TypeError`，重复队列（含路由聚合冲突）原子抛 `ValueError` |
+| `await app.run(install_signal_handlers=True, shutdown_timeout=30.0)` | 默认监听 `SIGINT`/`SIGTERM`，停机时停止新拉取并等待在途任务完成（超时取消）；任一队列遇到非瞬时错误（如 `401`/`403`）时 Fail-fast 停止其余队列并抛异常 |
+| `app.stop()` / `await app.run_once(queue)` | 触发优雅停机；或单次拉取并执行指定队列 1 条任务（未注册队列抛 `KeyError`） |
+
 `Worker` 自动管理并发槽位、租约看门狗、自动续租与异常转 NACK：
 
 ```python

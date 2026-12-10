@@ -18,6 +18,7 @@ A high-throughput, pull-based asynchronous task scheduler built with Python, **R
 | **Multi-Tenant Scoped RBAC** | Service identities, rotatable credentials, and grants scoped by `business_id`, `queue`, and `event_type` |
 | **Zero-Restart Dynamic Config** | Hot-update queue defaults, pause/resume consumption, event type configs, and subscriptions |
 | **Built-In Web Admin UI** | React 19 + TypeScript console in `web/`, served at `/` in single-container deployments with EN/ZH, timezone, and theme toggles |
+| **Python Worker SDK** | Standalone `coffee_scheduler_worker` package with decorator-based multi-queue `WorkerApp` + `TaskRouter`, single-queue `Worker`, and zero-config `KafkaEventConsumer` |
 | **Observability** | Prometheus `/metrics` endpoint and `X-Request-ID` structured logging with strict secret/payload redaction |
 
 ---
@@ -74,7 +75,9 @@ Browse the complete handbook in [English Documentation Hub](docs/en/README.md) (
 
 Additional resources:
 - Multi-hop autonomous collector & ETL example: [examples/feed_pipeline.py](examples/feed_pipeline.py) ([examples/README.md](examples/README.md))
+- Decorator-based multi-queue Worker example: [examples/worker_app.py](examples/worker_app.py)
 - Zero-local-config Kafka event consumer example: [examples/kafka_event_consumer.py](examples/kafka_event_consumer.py)
+- Python Worker SDK reference: [sdk/python/README.md](sdk/python/README.md)
 - Managed Kafka note: When using cloud-managed Kafka that disables Admin API topic creation or partition expansion, set `KAFKA_AUTO_CREATE_TOPICS=false`. The scheduler skips Admin write calls, keeps read-only verification, and displays red notices in the Web UI with the exact topic name and partition count to pre-create.
 - Concurrency benchmark: [scripts/bench_local.py](scripts/bench_local.py)
 - End-to-end verification script: [scripts/test_amz_full_flow.py](scripts/test_amz_full_flow.py)

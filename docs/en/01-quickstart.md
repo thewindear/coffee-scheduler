@@ -149,14 +149,9 @@ pip install sdk/python/dist/coffee_scheduler_worker-0.1.0-py3-none-any.whl
 ```python
 import asyncio
 import os
-from coffee_scheduler_worker import SchedulerClient, Task, Worker
+from coffee_scheduler_worker import SchedulerClient, Task, WorkerApp
 
 BASE_URL = "http://127.0.0.1:8000"
-
-async def handle_crawl(task: Task) -> dict:
-    url = task.payload["url"]
-    print(f"Crawling {url} (task_id={task.task_id})")
-    return {"summary": {"url": url, "status_code": 200}}
 
 async def main() -> None:
     async with SchedulerClient(BASE_URL, os.environ["SUBMIT_TOKEN"]) as submitter:
@@ -167,15 +162,25 @@ async def main() -> None:
         )
         print("Submitted:", res)
 
-    async with SchedulerClient(BASE_URL, os.environ["WORKER_TOKEN"]) as worker_client:
-        worker = Worker(worker_client, queue="crawl", worker_id="crawler-sdk-01", auto_renew=True)
-        tasks = await worker_client.pull("crawl", "crawler-sdk-01", batch_size=1)
-        if tasks:
-            receipt = await worker.execute(tasks[0], handle_crawl)
-            print("ACK receipt:", receipt)
+    async with WorkerApp(
+        base_url=BASE_URL,
+        token=os.environ["WORKER_TOKEN"],
+        worker_id="crawler-sdk-01",
+    ) as app:
+        @app.task("crawl", auto_renew=True)
+        async def handle_crawl(task: Task) -> dict:
+            url = task.payload["url"]
+            print(f"Crawling {url} (task_id={task.task_id})")
+            return {"summary": {"url": url, "status_code": 200}}
+
+        receipt = await app.run_once("crawl")
+        print("ACK receipt:", receipt)
+        # In production daemon mode, call: await app.run()
 
 asyncio.run(main())
 ```
+
+> Tip: Alongside the decorator-based `WorkerApp`, the SDK also preserves the low-level single-queue `Worker` class; see [05. Python Worker SDK & REST API Guide](./05-sdk-and-api-guide.md).
 
 ---
 
