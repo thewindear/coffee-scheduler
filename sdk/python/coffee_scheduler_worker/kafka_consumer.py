@@ -76,6 +76,8 @@ def _default_consumer_factory(
         kwargs["sasl_plain_password"] = connection.sasl_password
     if connection.ssl_ca_pem:
         kwargs["ssl_context"] = ssl.create_default_context(cadata=connection.ssl_ca_pem)
+    elif connection.security_protocol.upper() in {"SSL", "SASL_SSL"}:
+        kwargs["ssl_context"] = ssl.create_default_context()
     return aiokafka.AIOKafkaConsumer(topic, **kwargs)
 
 

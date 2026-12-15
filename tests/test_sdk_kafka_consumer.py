@@ -761,3 +761,46 @@ async def test_serial_mode_uses_getone(sdk_kafka_env):
     await consumer.stop()
     await sdk.aclose()
     assert fake_c.stopped is True
+
+
+def test_default_consumer_factory_ssl_context_fallback(monkeypatch) -> None:
+    import ssl
+    from types import SimpleNamespace
+
+    from coffee_scheduler_worker import kafka_consumer as kc_mod
+    from coffee_scheduler_worker.client import KafkaConnectionConfig
+
+    captured: list[tuple[str, dict]] = []
+
+    class _FakeModule:
+        @staticmethod
+        def AIOKafkaConsumer(topic: str, **kwargs):
+            captured.append((topic, kwargs))
+            return SimpleNamespace(topic=topic, kwargs=kwargs)
+
+    monkeypatch.setattr(kc_mod, "_ensure_aiokafka_installed", lambda: _FakeModule)
+
+    kc_mod._default_consumer_factory(
+        KafkaConnectionConfig(
+            bootstrap_servers="broker:9093",
+            security_protocol="SASL_SSL",
+            ssl_ca_pem=None,
+        ),
+        "cs.events.biz.ev",
+        "group-1",
+    )
+    assert len(captured) == 1
+    assert isinstance(captured[0][1].get("ssl_context"), ssl.SSLContext)
+
+    kc_mod._default_consumer_factory(
+        KafkaConnectionConfig(
+            bootstrap_servers="broker:9092",
+            security_protocol="PLAINTEXT",
+            ssl_ca_pem=None,
+        ),
+        "cs.events.biz.ev",
+        "group-1",
+    )
+    assert len(captured) == 2
+    assert "ssl_context" not in captured[1][1]
+

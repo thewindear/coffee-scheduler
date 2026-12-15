@@ -863,3 +863,30 @@ async def test_manual_topic_mode_event_type_validation_and_partitions(manual_kaf
     )
     assert r_clear.status_code == 200
     assert r_clear.json()["kafka_partitions"] is None
+
+
+def test_aiokafka_client_ssl_context_fallback() -> None:
+    import ssl
+
+    from app.core.config import Settings
+    from app.services.kafka_publisher import AioKafkaClient
+
+    ssl_client = AioKafkaClient(
+        Settings(
+            kafka_bootstrap_servers="broker:9093",
+            kafka_security_protocol="SASL_SSL",
+            kafka_ssl_ca_pem=None,
+        )
+    )
+    ssl_kwargs = ssl_client._connection_kwargs()
+    assert isinstance(ssl_kwargs.get("ssl_context"), ssl.SSLContext)
+
+    plain_client = AioKafkaClient(
+        Settings(
+            kafka_bootstrap_servers="broker:9092",
+            kafka_security_protocol="PLAINTEXT",
+            kafka_ssl_ca_pem=None,
+        )
+    )
+    assert "ssl_context" not in plain_client._connection_kwargs()
+

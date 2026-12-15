@@ -69,6 +69,8 @@ class AioKafkaClient:
         if self.settings.kafka_ssl_ca_pem:
             ctx = ssl.create_default_context(cadata=self.settings.kafka_ssl_ca_pem)
             kwargs["ssl_context"] = ctx
+        elif self.settings.kafka_security_protocol.upper() in {"SSL", "SASL_SSL"}:
+            kwargs["ssl_context"] = ssl.create_default_context()
         return kwargs
 
     async def _get_producer(self) -> Any:
