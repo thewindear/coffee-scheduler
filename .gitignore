@@ -4,6 +4,9 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.prod
+.env.production
+.env.local
 .pytest_cache/
 .ruff_cache/
 dist/

@@ -22,6 +22,58 @@ python -m app.worker_scheduler
 > [!TIP]
 > 若使用仓库根目录的 `Dockerfile`，镜像已集成 `web/` 多阶段构建与 Python 运行环境，可通过覆盖启动命令分别运行 API 容器与 Scheduler 容器。
 
+### 1.1 单机 Docker 生产部署（云托管 MySQL / Redis / Kafka）
+
+若依赖设施（MySQL、Redis、Kafka）均已使用外部云托管实例，单台服务器仅需运行一个一体化容器（`EMBEDDED_SCHEDULER=true`），仓库已提供 `docker-compose.prod.yml`、`.env.prod.example` 与 `scripts/deploy.sh`。
+
+#### 首次上线步骤
+
+```bash
+# 1. 复制生产环境模板并填写云 MySQL / Redis / Kafka 连接凭证
+cp .env.prod.example .env.prod
+
+# 2. 生成 KAFKA_CONFIG_ENCRYPTION_KEY 并填入 .env.prod
+./scripts/deploy.sh gen-kafka-key
+
+# 3. 构建镜像、执行数据库迁移（alembic upgrade head）并启动容器
+./scripts/deploy.sh deploy
+
+# 4. 首次创建管理员身份并签发 Bearer Token（明文仅显示一次，请妥善保存）
+./scripts/deploy.sh bootstrap-admin ops
+```
+
+#### 宿主机 Nginx 反向代理 HTTPS 配置示例
+
+`docker-compose.prod.yml` 默认仅将容器端口绑定到 `127.0.0.1:8000`，且 `.env.prod.example` 默认开启 `REQUIRE_HTTPS=true` 与 `TRUSTED_PROXY_IPS=["127.0.0.1","172.16.0.0/12"]`。请在宿主机 Nginx 中配置 TLS 终止并透传代理头：
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name scheduler.example.com;
+
+    ssl_certificate     /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+        proxy_buffering off;
+    }
+}
+```
+
+#### 日常发版与运维速查
+
+- **代码更新发版**：`git pull && ./scripts/deploy.sh deploy`（自动完成构建、迁移、平滑重启与 `/health` 校验）
+- **查看实时日志**：`./scripts/deploy.sh logs`（生产默认 `LOG_FORMAT=json`，Compose 已配置单文件 `50m` × 5 份自动轮转）
+- **查看容器状态**：`./scripts/deploy.sh status`
+- **云 Kafka Topic 注意事项**：由于配置了 `KAFKA_AUTO_CREATE_TOPICS=false`，新增 Kafka 事件订阅前，请先按 Web 管理台提示的 Topic 名称与分区数在云 Kafka 控制台预建 Topic。
+
 ---
 
 ## 2. 全量环境变量参考
