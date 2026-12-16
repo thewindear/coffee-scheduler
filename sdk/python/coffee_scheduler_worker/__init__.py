@@ -12,6 +12,7 @@ from .client import (
     Task,
     TaskAckResult,
     TaskNackResult,
+    TaskResult,
     TaskSubmitItem,
     TaskSubmitResult,
 )
@@ -37,6 +38,7 @@ __all__ = [
     "Task",
     "TaskAckResult",
     "TaskNackResult",
+    "TaskResult",
     "TaskRouter",
     "TaskSubmitItem",
     "TaskSubmitResult",

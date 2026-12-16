@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import { AlertTriangle, Info, Plus, RefreshCw, ShieldAlert } from 'lucide-react'
-import { type FormEvent, useMemo, useState } from 'react'
+import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
@@ -17,6 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 import { isAdmin } from '@/lib/permissions'
+import type { SubscriptionsSearch } from '@/routes/router'
 import { useAuthStore } from '@/stores/authStore'
 import { CreateSubscriptionDialog } from './CreateSubscriptionDialog'
 
@@ -29,13 +31,24 @@ export function SubscriptionsPage() {
   const queryClient = useQueryClient()
   const identity = useAuthStore((s) => s.identity)
   const admin = isAdmin(identity)
+  const navigate = useNavigate()
+  const search = useSearch({ strict: false }) as SubscriptionsSearch
 
-  const [businessInput, setBusinessInput] = useState('')
-  const [eventTypeInput, setEventTypeInput] = useState('')
-  const [appliedBusiness, setAppliedBusiness] = useState('')
-  const [appliedEventType, setAppliedEventType] = useState('')
+  const [businessInput, setBusinessInput] = useState(search.business_id ?? '')
+  const [eventTypeInput, setEventTypeInput] = useState(search.event_type ?? '')
+  const [appliedBusiness, setAppliedBusiness] = useState(search.business_id ?? '')
+  const [appliedEventType, setAppliedEventType] = useState(search.event_type ?? '')
   const [createOpen, setCreateOpen] = useState(false)
   const [togglingKey, setTogglingKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    const nextBiz = search.business_id ?? ''
+    const nextEvt = search.event_type ?? ''
+    setBusinessInput(nextBiz)
+    setEventTypeInput(nextEvt)
+    setAppliedBusiness(nextBiz)
+    setAppliedEventType(nextEvt)
+  }, [search.business_id, search.event_type])
 
   const queryParams = useMemo(() => {
     const params: { business_id?: string; event_type?: string } = {}
@@ -82,8 +95,18 @@ export function SubscriptionsPage() {
 
   const handleFilterSubmit = (e: FormEvent) => {
     e.preventDefault()
-    setAppliedBusiness(businessInput)
-    setAppliedEventType(eventTypeInput)
+    const nextBiz = businessInput.trim()
+    const nextEvt = eventTypeInput.trim()
+    setAppliedBusiness(nextBiz)
+    setAppliedEventType(nextEvt)
+    void navigate({
+      to: '/admin/subscriptions',
+      search: {
+        business_id: nextBiz || undefined,
+        event_type: nextEvt || undefined,
+      },
+      replace: true,
+    })
   }
 
   const handleResetFilters = () => {
@@ -91,6 +114,11 @@ export function SubscriptionsPage() {
     setEventTypeInput('')
     setAppliedBusiness('')
     setAppliedEventType('')
+    void navigate({
+      to: '/admin/subscriptions',
+      search: {},
+      replace: true,
+    })
   }
 
   const columns = useMemo<ColumnDef<SubscriptionResponse>[]>(
@@ -139,6 +167,15 @@ export function SubscriptionsPage() {
               <div className="text-[11px] text-muted-foreground">
                 {row.original.kafka_group_id || '-'}
               </div>
+            </div>
+          ) : row.original.delivery_mode === 'webhook' ? (
+            <div className="space-y-0.5 font-mono text-xs">
+              <div className="max-w-xs truncate">{row.original.webhook_url || '-'}</div>
+              {row.original.has_webhook_secret && (
+                <Badge variant="secondary" className="text-[10px]">
+                  {t('subscriptions.columns.secretConfigured')}
+                </Badge>
+              )}
             </div>
           ) : (
             <Badge variant="outline" className="font-mono text-xs">
@@ -283,7 +320,12 @@ export function SubscriptionsPage() {
         }
       />
 
-      <CreateSubscriptionDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <CreateSubscriptionDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        initialBusinessId={appliedBusiness || undefined}
+        initialEventType={appliedEventType || undefined}
+      />
     </div>
   )
 }

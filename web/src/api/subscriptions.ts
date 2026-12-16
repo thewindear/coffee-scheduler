@@ -5,10 +5,15 @@ export interface SubscriptionResponse {
   event_type: string
   recipient_service: string
   step: string
-  delivery_mode: 'queue' | 'kafka'
+  delivery_mode: 'queue' | 'kafka' | 'webhook'
   queue: string | null
   kafka_group_id: string | null
   kafka_topic: string | null
+  webhook_url: string | null
+  has_webhook_secret: boolean
+  webhook_headers: Record<string, string> | null
+  webhook_timeout_seconds: number | null
+  webhook_max_retries: number | null
   enabled: boolean
 }
 
@@ -22,9 +27,14 @@ export interface SubscriptionCreateRequest {
   event_type: string
   recipient_service: string
   step: string
-  delivery_mode?: 'queue' | 'kafka'
+  delivery_mode?: 'queue' | 'kafka' | 'webhook'
   queue?: string | null
   kafka_group_id?: string | null
+  webhook_url?: string | null
+  webhook_secret?: string | null
+  webhook_headers?: Record<string, string> | null
+  webhook_timeout_seconds?: number | null
+  webhook_max_retries?: number | null
 }
 
 export interface SubscriptionUpdateRequest {

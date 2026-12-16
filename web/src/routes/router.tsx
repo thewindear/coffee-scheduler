@@ -29,6 +29,20 @@ export interface DlqSearch {
   queue?: string
 }
 
+export interface QueuesSearch {
+  search?: string
+}
+
+export interface EventTypesSearch {
+  business_id?: string
+  event_type?: string
+}
+
+export interface SubscriptionsSearch {
+  business_id?: string
+  event_type?: string
+}
+
 export interface LoginSearch {
   redirect?: string
 }
@@ -107,6 +121,9 @@ const dlqRoute = createRoute({
 const queuesRoute = createRoute({
   getParentRoute: () => authenticatedLayoutRoute,
   path: '/queues',
+  validateSearch: (search: Record<string, unknown>): QueuesSearch => ({
+    search: normalizeSearchString(search.search),
+  }),
   component: QueuesPage,
 })
 
@@ -125,12 +142,20 @@ const cronJobsRoute = createRoute({
 const eventTypesRoute = createRoute({
   getParentRoute: () => authenticatedLayoutRoute,
   path: '/admin/event-types',
+  validateSearch: (search: Record<string, unknown>): EventTypesSearch => ({
+    business_id: normalizeSearchString(search.business_id),
+    event_type: normalizeSearchString(search.event_type),
+  }),
   component: EventTypesPage,
 })
 
 const subscriptionsRoute = createRoute({
   getParentRoute: () => authenticatedLayoutRoute,
   path: '/admin/subscriptions',
+  validateSearch: (search: Record<string, unknown>): SubscriptionsSearch => ({
+    business_id: normalizeSearchString(search.business_id),
+    event_type: normalizeSearchString(search.event_type),
+  }),
   component: SubscriptionsPage,
 })
 

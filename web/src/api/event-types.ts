@@ -19,6 +19,8 @@ export interface EventTypeConfigResponse {
   shared_grants: RecipientRule[]
   artifact_retention_seconds: number | null
   e2e_timeout_seconds: number | null
+  bound_queues: string[]
+  delivery_modes: string[]
   created_at: string
   updated_at: string
 }

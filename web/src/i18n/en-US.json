@@ -172,12 +172,14 @@
     "badges": {
       "registered": "Registered",
       "unmanaged": "Unmanaged",
-      "paused": "Paused"
+      "paused": "Paused",
+      "missingEmitPerm": "Missing emit perm ({{count}})"
     },
     "columns": {
       "queue": "Queue",
       "status": "Status",
       "businessId": "Business ID",
+      "defaultEvent": "Default Event",
       "defaults": "Retries / Lease",
       "ready": "Ready",
       "running": "Running",
@@ -188,7 +190,8 @@
     "actions": {
       "register": "Register",
       "pause": "Pause",
-      "resume": "Resume"
+      "resume": "Resume",
+      "grantPermissions": "Grant access"
     },
     "form": {
       "createTitle": "New Queue",
@@ -201,6 +204,24 @@
       "queueNamePlaceholder": "e.g. crawl.high",
       "businessId": "Business ID",
       "businessIdPlaceholder": "Leave blank for global",
+      "defaultEventType": "Default Event (default_event_type)",
+      "defaultEventTypeNone": "None (Worker must emit explicitly)",
+      "defaultEventTypeNeedBiz": "Set Business ID first to select a default event",
+      "defaultEventTypeHint": "When a task ACKs without explicit emit_event, the scheduler auto-emits this event to its Kafka/Redis subscriptions",
+      "deliveryModeKafka": "Kafka",
+      "deliveryModeQueue": "Redis Queue",
+      "deliveryModeWebhook": "Webhook",
+      "manageSubscriptions": "Subscriptions",
+      "quickCreateEventBtn": "Quick Create Event",
+      "quickCreateEventEmpty": "No event types found under {{businessId}} yet. Create one directly on the right.",
+      "quickCreateEventTitle": "Quick create event type under {{businessId}}",
+      "quickCreateEventPlaceholder": "e.g. order.completed",
+      "quickCreateEventSubmit": "Create & Select",
+      "quickCreateEventRequired": "Event type name is required",
+      "quickCreateEventInvalid": "Event type must be 1-64 chars without '/', '.', or '..'",
+      "quickCreateEventExists": "This event type already exists; select it from the dropdown above",
+      "quickCreateEventSuccess": "Created and selected default event {{eventType}}",
+      "missingEmitPermWarning": "Bound successfully, but services with pull access lack event_emit permission: {{services}}",
       "description": "Description",
       "descriptionPlaceholder": "e.g. High-priority crawler queue",
       "defaultMaxRetries": "Default Max Retries (0-20)",
@@ -531,7 +552,9 @@
       "e2eTimeout": "E2E Timeout (s)",
       "updatedAt": "Updated At",
       "kafkaTopic": "Kafka Topic",
-      "kafkaPartitions": "Partitions"
+      "kafkaPartitions": "Partitions",
+      "boundQueues": "Bound Queues",
+      "deliveryModes": "Delivery Modes"
     },
     "rulesCount": "Default {{defaults}} / Shared {{shared}}",
     "form": {
@@ -610,7 +633,8 @@
       "queue": "Delivery Queue",
       "enabled": "Enabled",
       "deliveryMode": "Mode",
-      "target": "Target (Queue / Topic)"
+      "target": "Target (Queue / Topic / URL)",
+      "secretConfigured": "HMAC Secret Configured"
     },
     "dialog": {
       "title": "Create Event Subscription",
@@ -629,12 +653,22 @@
       "kafkaGroupId": "Kafka Group ID (optional)",
       "kafkaGroupIdPlaceholder": "Blank defaults to cs.{business_id}.{recipient_service}.{step}",
       "kafkaConfigHint": "In Kafka mode, SDKs fetch config automatically; make sure the recipient service has Kafka consumer settings bound.",
-      "manualKafkaTopicNotice": "Auto-creating Kafka topics is disabled: make sure topic \"{{topic}}\" with {{partitions}} partition(s) is pre-created on your Kafka platform."
+      "manualKafkaTopicNotice": "Auto-creating Kafka topics is disabled: make sure topic \"{{topic}}\" with {{partitions}} partition(s) is pre-created on your Kafka platform.",
+      "webhookUrl": "Webhook URL",
+      "webhookUrlPlaceholder": "https://example.com/hooks/events",
+      "webhookSecret": "Signing Secret (optional)",
+      "webhookSecretPlaceholder": "Leave blank to disable HMAC-SHA256 signing",
+      "webhookHeaders": "Custom Headers (JSON, optional)",
+      "webhookHeadersPlaceholder": "{\"Authorization\": \"Bearer ...\"}",
+      "webhookTimeoutSeconds": "Timeout Seconds (1-60, optional)",
+      "webhookMaxRetries": "Max Retries (0-20, optional)",
+      "selfLoopHint": "Note: this queue is already bound to this event; targeting it will form a direct self-loop."
     },
     "validation": {
       "allFieldsRequired": "All fields are required",
       "noSlashAllowed": "business_id, event_type, recipient_service, and step must not contain '/' and cannot be '.' or '..'",
-      "maxLength64": "All fields must be at most 64 characters"
+      "maxLength64": "All fields must be at most 64 characters",
+      "invalidWebhookHeaders": "Custom headers must be a valid JSON object of string values"
     },
     "toast": {
       "created": "Subscription created",
@@ -643,7 +677,8 @@
     },
     "mode": {
       "queue": "Queue (Pull)",
-      "kafka": "Kafka (Shared Topic)"
+      "kafka": "Kafka (Shared Topic)",
+      "webhook": "Webhook (HTTP Push)"
     }
   },
   "services": {

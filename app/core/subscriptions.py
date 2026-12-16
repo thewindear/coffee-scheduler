@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Grant, insert_once, set_grant
 from app.core.config import Settings
+from app.core.crypto import encrypt_secret
 from app.core.delivery_config import (
     RecipientRule,
     configured_recipients,
@@ -14,10 +15,12 @@ from app.core.delivery_config import (
 )
 from app.models.tables import (
     EventSubscription,
+    QueueRecord,
     ServiceIdentity,
     SubscriptionQueue,
     SubscriptionScope,
 )
+from app.services.webhook_publisher import validate_webhook_url
 
 if TYPE_CHECKING:
     from app.core.metadata_cache import MetadataCache
@@ -72,6 +75,11 @@ async def get_enabled_subscriptions(
                 delivery_mode=r.delivery_mode,
                 queue=r.queue,
                 kafka_group_id=r.kafka_group_id,
+                webhook_url=r.webhook_url,
+                webhook_secret_encrypted=r.webhook_secret_encrypted,
+                webhook_headers=r.webhook_headers,
+                webhook_timeout_seconds=r.webhook_timeout_seconds,
+                webhook_max_retries=r.webhook_max_retries,
             )
             for r in rows
         )
@@ -99,22 +107,42 @@ async def open_subscription(
     *,
     delivery_mode: str = "queue",
     kafka_group_id: str | None = None,
+    webhook_url: str | None = None,
+    webhook_secret: str | None = None,
+    webhook_headers: dict[str, str] | None = None,
+    webhook_timeout_seconds: int | None = None,
+    webhook_max_retries: int | None = None,
     kafka_client: "KafkaClientProtocol | None" = None,
     settings: Settings | None = None,
 ) -> EventSubscription:
     if "/" in recipient_service or "/" in step:
         raise ValueError("Recipient service and step must each fit in one HTTP path segment")
-    if delivery_mode not in ("queue", "kafka"):
-        raise ValueError("delivery_mode must be 'queue' or 'kafka'")
+    if delivery_mode not in ("queue", "kafka", "webhook"):
+        raise ValueError("delivery_mode must be 'queue', 'kafka', or 'webhook'")
     if delivery_mode == "queue":
         if not queue:
             raise ValueError("queue is required when delivery_mode is 'queue'")
         if kafka_group_id is not None:
             raise ValueError("kafka_group_id is only allowed when delivery_mode is 'kafka'")
-    else:
+        if webhook_url is not None:
+            raise ValueError("webhook_url is only allowed when delivery_mode is 'webhook'")
+    elif delivery_mode == "kafka":
         if queue is not None:
             raise ValueError("queue must not be provided when delivery_mode is 'kafka'")
+        if webhook_url is not None:
+            raise ValueError("webhook_url is only allowed when delivery_mode is 'webhook'")
         kafka_group_id = kafka_group_id or f"cs.{business_id}.{recipient_service}.{step}"
+    else:
+        if queue is not None:
+            raise ValueError("queue must not be provided when delivery_mode is 'webhook'")
+        if kafka_group_id is not None:
+            raise ValueError("kafka_group_id must not be provided when delivery_mode is 'webhook'")
+        if not webhook_url:
+            raise ValueError("webhook_url is required when delivery_mode is 'webhook'")
+        allow_private = settings.webhook_allow_private_networks if settings else False
+        webhook_url = validate_webhook_url(
+            webhook_url, allow_private_networks=allow_private, resolve_dns=False
+        )
 
     cfg = await get_event_type(session, business_id, event_type)
     if not cfg or not cfg.enabled:
@@ -129,12 +157,23 @@ async def open_subscription(
             raise ValueError("This subscription already uses a different queue")
         if delivery_mode == "kafka" and existing.kafka_group_id != kafka_group_id:
             raise ValueError("This subscription already uses a different kafka_group_id")
+        if delivery_mode == "webhook" and existing.webhook_url != webhook_url:
+            raise ValueError("This subscription already uses a different webhook_url")
         return existing
     if await session.get(ServiceIdentity, recipient_service) is None:
         raise ValueError("Recipient service does not exist")
 
     if delivery_mode == "queue":
         assert queue is not None
+        bound_queue = await session.get(QueueRecord, queue)
+        if (
+            bound_queue is not None
+            and bound_queue.business_id == business_id
+            and bound_queue.default_event_type == event_type
+        ):
+            raise ValueError(
+                f"Direct self-loop: queue '{queue}' already emits '{event_type}' as its default event"
+            )
         if not await subscription_queue_allowed(session, queue, business_id, recipient_service):
             raise ValueError("Queue is assigned to another route")
         await insert_once(
@@ -160,6 +199,38 @@ async def open_subscription(
         )
         session.add(row)
         await set_grant(session, recipient_service, Grant("pull", business_id, queue))
+        return row
+
+    if delivery_mode == "webhook":
+        encrypted_secret: str | None = None
+        if webhook_secret:
+            enc_key = ""
+            if settings is not None:
+                enc_key = (
+                    settings.webhook_secret_encryption_key.strip()
+                    or settings.kafka_config_encryption_key.strip()
+                )
+            if not enc_key:
+                raise ValueError(
+                    "WEBHOOK_SECRET_ENCRYPTION_KEY or KAFKA_CONFIG_ENCRYPTION_KEY is required to store webhook_secret"
+                )
+            encrypted_secret = encrypt_secret(webhook_secret, enc_key)
+        row = EventSubscription(
+            business_id=business_id,
+            event_type=event_type,
+            recipient_service=recipient_service,
+            step=step,
+            queue=None,
+            delivery_mode="webhook",
+            kafka_group_id=None,
+            webhook_url=webhook_url,
+            webhook_secret_encrypted=encrypted_secret,
+            webhook_headers=webhook_headers,
+            webhook_timeout_seconds=webhook_timeout_seconds,
+            webhook_max_retries=webhook_max_retries,
+            enabled=True,
+        )
+        session.add(row)
         return row
 
     # delivery_mode == "kafka"

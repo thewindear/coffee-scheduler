@@ -68,6 +68,15 @@ class Settings(BaseSettings):
     kafka_publish_interval_ms: int = Field(default=100, ge=10)
     kafka_config_encryption_key: str = ""
 
+    webhook_enabled: bool = True
+    webhook_default_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    webhook_default_max_retries: int = Field(default=5, ge=0, le=20)
+    webhook_retry_base_delay_ms: int = Field(default=2000, ge=100)
+    webhook_concurrency: int = Field(default=16, ge=1, le=256)
+    webhook_allow_private_networks: bool = False
+    webhook_secret_encryption_key: str = ""
+    webhook_deliver_interval_ms: int = Field(default=100, ge=10)
+
     log_level: str = "INFO"
     log_format: str = "text"
     web_dist_dir: str = "web/dist"

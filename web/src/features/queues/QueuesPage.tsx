@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useSearch } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import {
   AlertTriangle,
@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
@@ -48,6 +48,7 @@ import {
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 import { hasPermission, isAdmin } from '@/lib/permissions'
 import { cn } from '@/lib/utils'
+import type { QueuesSearch } from '@/routes/router'
 import { useAuthStore } from '@/stores/authStore'
 import { useUiStore } from '@/stores/uiStore'
 import { QueueFormDialog, type QueueFormMode } from './QueueFormDialog'
@@ -63,8 +64,13 @@ export function QueuesPage() {
   const admin = isAdmin(identity)
   const canMonitor = hasPermission(identity, 'monitor')
   const refetchInterval = pollInterval > 0 ? pollInterval : false
+  const search = useSearch({ strict: false }) as QueuesSearch
 
-  const [searchText, setSearchText] = useState('')
+  const [searchText, setSearchText] = useState(search.search ?? '')
+
+  useEffect(() => {
+    setSearchText(search.search ?? '')
+  }, [search.search])
   const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>('all')
   const [formOpen, setFormOpen] = useState(false)
   const [formMode, setFormMode] = useState<QueueFormMode>('create')
@@ -174,6 +180,69 @@ export function QueuesPage() {
             {row.original.business_id || t('auth.globalScope')}
           </span>
         ),
+      },
+      {
+        accessorKey: 'default_event_type',
+        header: () => t('queues.columns.defaultEvent'),
+        cell: ({ row }) => {
+          const evt = row.original.default_event_type
+          if (!evt) {
+            return <span className="text-xs text-muted-foreground">-</span>
+          }
+          const modes = row.original.default_event_delivery_modes ?? []
+          const missingServices = row.original.missing_event_emit_services ?? []
+          return (
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-xs font-medium">{evt}</span>
+                {modes.includes('kafka') && (
+                  <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                    {t('queues.form.deliveryModeKafka')}
+                  </Badge>
+                )}
+                {modes.includes('queue') && (
+                  <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                    {t('queues.form.deliveryModeQueue')}
+                  </Badge>
+                )}
+                {modes.includes('webhook') && (
+                  <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                    {t('queues.form.deliveryModeWebhook')}
+                  </Badge>
+                )}
+                <Link
+                  to="/admin/subscriptions"
+                  search={{
+                    business_id: row.original.business_id || undefined,
+                    event_type: evt,
+                  }}
+                  className="text-[11px] text-primary hover:underline"
+                >
+                  {t('queues.form.manageSubscriptions')}
+                </Link>
+              </div>
+              {missingServices.length > 0 && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400"
+                  title={t('queues.form.missingEmitPermWarning', {
+                    services: missingServices.join(', '),
+                  })}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {t('queues.badges.missingEmitPerm', { count: missingServices.length })}
+                  </span>
+                  <Link
+                    to="/admin/services"
+                    className="font-medium underline underline-offset-2 hover:text-amber-700 dark:hover:text-amber-300"
+                  >
+                    {t('queues.actions.grantPermissions')}
+                  </Link>
+                </div>
+              )}
+            </div>
+          )
+        },
       },
       {
         id: 'defaults',

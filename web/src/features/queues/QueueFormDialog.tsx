@@ -1,13 +1,20 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
+import { AlertCircle, Plus } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import {
+  type EventTypeConfigResponse,
+  listEventTypes,
+  upsertEventType,
+} from '@/api/event-types'
 import {
   type AdminQueueResponse,
   createQueue,
   updateQueue,
 } from '@/api/queues'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -19,8 +26,16 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
+import { useKnownBusinessIds } from '@/hooks/useKnownBusinessIds'
 
 export type QueueFormMode = 'create' | 'register' | 'edit'
 
@@ -39,21 +54,35 @@ export function QueueFormDialog({
 }: QueueFormDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const isQueueReadOnly = mode === 'edit' || mode === 'register'
+  const knownBusinessIds = useKnownBusinessIds(open)
 
   const [queueName, setQueueName] = useState('')
   const [businessId, setBusinessId] = useState('')
+  const [defaultEventType, setDefaultEventType] = useState('')
   const [description, setDescription] = useState('')
   const [defaultMaxRetries, setDefaultMaxRetries] = useState('')
   const [defaultLeaseSeconds, setDefaultLeaseSeconds] = useState('')
   const [paused, setPaused] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false)
+  const [quickEventType, setQuickEventType] = useState('')
+  const [quickCreateError, setQuickCreateError] = useState<string | null>(null)
+
+  const trimmedBiz = businessId.trim()
+  const eventTypesQuery = useQuery({
+    queryKey: ['event-types', { business_id: trimmedBiz }],
+    queryFn: () => listEventTypes({ business_id: trimmedBiz }),
+    enabled: open && trimmedBiz.length > 0,
+  })
 
   useEffect(() => {
     if (!open) return
     if (initialQueue) {
       setQueueName(initialQueue.queue)
       setBusinessId(initialQueue.business_id ?? '')
+      setDefaultEventType(initialQueue.default_event_type ?? '')
       setDescription(initialQueue.description ?? '')
       setDefaultMaxRetries(
         initialQueue.default_max_retries !== null ? String(initialQueue.default_max_retries) : '',
@@ -67,23 +96,44 @@ export function QueueFormDialog({
     } else {
       setQueueName('')
       setBusinessId('')
+      setDefaultEventType('')
       setDescription('')
       setDefaultMaxRetries('')
       setDefaultLeaseSeconds('')
       setPaused(false)
     }
     setFormError(null)
+    setQuickCreateOpen(false)
+    setQuickEventType('')
+    setQuickCreateError(null)
   }, [open, initialQueue])
 
   const invalidateQueues = () => {
     void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
     void queryClient.invalidateQueries({ queryKey: ['queues'] })
+    void queryClient.invalidateQueries({ queryKey: ['event-types'] })
+  }
+
+  const notifyMissingEmitPermissions = (services: string[]) => {
+    if (services.length > 0) {
+      toast.warning(
+        t('queues.form.missingEmitPermWarning', { services: services.join(', ') }),
+        {
+          duration: 8000,
+          action: {
+            label: t('queues.actions.grantPermissions'),
+            onClick: () => void navigate({ to: '/admin/services' }),
+          },
+        },
+      )
+    }
   }
 
   const createMutation = useMutation({
     mutationFn: (payload: {
       queue: string
       business_id: string | null
+      default_event_type: string | null
       description: string | null
       default_max_retries: number | null
       default_lease_seconds: number | null
@@ -96,6 +146,7 @@ export function QueueFormDialog({
           ? t('queues.toast.registered', { queue: created.queue })
           : t('queues.toast.created', { queue: created.queue }),
       )
+      notifyMissingEmitPermissions(created.missing_event_emit_services)
       onOpenChange(false)
     },
     onError: (err) => {
@@ -106,6 +157,7 @@ export function QueueFormDialog({
   const updateMutation = useMutation({
     mutationFn: (payload: {
       business_id: string | null
+      default_event_type: string | null
       description: string | null
       default_max_retries: number | null
       default_lease_seconds: number | null
@@ -114,6 +166,7 @@ export function QueueFormDialog({
     onSuccess: (updated) => {
       invalidateQueues()
       toast.success(t('queues.toast.updated', { queue: updated.queue }))
+      notifyMissingEmitPermissions(updated.missing_event_emit_services)
       onOpenChange(false)
     },
     onError: (err) => {
@@ -159,6 +212,8 @@ export function QueueFormDialog({
 
     const common = {
       business_id: businessId.trim() ? businessId.trim() : null,
+      default_event_type:
+        businessId.trim() && defaultEventType.trim() ? defaultEventType.trim() : null,
       description: description.trim() ? description.trim() : null,
       default_max_retries: parsedRetries,
       default_lease_seconds: parsedLease,
@@ -175,7 +230,63 @@ export function QueueFormDialog({
     }
   }
 
-  const pending = createMutation.isPending || updateMutation.isPending
+  const quickCreateMutation = useMutation({
+    mutationFn: ({ biz, eventType }: { biz: string; eventType: string }) =>
+      upsertEventType(biz, eventType, { enabled: true }),
+    onSuccess: (created) => {
+      queryClient.setQueryData<EventTypeConfigResponse[]>(
+        ['event-types', { business_id: created.business_id }],
+        (prev) => {
+          if (!prev) return [created]
+          const exists = prev.some((et) => et.event_type === created.event_type)
+          return exists
+            ? prev.map((et) => (et.event_type === created.event_type ? created : et))
+            : [...prev, created]
+        },
+      )
+      void queryClient.invalidateQueries({ queryKey: ['event-types'] })
+      setDefaultEventType(created.event_type)
+      setQuickCreateOpen(false)
+      setQuickEventType('')
+      setQuickCreateError(null)
+      toast.success(
+        t('queues.form.quickCreateEventSuccess', { eventType: created.event_type }),
+      )
+    },
+    onError: (err) => {
+      setQuickCreateError(extractApiDetail(err, t('errors.unknown')))
+    },
+  })
+
+  const handleQuickCreate = () => {
+    setQuickCreateError(null)
+    if (!trimmedBiz) return
+    const nextEvt = quickEventType.trim()
+    if (!nextEvt) {
+      setQuickCreateError(t('queues.form.quickCreateEventRequired'))
+      return
+    }
+    if (
+      nextEvt.length > 64 ||
+      nextEvt.includes('/') ||
+      nextEvt === '.' ||
+      nextEvt === '..'
+    ) {
+      setQuickCreateError(t('queues.form.quickCreateEventInvalid'))
+      return
+    }
+    const alreadyExists = (eventTypesQuery.data ?? []).some(
+      (et) => et.event_type === nextEvt,
+    )
+    if (alreadyExists) {
+      setQuickCreateError(t('queues.form.quickCreateEventExists'))
+      return
+    }
+    quickCreateMutation.mutate({ biz: trimmedBiz, eventType: nextEvt })
+  }
+
+  const pending =
+    createMutation.isPending || updateMutation.isPending || quickCreateMutation.isPending
 
   const titleKey =
     mode === 'edit'
@@ -216,13 +327,166 @@ export function QueueFormDialog({
               <Label htmlFor="queue-biz">{t('queues.form.businessId')}</Label>
               <Input
                 id="queue-biz"
+                list="queue-business-id-suggestions"
                 value={businessId}
-                onChange={(e) => setBusinessId(e.target.value)}
+                onChange={(e) => {
+                  const nextBiz = e.target.value
+                  setBusinessId(nextBiz)
+                  if (nextBiz.trim() !== businessId.trim()) {
+                    setDefaultEventType('')
+                    setQuickCreateOpen(false)
+                    setQuickEventType('')
+                    setQuickCreateError(null)
+                  }
+                }}
                 placeholder={t('queues.form.businessIdPlaceholder')}
                 disabled={pending}
                 className="font-mono text-sm"
               />
+              <datalist id="queue-business-id-suggestions">
+                {knownBusinessIds.map((biz) => (
+                  <option key={biz} value={biz} />
+                ))}
+              </datalist>
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="queue-default-event">{t('queues.form.defaultEventType')}</Label>
+              {trimmedBiz && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs text-primary"
+                  disabled={pending}
+                  onClick={() => {
+                    setQuickCreateError(null)
+                    setQuickCreateOpen((prev) => !prev)
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t('queues.form.quickCreateEventBtn')}</span>
+                </Button>
+              )}
+            </div>
+            <Select
+              value={defaultEventType || '__none__'}
+              onValueChange={(val) => setDefaultEventType(val === '__none__' ? '' : val)}
+              disabled={pending || !trimmedBiz}
+            >
+              <SelectTrigger id="queue-default-event" className="font-mono text-sm">
+                <SelectValue
+                  placeholder={
+                    trimmedBiz
+                      ? t('queues.form.defaultEventTypeNone')
+                      : t('queues.form.defaultEventTypeNeedBiz')
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">{t('queues.form.defaultEventTypeNone')}</SelectItem>
+                {(eventTypesQuery.data ?? []).map((et) => (
+                  <SelectItem key={et.event_type} value={et.event_type}>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono">{et.event_type}</span>
+                      {et.delivery_modes.includes('kafka') && (
+                        <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                          {t('queues.form.deliveryModeKafka')}
+                        </Badge>
+                      )}
+                      {et.delivery_modes.includes('queue') && (
+                        <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                          {t('queues.form.deliveryModeQueue')}
+                        </Badge>
+                      )}
+                      {et.delivery_modes.includes('webhook') && (
+                        <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                          {t('queues.form.deliveryModeWebhook')}
+                        </Badge>
+                      )}
+                    </div>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {trimmedBiz &&
+              !eventTypesQuery.isLoading &&
+              !eventTypesQuery.isError &&
+              (eventTypesQuery.data?.length ?? 0) === 0 &&
+              !quickCreateOpen && (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-dashed bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                  <span>{t('queues.form.quickCreateEventEmpty', { businessId: trimmedBiz })}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 shrink-0 px-2 text-xs"
+                    disabled={pending}
+                    onClick={() => {
+                      setQuickCreateError(null)
+                      setQuickCreateOpen(true)
+                    }}
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{t('queues.form.quickCreateEventBtn')}</span>
+                  </Button>
+                </div>
+              )}
+            {quickCreateOpen && trimmedBiz && (
+              <div className="space-y-2 rounded-md border bg-muted/30 p-3">
+                <div className="text-xs font-medium">
+                  {t('queues.form.quickCreateEventTitle', { businessId: trimmedBiz })}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={quickEventType}
+                    onChange={(e) => setQuickEventType(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        handleQuickCreate()
+                      }
+                    }}
+                    placeholder={t('queues.form.quickCreateEventPlaceholder')}
+                    disabled={pending}
+                    className="h-8 font-mono text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-8 shrink-0 px-3 text-xs"
+                    disabled={pending}
+                    onClick={handleQuickCreate}
+                  >
+                    {quickCreateMutation.isPending
+                      ? t('queues.form.saving')
+                      : t('queues.form.quickCreateEventSubmit')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 shrink-0 px-2 text-xs"
+                    disabled={pending}
+                    onClick={() => {
+                      setQuickCreateOpen(false)
+                      setQuickEventType('')
+                      setQuickCreateError(null)
+                    }}
+                  >
+                    {t('common.cancel')}
+                  </Button>
+                </div>
+                {quickCreateError && (
+                  <p className="text-xs text-destructive">{quickCreateError}</p>
+                )}
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground">
+              {trimmedBiz ? t('queues.form.defaultEventTypeHint') : t('queues.form.defaultEventTypeNeedBiz')}
+            </p>
           </div>
 
           <div className="space-y-2">

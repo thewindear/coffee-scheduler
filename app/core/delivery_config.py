@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, forbidden
-from app.models.tables import EventSubscription, EventTypeConfigRecord, SubscriptionQueue
+from app.models.tables import EventSubscription, EventTypeConfigRecord, QueueRecord, SubscriptionQueue
 
 if TYPE_CHECKING:
     from app.core.metadata_cache import MetadataCache
@@ -36,9 +36,14 @@ class EventTypeConflictError(ValueError):
 class RecipientRule(BaseModel):
     recipient_service: str = Field(..., min_length=1, max_length=64)
     step: str = Field(..., min_length=1, max_length=64)
-    delivery_mode: Literal["queue", "kafka"] = "queue"
+    delivery_mode: Literal["queue", "kafka", "webhook"] = "queue"
     queue: str | None = Field(default=None, min_length=1, max_length=64)
     kafka_group_id: str | None = Field(default=None, min_length=1, max_length=128)
+    webhook_url: str | None = Field(default=None, min_length=1, max_length=1024)
+    webhook_secret_encrypted: str | None = None
+    webhook_headers: dict[str, str] | None = None
+    webhook_timeout_seconds: int | None = Field(default=None, ge=1, le=60)
+    webhook_max_retries: int | None = Field(default=None, ge=0, le=20)
     enabled: bool = True
 
     @model_validator(mode="after")
@@ -48,8 +53,20 @@ class RecipientRule(BaseModel):
                 raise ValueError("queue is required when delivery_mode is 'queue'")
             if self.kafka_group_id is not None:
                 raise ValueError("kafka_group_id is only allowed when delivery_mode is 'kafka'")
-        elif self.queue is not None:
-            raise ValueError("queue must be omitted when delivery_mode is 'kafka'")
+            if self.webhook_url is not None:
+                raise ValueError("webhook_url is only allowed when delivery_mode is 'webhook'")
+        elif self.delivery_mode == "kafka":
+            if self.queue is not None:
+                raise ValueError("queue must be omitted when delivery_mode is 'kafka'")
+            if self.webhook_url is not None:
+                raise ValueError("webhook_url is only allowed when delivery_mode is 'webhook'")
+        else:
+            if not self.webhook_url:
+                raise ValueError("webhook_url is required when delivery_mode is 'webhook'")
+            if self.queue is not None:
+                raise ValueError("queue must be omitted when delivery_mode is 'webhook'")
+            if self.kafka_group_id is not None:
+                raise ValueError("kafka_group_id must be omitted when delivery_mode is 'webhook'")
         return self
 
 
@@ -304,6 +321,29 @@ async def list_event_types(
     return list((await session.scalars(stmt)).all())
 
 
+async def get_queue_binding(
+    session: AsyncSession | None,
+    queue: str,
+    *,
+    cache: "MetadataCache | None" = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> tuple[str, str] | None:
+    async def _load() -> tuple[str, str] | None:
+        if session is not None:
+            row = await session.get(QueueRecord, queue)
+        else:
+            assert session_factory is not None
+            async with session_factory() as new_session:
+                row = await new_session.get(QueueRecord, queue)
+        if row is None or not row.business_id or not row.default_event_type:
+            return None
+        return (row.business_id, row.default_event_type)
+
+    if cache is not None:
+        return await cache.get_queue_binding(queue, _load)
+    return await _load()
+
+
 async def delete_event_type(session: AsyncSession, business_id: str, event_type: str) -> None:
     row = await session.get(EventTypeConfigRecord, (business_id, event_type))
     if row is None:
@@ -318,5 +358,17 @@ async def delete_event_type(session: AsyncSession, business_id: str, event_type:
     )
     if sub is not None:
         raise EventTypeConflictError("Cannot delete event type while subscriptions exist")
+    bound_queue = await session.scalar(
+        select(QueueRecord.queue)
+        .where(
+            QueueRecord.business_id == business_id,
+            QueueRecord.default_event_type == event_type,
+        )
+        .limit(1)
+    )
+    if bound_queue is not None:
+        raise EventTypeConflictError(
+            f"Cannot delete event type while bound to queue '{bound_queue}'"
+        )
     await session.delete(row)
     await session.flush()

@@ -298,6 +298,11 @@ async def test_admin_subscriptions_crud_and_errors(app_bundle):
         "queue": "proc.archive",
         "kafka_group_id": None,
         "kafka_topic": None,
+        "webhook_url": None,
+        "has_webhook_secret": False,
+        "webhook_headers": None,
+        "webhook_timeout_seconds": None,
+        "webhook_max_retries": None,
         "enabled": True,
     }
 

@@ -90,6 +90,7 @@ class MetadataCache:
             "processing_queues": _TTLStore(16),
             "subscription_queues": _TTLStore(self.max_entries),
             "subscriptions": _TTLStore(self.max_entries),
+            "queue_bindings": _TTLStore(self.max_entries),
         }
         self._service_credentials: dict[str, set[str]] = {}
         self._inflight: dict[tuple[str, Any], asyncio.Future[Any]] = {}
@@ -190,6 +191,11 @@ class MetadataCache:
     ) -> Any:
         return await self.get_or_load("subscriptions", (business_id, event_type), loader)
 
+    async def get_queue_binding(
+        self, queue: str, loader: Callable[[], Awaitable[tuple[str, str] | None]]
+    ) -> tuple[str, str] | None:
+        return await self.get_or_load("queue_bindings", queue, loader)
+
     def invalidate_credential(self, credential_id: str) -> None:
         self._bump_key("credentials", credential_id)
 
@@ -208,6 +214,9 @@ class MetadataCache:
 
     def invalidate_subscription_queue(self, queue: str) -> None:
         self._bump_key("subscription_queues", queue)
+
+    def invalidate_queue_binding(self, queue: str) -> None:
+        self._bump_key("queue_bindings", queue)
 
     def clear(self) -> None:
         self._global_version += 1
@@ -235,6 +244,8 @@ class MetadataCache:
             )
         elif scope == "subscription_queue" and payload.get("queue"):
             self.invalidate_subscription_queue(str(payload["queue"]))
+        elif scope == "queue_binding" and payload.get("queue"):
+            self.invalidate_queue_binding(str(payload["queue"]))
         elif scope == "all":
             self.clear()
 

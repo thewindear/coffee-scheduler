@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import axios from 'axios'
 import { AlertTriangle, ArrowRight, Pencil, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
-import { type FormEvent, useMemo, useState } from 'react'
+import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
@@ -27,6 +27,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 import { isAdmin } from '@/lib/permissions'
+import type { EventTypesSearch } from '@/routes/router'
 import { useAuthStore } from '@/stores/authStore'
 import { EventTypeDrawer } from './EventTypeDrawer'
 
@@ -40,11 +41,22 @@ export function EventTypesPage() {
   const queryClient = useQueryClient()
   const identity = useAuthStore((s) => s.identity)
   const admin = isAdmin(identity)
+  const navigate = useNavigate()
+  const search = useSearch({ strict: false }) as EventTypesSearch
 
-  const [businessInput, setBusinessInput] = useState('')
-  const [eventTypeInput, setEventTypeInput] = useState('')
-  const [appliedBusiness, setAppliedBusiness] = useState('')
-  const [appliedEventType, setAppliedEventType] = useState('')
+  const [businessInput, setBusinessInput] = useState(search.business_id ?? '')
+  const [eventTypeInput, setEventTypeInput] = useState(search.event_type ?? '')
+  const [appliedBusiness, setAppliedBusiness] = useState(search.business_id ?? '')
+  const [appliedEventType, setAppliedEventType] = useState(search.event_type ?? '')
+
+  useEffect(() => {
+    const nextBiz = search.business_id ?? ''
+    const nextEvt = search.event_type ?? ''
+    setBusinessInput(nextBiz)
+    setEventTypeInput(nextEvt)
+    setAppliedBusiness(nextBiz)
+    setAppliedEventType(nextEvt)
+  }, [search.business_id, search.event_type])
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingConfig, setEditingConfig] = useState<EventTypeConfigResponse | null>(null)
@@ -83,8 +95,18 @@ export function EventTypesPage() {
 
   const handleFilterSubmit = (e: FormEvent) => {
     e.preventDefault()
-    setAppliedBusiness(businessInput)
-    setAppliedEventType(eventTypeInput)
+    const nextBiz = businessInput.trim()
+    const nextEvt = eventTypeInput.trim()
+    setAppliedBusiness(nextBiz)
+    setAppliedEventType(nextEvt)
+    void navigate({
+      to: '/admin/event-types',
+      search: {
+        business_id: nextBiz || undefined,
+        event_type: nextEvt || undefined,
+      },
+      replace: true,
+    })
   }
 
   const handleResetFilters = () => {
@@ -92,6 +114,11 @@ export function EventTypesPage() {
     setEventTypeInput('')
     setAppliedBusiness('')
     setAppliedEventType('')
+    void navigate({
+      to: '/admin/event-types',
+      search: {},
+      replace: true,
+    })
   }
 
   const handleOpenCreate = () => {
@@ -145,6 +172,53 @@ export function EventTypesPage() {
         ),
       },
       {
+        accessorKey: 'bound_queues',
+        header: t('eventTypes.columns.boundQueues'),
+        cell: ({ row }) =>
+          row.original.bound_queues.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {row.original.bound_queues.map((q) => (
+                <Link key={q} to="/queues" search={{ search: q }}>
+                  <Badge
+                    variant="secondary"
+                    className="cursor-pointer font-mono text-[11px] hover:bg-secondary/80 hover:underline"
+                  >
+                    {q}
+                  </Badge>
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <span className="text-xs text-muted-foreground">-</span>
+          ),
+      },
+      {
+        accessorKey: 'delivery_modes',
+        header: t('eventTypes.columns.deliveryModes'),
+        cell: ({ row }) =>
+          row.original.delivery_modes.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {row.original.delivery_modes.includes('kafka') && (
+                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                  {t('queues.form.deliveryModeKafka')}
+                </Badge>
+              )}
+              {row.original.delivery_modes.includes('queue') && (
+                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                  {t('queues.form.deliveryModeQueue')}
+                </Badge>
+              )}
+              {row.original.delivery_modes.includes('webhook') && (
+                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                  {t('queues.form.deliveryModeWebhook')}
+                </Badge>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs text-muted-foreground">-</span>
+          ),
+      },
+      {
         accessorKey: 'kafka_topic',
         header: t('eventTypes.columns.kafkaTopic'),
         cell: ({ row }) => (
@@ -195,6 +269,17 @@ export function EventTypesPage() {
         header: t('common.actions'),
         cell: ({ row }) => (
           <div className="flex items-center gap-1">
+            <Button asChild type="button" variant="ghost" size="sm">
+              <Link
+                to="/admin/subscriptions"
+                search={{
+                  business_id: row.original.business_id,
+                  event_type: row.original.event_type,
+                }}
+              >
+                <span>{t('queues.form.manageSubscriptions')}</span>
+              </Link>
+            </Button>
             <Button
               type="button"
               variant="ghost"
@@ -364,6 +449,10 @@ export function EventTypesPage() {
                 <Button asChild type="button" variant="outline" size="sm">
                   <Link
                     to="/admin/subscriptions"
+                    search={{
+                      business_id: deleteTarget?.business_id || undefined,
+                      event_type: deleteTarget?.event_type || undefined,
+                    }}
                     onClick={() => {
                       setDeleteTarget(null)
                       setDeleteConflictDetail(null)

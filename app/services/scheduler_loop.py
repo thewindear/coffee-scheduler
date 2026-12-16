@@ -402,6 +402,20 @@ class SchedulerEngine:
                         name="sched-kafka-publish",
                     )
                 )
+            if (
+                self.settings.webhook_enabled
+                and getattr(self.delivery_dispatcher, "webhook_publisher", None) is not None
+            ):
+                self._tasks.append(
+                    asyncio.create_task(
+                        self._run_periodic(
+                            "webhook-deliver",
+                            self.settings.webhook_deliver_interval_ms,
+                            self.delivery_dispatcher.deliver_webhooks_once,
+                        ),
+                        name="sched-webhook-deliver",
+                    )
+                )
 
     async def stop(self) -> None:
         self._stop_event.set()

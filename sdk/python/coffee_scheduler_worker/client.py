@@ -85,6 +85,17 @@ class EmitEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class TaskResult:
+    """Structured task output returned by a Worker handler without hardcoding event_type."""
+
+    summary: dict[str, Any] = field(default_factory=dict)
+    artifacts: list[dict[str, Any]] = field(default_factory=list)
+    extra: dict[str, Any] = field(default_factory=dict)
+    business_request_id: str | None = None
+    suppress_default_event: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class EventEmitItem:
     """One autonomously emitted event, for ``emit_event`` / ``emit_events_batch``."""
 
@@ -415,6 +426,11 @@ class SchedulerClient:
         lease_generation: int,
         duration_ms: int | None = None,
         receipt: dict[str, Any] | None = None,
+        summary: dict[str, Any] | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+        extra: dict[str, Any] | None = None,
+        business_request_id: str | None = None,
+        suppress_default_event: bool = False,
         emit_event: EmitEvent | Mapping[str, Any] | None = None,
         attempts: int = 3,
     ) -> TaskAckResult:
@@ -429,6 +445,11 @@ class SchedulerClient:
             {
                 "duration_ms": duration_ms,
                 "receipt": receipt,
+                "summary": summary,
+                "artifacts": artifacts,
+                "extra": extra,
+                "business_request_id": business_request_id,
+                "suppress_default_event": True if suppress_default_event else None,
                 "emit_event": (
                     None if emit_event is None else EmitEvent.from_value(emit_event).to_payload()
                 ),
@@ -458,6 +479,11 @@ class SchedulerClient:
         *,
         duration_ms: int | None = None,
         receipt: dict[str, Any] | None = None,
+        summary: dict[str, Any] | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+        extra: dict[str, Any] | None = None,
+        business_request_id: str | None = None,
+        suppress_default_event: bool = False,
         emit_event: EmitEvent | Mapping[str, Any] | None = None,
         attempts: int = 3,
     ) -> TaskAckResult:
@@ -469,6 +495,11 @@ class SchedulerClient:
             lease_generation=task.lease_generation,
             duration_ms=duration_ms,
             receipt=receipt,
+            summary=summary,
+            artifacts=artifacts,
+            extra=extra,
+            business_request_id=business_request_id,
+            suppress_default_event=suppress_default_event,
             emit_event=emit_event,
             attempts=attempts,
         )

@@ -296,6 +296,12 @@ class DeliveryDispatch(Base):
         UniqueConstraint("normal_dedup_key", name="uk_normal_dispatch"),
         UniqueConstraint("rerun_idempotency_key", name="uk_rerun_idemp"),
         Index("idx_dispatch_pending", "status", "delivery_mode", "created_at"),
+        Index(
+            "idx_dispatch_webhook_retry",
+            "delivery_mode",
+            "status",
+            "webhook_next_retry_at_ms",
+        ),
         Index("idx_dispatch_event", "event_id", "created_at"),
         Index("idx_dispatch_trace", "trace_id", "created_at"),
         Index(
@@ -333,7 +339,7 @@ class DeliveryDispatch(Base):
         String(16),
         nullable=False,
         default="queue",
-        comment="交付模式（queue 队列拉取 / kafka 共享 Topic）",
+        comment="交付模式（queue 队列拉取 / kafka 共享 Topic / webhook HTTP 推送）",
     )
     kafka_topic: Mapped[str | None] = mapped_column(
         String(128), nullable=True, comment="Kafka 交付目标共享 Topic 名称"
@@ -343,6 +349,18 @@ class DeliveryDispatch(Base):
     )
     kafka_published_at_ms: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True, comment="事件成功写入 Kafka 的时间戳（ms）"
+    )
+    webhook_url: Mapped[str | None] = mapped_column(
+        String(1024), nullable=True, comment="Webhook 推送目标 URL"
+    )
+    webhook_attempts: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, comment="Webhook 已尝试推送次数"
+    )
+    webhook_next_retry_at_ms: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment="Webhook 下次重试时间戳（ms）"
+    )
+    webhook_http_status: Mapped[int | None] = mapped_column(
+        SmallInteger, nullable=True, comment="最近一次 Webhook 推送返回的 HTTP 状态码"
     )
     consumed_at_ms: Mapped[int | None] = mapped_column(
         BigInteger, nullable=True, comment="SDK 上报消费完成或失败的时间戳（ms）"
@@ -371,7 +389,7 @@ class DeliveryDispatch(Base):
         String(24),
         nullable=False,
         default="PENDING",
-        comment="派发状态（PENDING 待派发 / DISPATCHED 已创建下游任务 / KAFKA_PUBLISHED 已发布至 Kafka）",
+        comment="派发状态（PENDING 待派发 / DISPATCHED 已创建下游任务 / KAFKA_PUBLISHED 已发布至 Kafka / WEBHOOK_SUCCEEDED Webhook 推送成功 / WEBHOOK_FAILED Webhook 推送失败）",
     )
     target_task_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True, comment="关联创建的下游任务 ID"
@@ -544,12 +562,37 @@ class EventSubscription(Base):
         String(16),
         nullable=False,
         default="queue",
-        comment="交付模式（queue 队列拉取 / kafka 共享 Topic）",
+        comment="交付模式（queue 队列拉取 / kafka 共享 Topic / webhook HTTP 推送）",
     )
     kafka_group_id: Mapped[str | None] = mapped_column(
         String(128),
         nullable=True,
         comment="Kafka 模式下该订阅方的独立消费组 ID",
+    )
+    webhook_url: Mapped[str | None] = mapped_column(
+        String(1024),
+        nullable=True,
+        comment="Webhook 模式下事件推送的目标 HTTP/HTTPS URL",
+    )
+    webhook_secret_encrypted: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        comment="Webhook 模式下对称加密存储的 HMAC-SHA256 签名密钥",
+    )
+    webhook_headers: Mapped[dict[str, str] | None] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="Webhook 模式下附加的自定义 HTTP 请求头（JSON）",
+    )
+    webhook_timeout_seconds: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        comment="Webhook 单次 HTTP 请求超时时长（秒，为空则回退全局配置）",
+    )
+    webhook_max_retries: Mapped[int | None] = mapped_column(
+        SmallInteger,
+        nullable=True,
+        comment="Webhook 推送失败最大重试次数（为空则回退全局配置）",
     )
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, comment="订阅是否启用（true 启用 / false 停用）"
@@ -638,6 +681,11 @@ class QueueRecord(Base):
     )
     business_id: Mapped[str | None] = mapped_column(
         ScopeName, nullable=True, comment="队列归属的业务标识（为空表示全局/未限定）"
+    )
+    default_event_type: Mapped[str | None] = mapped_column(
+        ScopeName,
+        nullable=True,
+        comment="队列任务 ACK 时默认自动触发的事件类型（需同业务下存在对应 EventTypeConfig）",
     )
     description: Mapped[str | None] = mapped_column(
         String(256), nullable=True, comment="队列用途与说明描述"

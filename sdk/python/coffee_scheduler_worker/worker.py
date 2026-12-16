@@ -12,11 +12,12 @@ from .client import (
     Task,
     TaskAckResult,
     TaskNackResult,
+    TaskResult,
     lease_lost,
     transient,
 )
 
-HandlerResult = EmitEvent | Mapping[str, Any] | None
+HandlerResult = EmitEvent | TaskResult | Mapping[str, Any] | None
 Handler = Callable[[Task], Awaitable[HandlerResult]]
 
 _ENVELOPE_KEYS = frozenset({"receipt", "emit_event"})
@@ -145,19 +146,22 @@ class Worker:
                 return (
                     None,
                     None,
+                    None,
                     0,
                     JobError("EXECUTION_TIMEOUT", "Task execution deadline reached"),
                 )
             except JobError as exc:
-                return None, None, 0, exc
+                return None, None, None, 0, exc
             except Exception as exc:
-                return None, None, 0, JobError("EXECUTION_ERROR", type(exc).__name__)
+                return None, None, None, 0, JobError("EXECUTION_ERROR", type(exc).__name__)
             duration_ms = int((time.monotonic() - started) * 1000)
+            if isinstance(result, TaskResult):
+                return None, None, result, duration_ms, None
             try:
                 receipt, emit = resolve_result(result)
             except (TypeError, ValueError) as exc:
-                return None, None, 0, JobError("INVALID_RESULT", str(exc), retryable=False)
-            return receipt, emit, duration_ms, None
+                return None, None, None, 0, JobError("INVALID_RESULT", str(exc), retryable=False)
+            return receipt, emit, None, duration_ms, None
 
         if task.lease_expire_at_ms <= time.time() * 1000:
             return None
@@ -168,7 +172,7 @@ class Worker:
             if watcher in done:
                 watcher.result()
                 return None
-            receipt, emit, duration_ms, failure = execution.result()
+            receipt, emit, task_result, duration_ms, failure = execution.result()
         finally:
             for pending in (execution, watcher):
                 if not pending.done():
@@ -178,6 +182,17 @@ class Worker:
         try:
             if failure is None:
                 try:
+                    if task_result is not None:
+                        return await self.client.ack(
+                            task,
+                            self.worker_id,
+                            duration_ms=duration_ms,
+                            summary=dict(task_result.summary),
+                            artifacts=list(task_result.artifacts),
+                            extra=dict(task_result.extra),
+                            business_request_id=task_result.business_request_id,
+                            suppress_default_event=task_result.suppress_default_event,
+                        )
                     return await self.client.ack(
                         task,
                         self.worker_id,
@@ -186,7 +201,7 @@ class Worker:
                         emit_event=emit,
                     )
                 except httpx.HTTPStatusError as exc:
-                    if emit is None or exc.response.status_code != 422:
+                    if (emit is None and task_result is None) or exc.response.status_code != 422:
                         raise
                     failure = JobError(
                         "EMIT_EVENT_REJECTED", _error_detail(exc.response), retryable=False

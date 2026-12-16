@@ -101,6 +101,8 @@ class TaskAckRequest(BaseModel):
     lease_generation: int = Field(ge=1)
     receipt: dict[str, Any] | None = None
     emit_event: EmitEventPayload | None = None
+    business_request_id: str | None = Field(default=None, max_length=128)
+    suppress_default_event: bool = False
 
 
 class TaskAckResponse(BaseModel):

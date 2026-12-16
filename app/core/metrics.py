@@ -56,6 +56,15 @@ KAFKA_RECEIPTS_REPORTED = Counter(
     "Total number of Kafka consumption receipts reported by SDK",
     ["status"],
 )
+WEBHOOK_DELIVERIES_TOTAL = Counter(
+    "coffee_scheduler_webhook_deliveries_total",
+    "Total number of webhook delivery attempts",
+    ["outcome"],
+)
+WEBHOOK_DELIVERY_DURATION = Histogram(
+    "coffee_scheduler_webhook_delivery_duration_seconds",
+    "Webhook HTTP delivery duration in seconds",
+)
 
 
 async def refresh_queue_metrics(request: Request) -> None:

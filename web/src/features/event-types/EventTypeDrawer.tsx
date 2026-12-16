@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
+import { useKnownBusinessIds } from '@/hooks/useKnownBusinessIds'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { RecipientRulesEditor } from './RecipientRulesEditor'
@@ -57,6 +58,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
   const queryClient = useQueryClient()
   const identity = useAuthStore((s) => s.identity)
   const isEditing = editingConfig !== null
+  const knownBusinessIds = useKnownBusinessIds(open && !isEditing)
   const isManualKafkaTopicMode = identity?.kafka_auto_create_topics === false
   const defaultKafkaPartitions = identity?.kafka_default_partitions ?? 3
 
@@ -257,12 +259,18 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
                 <Label htmlFor="tt-business-id">{t('eventTypes.form.businessId')}</Label>
                 <Input
                   id="tt-business-id"
+                  list="event-type-business-id-suggestions"
                   value={businessId}
                   onChange={(e) => setBusinessId(e.target.value)}
                   placeholder={t('eventTypes.form.businessIdPlaceholder')}
                   disabled={isEditing}
                   className={cn(isEditing && 'bg-muted')}
                 />
+                <datalist id="event-type-business-id-suggestions">
+                  {knownBusinessIds.map((biz) => (
+                    <option key={biz} value={biz} />
+                  ))}
+                </datalist>
               </div>
 
               <div className="space-y-1.5">

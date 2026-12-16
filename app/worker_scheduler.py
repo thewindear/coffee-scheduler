@@ -14,6 +14,7 @@ from app.services.dispatcher import TaskDispatcher
 from app.services.flusher import AsyncFlusher
 from app.services.kafka_publisher import AioKafkaClient
 from app.services.scheduler_loop import SchedulerEngine
+from app.services.webhook_publisher import HttpxWebhookPublisher
 
 logger = logging.getLogger(__name__)
 
@@ -53,12 +54,14 @@ async def run_worker_scheduler() -> None:
         metadata_cache=metadata_cache,
     )
     kafka_client = AioKafkaClient(cfg) if cfg.kafka_enabled else None
+    webhook_publisher = HttpxWebhookPublisher(cfg) if cfg.webhook_enabled else None
     delivery_dispatcher = DeliveryDispatcher(
         redis_mgr=redis_mgr,
         dispatcher=dispatcher,
         session_factory=session_factory,
         settings=cfg,
         kafka_client=kafka_client,
+        webhook_publisher=webhook_publisher,
     )
     scheduler = SchedulerEngine(
         redis_mgr=redis_mgr,
@@ -96,6 +99,8 @@ async def run_worker_scheduler() -> None:
         await metadata_cache.stop()
         if kafka_client is not None:
             await kafka_client.close()
+        if webhook_publisher is not None:
+            await webhook_publisher.close()
         await r_client.aclose()
         await engine.dispose()
         log_event(logger, logging.INFO, "service_stopped", component="worker_scheduler")

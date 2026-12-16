@@ -17,6 +17,7 @@ from app.core.config import Settings
 from app.core.delivery_config import (
     default_kafka_topic,
     get_event_type,
+    get_queue_binding,
     is_subscription_target_queue,
     resolve_event_emission,
     validate_recipients,
@@ -180,15 +181,23 @@ def _compute_receipt_hash(
     extra: dict[str, Any],
     receipt: dict[str, Any] | None = None,
     emit_event: dict[str, Any] | None = None,
+    *,
+    suppress_default_event: bool = False,
+    business_request_id: str | None = None,
 ) -> str:
+    payload: dict[str, Any] = {
+        "summary": summary,
+        "artifacts": artifacts,
+        "extra": extra,
+        "receipt": receipt,
+        "emit_event": emit_event,
+    }
+    if suppress_default_event:
+        payload["suppress_default_event"] = True
+    if business_request_id is not None:
+        payload["business_request_id"] = business_request_id
     canonical = json.dumps(
-        {
-            "summary": summary,
-            "artifacts": artifacts,
-            "extra": extra,
-            "receipt": receipt,
-            "emit_event": emit_event,
-        },
+        payload,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -657,6 +666,24 @@ class TaskDispatcher:
                         )
                     )
                     normal_kafka_outbox_added = True
+            elif rule.delivery_mode == "webhook":
+                session.add(
+                    DeliveryDispatch(
+                        dispatch_id=disp_id,
+                        event_id=event_id,
+                        trace_id=trace_id,
+                        business_id=business_id,
+                        recipient_service=rule.recipient_service,
+                        step=rule.step,
+                        target_queue=None,
+                        delivery_mode="webhook",
+                        webhook_url=rule.webhook_url,
+                        dispatch_kind="normal",
+                        normal_dedup_key=dedup,
+                        status="PENDING",
+                        emitted_at_ms=now_ms,
+                    )
+                )
             else:
                 session.add(
                     DeliveryDispatch(
@@ -1164,6 +1191,8 @@ class TaskDispatcher:
             "extra": req.extra,
             "receipt": receipt_obj,
             "emit_event": emit_dict,
+            "business_request_id": req.business_request_id,
+            "suppress_default_event": req.suppress_default_event,
         }
         receipt_hash = _compute_receipt_hash(
             req.summary,
@@ -1171,6 +1200,8 @@ class TaskDispatcher:
             req.extra,
             receipt_obj,
             emit_dict,
+            suppress_default_event=req.suppress_default_event,
+            business_request_id=req.business_request_id,
         )
         now_ms = _now_ms()
         keys = [self.redis_mgr.lease_key(req.queue), self.redis_mgr.task_key(task_id)]
@@ -1180,9 +1211,20 @@ class TaskDispatcher:
             receipt_hash,
         ]
         trigger_event_id = snapshot.get("trigger_event_id") or None
-        need_sync_db = emit_cfg is not None or bool(trigger_event_id)
+        queue_binding: tuple[str, str] | None = None
+        if emit_cfg is None and not req.suppress_default_event:
+            queue_binding = await get_queue_binding(
+                None,
+                req.queue,
+                cache=self.metadata_cache,
+                session_factory=self.session_factory,
+            )
+        need_sync_db = emit_cfg is not None or queue_binding is not None or bool(trigger_event_id)
 
         if not need_sync_db:
+            replayed_event_id: str | None = None
+            replayed_trace_id: str | None = None
+            replayed_dispatch_count = 0
             if snapshot:
                 full_snapshot = await self.redis.hgetall(self.redis_mgr.task_key(task_id))
                 result = int(
@@ -1196,10 +1238,30 @@ class TaskDispatcher:
                         task_id, full_snapshot, "SUCCEEDED", receipt, req.worker_id, now_ms
                     )
                     TASKS_ACKED.labels(queue=req.queue).inc()
+                elif result == 2:
+                    async with self.session_factory() as session:
+                        ev = (
+                            await session.scalars(
+                                select(EventRecord).where(EventRecord.source_task_id == task_id)
+                            )
+                        ).one_or_none()
+                        if ev is not None:
+                            replayed_event_id = ev.event_id
+                            replayed_trace_id = ev.trace_id
+                            replayed_dispatch_count = len(ev.recipient_snapshot)
             else:
                 async with self.session_factory() as session:
                     row = await self._find_task_record(session, task_id)
                     self._require_same_ack(row, req, identity, receipt_hash)
+                    ev = (
+                        await session.scalars(
+                            select(EventRecord).where(EventRecord.source_task_id == task_id)
+                        )
+                    ).one_or_none()
+                    if ev is not None:
+                        replayed_event_id = ev.event_id
+                        replayed_trace_id = ev.trace_id
+                        replayed_dispatch_count = len(ev.recipient_snapshot)
                 result = 2
             log_event(
                 logger,
@@ -1211,12 +1273,17 @@ class TaskDispatcher:
                 worker_service=identity.service_name,
                 lease_generation=req.lease_generation,
                 replayed=result == 2,
+                event_id=replayed_event_id,
+                dispatch_count=replayed_dispatch_count,
             )
             return TaskAckResponse(
                 task_id=task_id,
                 status="SUCCEEDED",
                 lease_generation=req.lease_generation,
                 replayed=result == 2,
+                event_id=replayed_event_id,
+                trace_id=replayed_trace_id,
+                dispatch_count=replayed_dispatch_count,
             )
 
         # Synchronous DB path: either emits an Event or completes an event-triggered Task.
@@ -1239,6 +1306,7 @@ class TaskDispatcher:
                 )
 
         emitted_event_id: str | None = None
+        emitted_event_type: str | None = emit_cfg.event_type if emit_cfg is not None else None
         emitted_trace_id: str | None = None
         dispatch_count = 0
         async with self.session_factory.begin() as session:
@@ -1307,17 +1375,18 @@ class TaskDispatcher:
             if replayed:
                 self._require_same_ack(row, req, identity, receipt_hash)
                 emitted_trace_id = row.trace_id
-                if emit_cfg is not None:
-                    ev = (
-                        await session.scalars(
-                            select(EventRecord).where(EventRecord.source_task_id == task_id)
-                        )
-                    ).one_or_none()
-                    if ev is None:
-                        raise HTTPException(409, "Event record is missing")
+                ev = (
+                    await session.scalars(
+                        select(EventRecord).where(EventRecord.source_task_id == task_id)
+                    )
+                ).one_or_none()
+                if ev is not None:
                     emitted_event_id = ev.event_id
+                    emitted_event_type = ev.event_type
                     emitted_trace_id = ev.trace_id
                     dispatch_count = len(ev.recipient_snapshot)
+                elif emit_cfg is not None:
+                    raise HTTPException(409, "Event record is missing")
                 now_ms = row.finished_at or now_ms
             else:
                 if (
@@ -1386,6 +1455,76 @@ class TaskDispatcher:
                         now_ms=now_ms,
                         receipt_hash=ev_hash,
                     )
+                elif queue_binding is not None and not req.suppress_default_event:
+                    bound_biz, bound_event_type = queue_binding
+                    cfg = await get_event_type(
+                        session,
+                        bound_biz,
+                        bound_event_type,
+                        cache=self.metadata_cache,
+                        session_factory=self.session_factory,
+                    )
+                    if cfg is None or not cfg.enabled:
+                        log_event(
+                            logger,
+                            logging.WARNING,
+                            "queue_default_event_skipped_disabled",
+                            task_id=task_id,
+                            queue=req.queue,
+                            business_id=bound_biz,
+                            event_type=bound_event_type,
+                        )
+                        emitted_trace_id = row.trace_id
+                    else:
+                        if row.depth >= self.settings.max_event_depth:
+                            log_event(
+                                logger,
+                                logging.ERROR,
+                                "event_depth_exceeded",
+                                task_id=task_id,
+                                queue=req.queue,
+                                depth=row.depth,
+                                max_event_depth=self.settings.max_event_depth,
+                                event_type=bound_event_type,
+                            )
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                detail=f"Event depth {row.depth} exceeds maximum allowed depth {self.settings.max_event_depth}",
+                            )
+                        identity.require_any(
+                            ("event_emit", "submit"), bound_biz, event_type=bound_event_type
+                        )
+                        emitted_event_id = uuid7(now_ms)
+                        emitted_event_type = bound_event_type
+                        emitted_trace_id = row.trace_id or task_id
+                        auto_summary = (
+                            req.summary
+                            if req.summary
+                            else (req.receipt if isinstance(req.receipt, dict) else {})
+                        )
+                        ev_hash = _compute_receipt_hash(
+                            auto_summary, artifacts, req.extra
+                        )
+                        _, dispatch_count = await self._emit_event_in_tx(
+                            session,
+                            event_id=emitted_event_id,
+                            business_id=bound_biz,
+                            event_type=bound_event_type,
+                            producer_service=identity.service_name,
+                            producer_id=req.worker_id,
+                            summary=auto_summary,
+                            artifacts=artifacts,
+                            extra=req.extra,
+                            recipient_services=None,
+                            business_request_id=req.business_request_id,
+                            idempotency_key=None,
+                            trace_id=emitted_trace_id,
+                            parent_event_id=row.trigger_event_id,
+                            source_task_id=task_id,
+                            depth=row.depth,
+                            now_ms=now_ms,
+                            receipt_hash=ev_hash,
+                        )
                 else:
                     emitted_trace_id = row.trace_id
                 row.status = "SUCCEEDED"
@@ -1411,7 +1550,7 @@ class TaskDispatcher:
                     task_id=task_id,
                     event_id=emitted_event_id,
                     trace_id=emitted_trace_id,
-                    event_type=emit_cfg.event_type if emit_cfg else None,
+                    event_type=emitted_event_type,
                     dispatch_count=dispatch_count,
                     worker_service=identity.service_name,
                 )
@@ -1458,6 +1597,8 @@ class TaskDispatcher:
                 receipt.get("extra", {}),
                 receipt.get("receipt"),
                 receipt.get("emit_event"),
+                suppress_default_event=bool(receipt.get("suppress_default_event", False)),
+                business_request_id=receipt.get("business_request_id"),
             )
             != receipt_hash
         ):

@@ -11,6 +11,9 @@ export interface QueueStatsResponse {
 export interface AdminQueueResponse extends QueueStatsResponse {
   registered: boolean
   business_id: string | null
+  default_event_type: string | null
+  default_event_delivery_modes: string[]
+  missing_event_emit_services: string[]
   description: string | null
   default_max_retries: number | null
   default_lease_seconds: number | null
@@ -29,6 +32,7 @@ export interface AdminQueueListParams {
 export interface QueueCreateRequest {
   queue: string
   business_id?: string | null
+  default_event_type?: string | null
   description?: string | null
   default_max_retries?: number | null
   default_lease_seconds?: number | null
@@ -37,6 +41,7 @@ export interface QueueCreateRequest {
 
 export interface QueueUpdateRequest {
   business_id?: string | null
+  default_event_type?: string | null
   description?: string | null
   default_max_retries?: number | null
   default_lease_seconds?: number | null

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { type SubscriptionCreateRequest, createSubscription } from '@/api/subscriptions'
 import { listEventTypes } from '@/api/event-types'
+import { listAdminQueues } from '@/api/queues'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -17,14 +18,22 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
+import { useKnownBusinessIds } from '@/hooks/useKnownBusinessIds'
 import { useAuthStore } from '@/stores/authStore'
 
 interface CreateSubscriptionDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialBusinessId?: string
+  initialEventType?: string
 }
 
-export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscriptionDialogProps) {
+export function CreateSubscriptionDialog({
+  open,
+  onOpenChange,
+  initialBusinessId,
+  initialEventType,
+}: CreateSubscriptionDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const identity = useAuthStore((s) => s.identity)
@@ -35,9 +44,14 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
   const [eventType, setEventType] = useState('')
   const [recipientService, setRecipientService] = useState('')
   const [step, setStep] = useState('')
-  const [deliveryMode, setDeliveryMode] = useState<'queue' | 'kafka'>('queue')
+  const [deliveryMode, setDeliveryMode] = useState<'queue' | 'kafka' | 'webhook'>('queue')
   const [queue, setQueue] = useState('')
   const [kafkaGroupId, setKafkaGroupId] = useState('')
+  const [webhookUrl, setWebhookUrl] = useState('')
+  const [webhookSecret, setWebhookSecret] = useState('')
+  const [webhookHeadersText, setWebhookHeadersText] = useState('')
+  const [webhookTimeout, setWebhookTimeout] = useState('')
+  const [webhookMaxRetries, setWebhookMaxRetries] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
 
   const types = useQuery({
@@ -46,17 +60,29 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
     enabled: open && Boolean(businessId.trim()),
   })
 
+  const adminQueuesQuery = useQuery({
+    queryKey: ['admin-queues'],
+    queryFn: () => listAdminQueues(),
+    enabled: open && deliveryMode === 'queue',
+  })
+  const knownBusinessIds = useKnownBusinessIds(open)
+
   useEffect(() => {
     if (!open) return
-    setBusinessId('')
-    setEventType('')
+    setBusinessId(initialBusinessId ?? '')
+    setEventType(initialEventType ?? '')
     setRecipientService('')
     setStep('')
     setDeliveryMode('queue')
     setQueue('')
     setKafkaGroupId('')
+    setWebhookUrl('')
+    setWebhookSecret('')
+    setWebhookHeadersText('')
+    setWebhookTimeout('')
+    setWebhookMaxRetries('')
     setFormError(null)
-  }, [open])
+  }, [open, initialBusinessId, initialEventType])
 
   const createMutation = useMutation({
     mutationFn: (body: SubscriptionCreateRequest) => createSubscription(body),
@@ -80,8 +106,16 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
     const stp = step.trim()
     const q = queue.trim()
     const grp = kafkaGroupId.trim()
+    const whUrl = webhookUrl.trim()
 
-    if (!biz || !type || !svc || !stp || (deliveryMode === 'queue' && !q)) {
+    if (
+      !biz ||
+      !type ||
+      !svc ||
+      !stp ||
+      (deliveryMode === 'queue' && !q) ||
+      (deliveryMode === 'webhook' && !whUrl)
+    ) {
       setFormError(t('subscriptions.validation.allFieldsRequired'))
       return
     }
@@ -100,6 +134,42 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
 
     if ([biz, type, svc, stp].some((seg) => seg.includes('/') || seg === '.' || seg === '..')) {
       setFormError(t('subscriptions.validation.noSlashAllowed'))
+      return
+    }
+
+    let parsedHeaders: Record<string, string> | null = null
+    if (deliveryMode === 'webhook' && webhookHeadersText.trim()) {
+      try {
+        const obj = JSON.parse(webhookHeadersText.trim())
+        if (
+          !obj ||
+          typeof obj !== 'object' ||
+          Array.isArray(obj) ||
+          Object.values(obj).some((v) => typeof v !== 'string')
+        ) {
+          setFormError(t('subscriptions.validation.invalidWebhookHeaders'))
+          return
+        }
+        parsedHeaders = obj as Record<string, string>
+      } catch {
+        setFormError(t('subscriptions.validation.invalidWebhookHeaders'))
+        return
+      }
+    }
+
+    if (deliveryMode === 'webhook') {
+      createMutation.mutate({
+        business_id: biz,
+        event_type: type,
+        recipient_service: svc,
+        step: stp,
+        delivery_mode: 'webhook',
+        webhook_url: whUrl,
+        webhook_secret: webhookSecret.trim() || null,
+        webhook_headers: parsedHeaders,
+        webhook_timeout_seconds: webhookTimeout.trim() ? Number(webhookTimeout.trim()) : null,
+        webhook_max_retries: webhookMaxRetries.trim() ? Number(webhookMaxRetries.trim()) : null,
+      })
       return
     }
 
@@ -125,6 +195,11 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
   }
 
   const selectedEventTypeConfig = types.data?.find((cfg) => cfg.event_type === eventType)
+  const boundSourceQueues = new Set(selectedEventTypeConfig?.bound_queues ?? [])
+  const candidateTargetQueues = (adminQueuesQuery.data ?? [])
+    .filter((item) => item.registered && !boundSourceQueues.has(item.queue))
+    .map((item) => item.queue)
+  const isPotentialSelfLoop = Boolean(queue.trim() && boundSourceQueues.has(queue.trim()))
   const effectiveKafkaTopic =
     selectedEventTypeConfig?.kafka_topic ||
     (businessId.trim() && eventType.trim()
@@ -148,6 +223,7 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
               <Label htmlFor="sub-business-id">{t('subscriptions.dialog.businessId')}</Label>
               <Input
                 id="sub-business-id"
+                list="sub-business-id-suggestions"
                 value={businessId}
                 onChange={(e) => {
                   setBusinessId(e.target.value)
@@ -155,6 +231,11 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
                 }}
                 placeholder={t('subscriptions.dialog.businessIdPlaceholder')}
               />
+              <datalist id="sub-business-id-suggestions">
+                {knownBusinessIds.map((biz) => (
+                  <option key={biz} value={biz} />
+                ))}
+              </datalist>
             </div>
 
             <div className="space-y-1.5">
@@ -206,7 +287,7 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
 
           <div className="space-y-1.5">
             <Label>{t('subscriptions.dialog.deliveryMode')}</Label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <Button
                 type="button"
                 variant={deliveryMode === 'queue' ? 'default' : 'outline'}
@@ -223,6 +304,14 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
               >
                 {t('subscriptions.mode.kafka')}
               </Button>
+              <Button
+                type="button"
+                variant={deliveryMode === 'webhook' ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setDeliveryMode('webhook')}
+              >
+                {t('subscriptions.mode.webhook')}
+              </Button>
             </div>
           </div>
 
@@ -231,13 +320,24 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
               <Label htmlFor="sub-queue">{t('subscriptions.dialog.queue')}</Label>
               <Input
                 id="sub-queue"
+                list="sub-target-queue-suggestions"
                 value={queue}
                 onChange={(e) => setQueue(e.target.value)}
                 placeholder={t('subscriptions.dialog.queuePlaceholder')}
                 className="font-mono"
               />
+              <datalist id="sub-target-queue-suggestions">
+                {candidateTargetQueues.map((qName) => (
+                  <option key={qName} value={qName} />
+                ))}
+              </datalist>
+              {isPotentialSelfLoop && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  {t('subscriptions.dialog.selfLoopHint')}
+                </p>
+              )}
             </div>
-          ) : (
+          ) : deliveryMode === 'kafka' ? (
             <div className="space-y-1.5">
               <Label htmlFor="sub-kafka-group">{t('subscriptions.dialog.kafkaGroupId')}</Label>
               <Input
@@ -265,6 +365,66 @@ export function CreateSubscriptionDialog({ open, onOpenChange }: CreateSubscript
                   </span>
                 </div>
               )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="sub-webhook-url">{t('subscriptions.dialog.webhookUrl')}</Label>
+                <Input
+                  id="sub-webhook-url"
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder={t('subscriptions.dialog.webhookUrlPlaceholder')}
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="sub-webhook-secret">{t('subscriptions.dialog.webhookSecret')}</Label>
+                <Input
+                  id="sub-webhook-secret"
+                  type="password"
+                  value={webhookSecret}
+                  onChange={(e) => setWebhookSecret(e.target.value)}
+                  placeholder={t('subscriptions.dialog.webhookSecretPlaceholder')}
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="sub-webhook-headers">{t('subscriptions.dialog.webhookHeaders')}</Label>
+                <Input
+                  id="sub-webhook-headers"
+                  value={webhookHeadersText}
+                  onChange={(e) => setWebhookHeadersText(e.target.value)}
+                  placeholder={t('subscriptions.dialog.webhookHeadersPlaceholder')}
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="sub-webhook-timeout">{t('subscriptions.dialog.webhookTimeoutSeconds')}</Label>
+                  <Input
+                    id="sub-webhook-timeout"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={webhookTimeout}
+                    onChange={(e) => setWebhookTimeout(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="sub-webhook-retries">{t('subscriptions.dialog.webhookMaxRetries')}</Label>
+                  <Input
+                    id="sub-webhook-retries"
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={webhookMaxRetries}
+                    onChange={(e) => setWebhookMaxRetries(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </div>
             </div>
           )}
 

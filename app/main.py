@@ -34,6 +34,7 @@ from app.services.delivery_dispatcher import DeliveryDispatcher
 from app.services.dispatcher import TaskDispatcher
 from app.services.flusher import AsyncFlusher
 from app.services.kafka_publisher import AioKafkaClient, KafkaClientProtocol
+from app.services.webhook_publisher import HttpxWebhookPublisher, WebhookPublisherProtocol
 from app.services.scheduler_loop import SchedulerEngine
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ def create_app(
     redis_client: Redis | None = None,
     db_engine: AsyncEngine | None = None,
     kafka_client: KafkaClientProtocol | None = None,
+    webhook_publisher: WebhookPublisherProtocol | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     configure_logging(cfg.log_level, cfg.log_format)
@@ -63,8 +65,14 @@ def create_app(
         own_redis = redis_client is None
         own_engine = db_engine is None
         own_kafka = kafka_client is None and cfg.kafka_enabled
+        own_webhook = webhook_publisher is None and cfg.webhook_enabled
         k_client: KafkaClientProtocol | None = (
             kafka_client if kafka_client is not None else (AioKafkaClient(cfg) if cfg.kafka_enabled else None)
+        )
+        w_publisher: WebhookPublisherProtocol | None = (
+            webhook_publisher
+            if webhook_publisher is not None
+            else (HttpxWebhookPublisher(cfg) if cfg.webhook_enabled else None)
         )
         r_client = redis_client or Redis.from_url(
             cfg.redis_url,
@@ -105,6 +113,7 @@ def create_app(
             session_factory=session_factory,
             settings=cfg,
             kafka_client=k_client,
+            webhook_publisher=w_publisher,
         )
         scheduler = SchedulerEngine(
             redis_mgr=redis_mgr,
@@ -127,6 +136,7 @@ def create_app(
         app.state.delivery_dispatcher = delivery_dispatcher
         app.state.scheduler = scheduler
         app.state.kafka_client = k_client
+        app.state.webhook_publisher = w_publisher
 
         await metadata_cache.start()
         flusher.start()
@@ -153,6 +163,8 @@ def create_app(
             await metadata_cache.stop()
             if own_kafka and k_client is not None:
                 await k_client.close()
+            if own_webhook and w_publisher is not None:
+                await w_publisher.close()
             if own_redis:
                 await r_client.aclose()
             if own_engine:

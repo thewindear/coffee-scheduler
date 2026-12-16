@@ -172,12 +172,14 @@
     "badges": {
       "registered": "已注册",
       "unmanaged": "未纳管",
-      "paused": "已暂停"
+      "paused": "已暂停",
+      "missingEmitPerm": "缺发射权限 ({{count}})"
     },
     "columns": {
       "queue": "队列名称",
       "status": "状态",
       "businessId": "所属业务",
+      "defaultEvent": "默认触发事件",
       "defaults": "默认重试 / 租约",
       "ready": "就绪 (Ready)",
       "running": "执行中 (Running)",
@@ -188,7 +190,8 @@
     "actions": {
       "register": "纳管",
       "pause": "暂停",
-      "resume": "恢复"
+      "resume": "恢复",
+      "grantPermissions": "去授权"
     },
     "form": {
       "createTitle": "新建队列",
@@ -201,6 +204,24 @@
       "queueNamePlaceholder": "例如 crawl.high",
       "businessId": "所属业务 (business_id)",
       "businessIdPlaceholder": "留空表示全局",
+      "defaultEventType": "默认触发事件 (default_event_type)",
+      "defaultEventTypeNone": "不绑定（需 Worker 手动提交事件）",
+      "defaultEventTypeNeedBiz": "请先填写所属业务 (business_id) 后再选择默认事件",
+      "defaultEventTypeHint": "任务 ACK 时若未手动指定 emit_event，将自动发射该事件并按订阅推送至 Kafka 或 Redis 队列",
+      "deliveryModeKafka": "Kafka",
+      "deliveryModeQueue": "Redis 队列",
+      "deliveryModeWebhook": "Webhook",
+      "manageSubscriptions": "管理订阅",
+      "quickCreateEventBtn": "快捷新建事件",
+      "quickCreateEventEmpty": "业务 {{businessId}} 下暂无可用事件类型，可点击右侧直接创建。",
+      "quickCreateEventTitle": "在 {{businessId}} 下快捷新建事件类型",
+      "quickCreateEventPlaceholder": "例如 order.completed",
+      "quickCreateEventSubmit": "创建并选中",
+      "quickCreateEventRequired": "请输入事件类型名称",
+      "quickCreateEventInvalid": "事件类型需为 1-64 个字符，不能包含 '/'，且不能为 '.' 或 '..'",
+      "quickCreateEventExists": "该事件类型已存在，请直接在上方下拉框选择",
+      "quickCreateEventSuccess": "已创建并选中默认事件 {{eventType}}",
+      "missingEmitPermWarning": "已绑定默认事件，但以下拥有该队列 pull 权限的服务缺少 event_emit 权限：{{services}}",
       "description": "用途描述",
       "descriptionPlaceholder": "例如 高优先级爬虫采集队列",
       "defaultMaxRetries": "默认最大重试次数 (0-20)",
@@ -531,7 +552,9 @@
       "e2eTimeout": "E2E 超时(秒)",
       "updatedAt": "更新时间",
       "kafkaTopic": "Kafka Topic",
-      "kafkaPartitions": "分区数"
+      "kafkaPartitions": "分区数",
+      "boundQueues": "绑定队列",
+      "deliveryModes": "投递通道"
     },
     "rulesCount": "默认 {{defaults}} / 共享 {{shared}}",
     "form": {
@@ -610,7 +633,8 @@
       "queue": "投递队列",
       "enabled": "启用状态",
       "deliveryMode": "交付模式",
-      "target": "目标（队列 / Topic）"
+      "target": "目标（队列 / Topic / URL）",
+      "secretConfigured": "已配置签名密钥"
     },
     "dialog": {
       "title": "开通事件订阅",
@@ -629,12 +653,22 @@
       "kafkaGroupId": "Kafka Group ID（可选）",
       "kafkaGroupIdPlaceholder": "留空默认 cs.{business_id}.{recipient_service}.{step}",
       "kafkaConfigHint": "Kafka 模式下业务方通过 SDK 自动拉取配置消费；请确保接收服务已绑定 Kafka 消费配置。",
-      "manualKafkaTopicNotice": "当前为非自动创建 Topic 模式：请确认已在云 Kafka 平台预创建 Topic「{{topic}}」（分区数：{{partitions}}）。"
+      "manualKafkaTopicNotice": "当前为非自动创建 Topic 模式：请确认已在云 Kafka 平台预创建 Topic「{{topic}}」（分区数：{{partitions}}）。",
+      "webhookUrl": "Webhook URL",
+      "webhookUrlPlaceholder": "https://example.com/hooks/events",
+      "webhookSecret": "签名密钥 (可选)",
+      "webhookSecretPlaceholder": "留空表示不启用 HMAC-SHA256 签名",
+      "webhookHeaders": "自定义 Headers (JSON，可选)",
+      "webhookHeadersPlaceholder": "{\"Authorization\": \"Bearer ...\"}",
+      "webhookTimeoutSeconds": "超时秒数 (1-60，可选)",
+      "webhookMaxRetries": "最大重试次数 (0-20，可选)",
+      "selfLoopHint": "注意：该队列已绑定此事件，设为目标队列会形成直接自环。"
     },
     "validation": {
       "allFieldsRequired": "请填写全部必填字段",
       "noSlashAllowed": "business_id、event_type、recipient_service 与 step 不能包含 '/'，且不能为 '.' 或 '..'",
-      "maxLength64": "所有字段长度不能超过 64 个字符"
+      "maxLength64": "所有字段长度不能超过 64 个字符",
+      "invalidWebhookHeaders": "自定义 Headers 必须是有效的 JSON 字符串键值对对象"
     },
     "toast": {
       "created": "订阅开通成功",
@@ -643,7 +677,8 @@
     },
     "mode": {
       "queue": "Queue（拉取队列）",
-      "kafka": "Kafka（共享 Topic）"
+      "kafka": "Kafka（共享 Topic）",
+      "webhook": "Webhook（HTTP 推送）"
     }
   },
   "services": {
