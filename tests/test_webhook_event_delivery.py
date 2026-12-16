@@ -265,7 +265,7 @@ async def test_webhook_mixed_fanout_hmac_retry_fail_and_rerun(webhook_bundle):
         "sha256="
         + hmac.new(
             b"hmac-secret-123",
-            f"{ts}.".encode("utf-8") + call.raw_body,
+            f"{ts}.".encode() + call.raw_body,
             hashlib.sha256,
         ).hexdigest()
     )

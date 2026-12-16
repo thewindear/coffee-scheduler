@@ -6,7 +6,7 @@ import json
 import socket
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -113,7 +113,7 @@ def build_webhook_headers(
     headers["X-Coffee-Event-Id"] = event_id
     headers["X-Coffee-Dispatch-Id"] = dispatch_id
     if secret:
-        signed_payload = f"{ts}.".encode("utf-8") + raw_body
+        signed_payload = f"{ts}.".encode() + raw_body
         digest = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
         headers["X-Coffee-Signature"] = f"sha256={digest}"
     return headers

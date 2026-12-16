@@ -1,7 +1,7 @@
 import httpx
+from coffee_scheduler_worker import SchedulerClient, TaskResult, Worker
 
 from app.core.access import Grant
-from coffee_scheduler_worker import EmitEvent, SchedulerClient, TaskResult, Worker
 from tests.conftest import seed_service
 
 
@@ -248,6 +248,7 @@ async def test_ack_auto_emit_override_suppress_rbac_disabled_and_replay(app_bund
         headers=submitter_headers,
         json={"queue": "amz.crawl", "business_id": "amz", "payload": {"url": "u2"}},
     )
+    assert sub_2.status_code == 200
     task_2 = (
         await client.post(
             "/api/v1/tasks/pull",

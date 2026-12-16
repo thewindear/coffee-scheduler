@@ -34,8 +34,8 @@ from app.services.delivery_dispatcher import DeliveryDispatcher
 from app.services.dispatcher import TaskDispatcher
 from app.services.flusher import AsyncFlusher
 from app.services.kafka_publisher import AioKafkaClient, KafkaClientProtocol
-from app.services.webhook_publisher import HttpxWebhookPublisher, WebhookPublisherProtocol
 from app.services.scheduler_loop import SchedulerEngine
+from app.services.webhook_publisher import HttpxWebhookPublisher, WebhookPublisherProtocol
 
 logger = logging.getLogger(__name__)
 _DEFAULT_INSTRUMENTATION = metrics.default()

@@ -8,7 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.access import Identity, forbidden
-from app.models.tables import EventSubscription, EventTypeConfigRecord, QueueRecord, SubscriptionQueue
+from app.models.tables import (
+    EventSubscription,
+    EventTypeConfigRecord,
+    QueueRecord,
+    SubscriptionQueue,
+)
 
 if TYPE_CHECKING:
     from app.core.metadata_cache import MetadataCache
