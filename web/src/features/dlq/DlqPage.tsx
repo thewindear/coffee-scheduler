@@ -257,7 +257,7 @@ export function DlqPage() {
         cell: ({ row }) => (
           <div className="flex items-center gap-1.5">
             <span
-              className="max-w-44 truncate font-mono text-xs font-medium"
+              className="font-mono text-xs font-medium"
               title={row.original.task_id}
             >
               {row.original.task_id}
@@ -285,7 +285,7 @@ export function DlqPage() {
         header: () => t('tasks.filters.businessId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-36 truncate font-mono text-xs"
+            className="font-mono text-xs"
             title={row.original.business_id || undefined}
           >
             {row.original.business_id || '-'}
@@ -305,8 +305,8 @@ export function DlqPage() {
         cell: ({ row }) => {
           const code = readStringField(row.original.receipt, 'error_code')
           return code ? (
-            <Badge variant="destructive" className="max-w-44 font-mono text-[11px]" title={code}>
-              <span className="truncate">{code}</span>
+            <Badge variant="destructive" className="font-mono text-[11px]" title={code}>
+              {code}
             </Badge>
           ) : (
             <span className="text-xs text-muted-foreground">-</span>
@@ -319,7 +319,7 @@ export function DlqPage() {
         cell: ({ row }) => {
           const msg = readStringField(row.original.receipt, 'error_message')
           return msg ? (
-            <span className="block max-w-xs truncate font-mono text-xs text-destructive" title={msg}>
+            <span className="block max-w-lg truncate font-mono text-xs text-destructive" title={msg}>
               {msg}
             </span>
           ) : (

@@ -99,7 +99,7 @@ export function WorkersPage() {
         header: () => t('workers.columns.workerId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-48 truncate font-mono text-xs font-medium"
+            className="font-mono text-xs font-medium"
             title={row.original.worker_id}
           >
             {row.original.worker_id}
@@ -110,7 +110,7 @@ export function WorkersPage() {
         accessorKey: 'service_name',
         header: () => t('workers.columns.serviceName'),
         cell: ({ row }) => (
-          <span className="block max-w-40 truncate text-sm" title={row.original.service_name}>
+          <span className="text-sm" title={row.original.service_name}>
             {row.original.service_name}
           </span>
         ),
@@ -124,10 +124,10 @@ export function WorkersPage() {
               <Badge
                 key={q}
                 variant="secondary"
-                className="max-w-48 font-mono text-[11px]"
+                className="font-mono text-[11px]"
                 title={q}
               >
-                <span className="truncate">{q}</span>
+                {q}
               </Badge>
             ))}
           </div>

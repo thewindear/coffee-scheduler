@@ -128,7 +128,7 @@ export function SubscriptionsPage() {
         header: t('subscriptions.columns.businessId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-36 truncate font-mono text-xs"
+            className="font-mono text-xs"
             title={row.original.business_id}
           >
             {row.original.business_id}
@@ -140,7 +140,7 @@ export function SubscriptionsPage() {
         header: t('subscriptions.columns.eventType'),
         cell: ({ row }) => (
           <span
-            className="block max-w-48 truncate font-mono text-xs font-medium"
+            className="font-mono text-xs font-medium"
             title={row.original.event_type}
           >
             {row.original.event_type}
@@ -152,7 +152,7 @@ export function SubscriptionsPage() {
         header: t('subscriptions.columns.recipientService'),
         cell: ({ row }) => (
           <span
-            className="block max-w-40 truncate text-xs font-medium"
+            className="text-xs font-medium"
             title={row.original.recipient_service}
           >
             {row.original.recipient_service}
@@ -163,7 +163,7 @@ export function SubscriptionsPage() {
         accessorKey: 'step',
         header: t('subscriptions.columns.step'),
         cell: ({ row }) => (
-          <span className="block max-w-36 truncate font-mono text-xs" title={row.original.step}>
+          <span className="font-mono text-xs" title={row.original.step}>
             {row.original.step}
           </span>
         ),
@@ -186,12 +186,12 @@ export function SubscriptionsPage() {
         cell: ({ row }) =>
           row.original.delivery_mode === 'kafka' ? (
             <div className="flex items-center gap-1.5 font-mono text-xs">
-              <span className="max-w-60 truncate" title={row.original.kafka_topic || undefined}>
+              <span title={row.original.kafka_topic || undefined}>
                 {row.original.kafka_topic || '-'}
               </span>
               <span className="text-muted-foreground">/</span>
               <span
-                className="max-w-44 truncate text-[11px] text-muted-foreground"
+                className="text-[11px] text-muted-foreground"
                 title={row.original.kafka_group_id || undefined}
               >
                 {row.original.kafka_group_id || '-'}
@@ -199,7 +199,7 @@ export function SubscriptionsPage() {
             </div>
           ) : row.original.delivery_mode === 'webhook' ? (
             <div className="flex items-center gap-1.5 font-mono text-xs">
-              <span className="max-w-60 truncate" title={row.original.webhook_url || undefined}>
+              <span className="max-w-lg truncate" title={row.original.webhook_url || undefined}>
                 {row.original.webhook_url || '-'}
               </span>
               {row.original.has_webhook_secret && (
@@ -211,10 +211,10 @@ export function SubscriptionsPage() {
           ) : (
             <Badge
               variant="outline"
-              className="max-w-52 font-mono text-xs"
+              className="font-mono text-xs"
               title={row.original.queue || undefined}
             >
-              <span className="truncate">{row.original.queue || '-'}</span>
+              {row.original.queue || '-'}
             </Badge>
           ),
       },

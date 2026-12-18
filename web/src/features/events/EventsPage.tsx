@@ -39,7 +39,7 @@ export function EventsPage() {
       header: t('events.id'),
       cell: ({ row }) => (
         <button
-          className="block max-w-44 truncate font-mono text-xs underline"
+          className="font-mono text-xs underline"
           title={row.original.event_id}
           onClick={() => selectEvent(row.original.event_id)}
         >
@@ -52,7 +52,7 @@ export function EventsPage() {
       header: t('eventTypes.form.eventType'),
       cell: ({ row }) => (
         <span
-          className="block max-w-48 truncate font-mono text-xs font-medium"
+          className="font-mono text-xs font-medium"
           title={row.original.event_type}
         >
           {row.original.event_type}
@@ -64,7 +64,7 @@ export function EventsPage() {
       header: t('tasks.filters.businessId'),
       cell: ({ row }) => (
         <span
-          className="block max-w-36 truncate font-mono text-xs"
+          className="font-mono text-xs"
           title={row.original.business_id}
         >
           {row.original.business_id}
@@ -76,7 +76,7 @@ export function EventsPage() {
       header: t('events.traceId'),
       cell: ({ row }) => (
         <span
-          className="block max-w-44 truncate font-mono text-xs text-muted-foreground"
+          className="font-mono text-xs text-muted-foreground"
           title={row.original.trace_id || undefined}
         >
           {row.original.trace_id || '-'}

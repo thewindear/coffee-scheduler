@@ -136,7 +136,7 @@ export function CronJobsPage() {
         header: t('cronJobs.columns.name'),
         cell: ({ row }) => (
           <span
-            className="block max-w-44 truncate font-mono text-xs font-medium"
+            className="font-mono text-xs font-medium"
             title={row.original.name}
           >
             {row.original.name}
@@ -148,7 +148,7 @@ export function CronJobsPage() {
         header: t('cronJobs.columns.ownerService'),
         cell: ({ row }) => (
           <span
-            className="block max-w-36 truncate text-xs text-muted-foreground"
+            className="text-xs text-muted-foreground"
             title={row.original.owner_service ?? undefined}
           >
             {row.original.owner_service ?? '-'}
@@ -160,7 +160,7 @@ export function CronJobsPage() {
         header: t('cronJobs.columns.businessId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-36 truncate font-mono text-xs"
+            className="font-mono text-xs"
             title={row.original.business_id || undefined}
           >
             {row.original.business_id || '-'}
@@ -171,8 +171,8 @@ export function CronJobsPage() {
         accessorKey: 'queue',
         header: t('cronJobs.columns.queue'),
         cell: ({ row }) => (
-          <Badge variant="outline" className="max-w-48 font-mono text-xs" title={row.original.queue}>
-            <span className="truncate">{row.original.queue}</span>
+          <Badge variant="outline" className="font-mono text-xs" title={row.original.queue}>
+            {row.original.queue}
           </Badge>
         ),
       },
@@ -190,7 +190,7 @@ export function CronJobsPage() {
             <div className="flex items-center gap-2">
               <span className="font-mono text-xs font-medium">{row.original.cron_expr}</span>
               {desc && (
-                <span className="max-w-48 truncate text-[11px] text-muted-foreground" title={desc}>
+                <span className="max-w-sm truncate text-[11px] text-muted-foreground" title={desc}>
                   {desc}
                 </span>
               )}

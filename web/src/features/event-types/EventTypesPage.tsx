@@ -143,7 +143,7 @@ export function EventTypesPage() {
         header: t('eventTypes.columns.businessId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-36 truncate font-mono text-xs"
+            className="font-mono text-xs"
             title={row.original.business_id}
           >
             {row.original.business_id}
@@ -155,7 +155,7 @@ export function EventTypesPage() {
         header: t('eventTypes.columns.eventType'),
         cell: ({ row }) => (
           <span
-            className="block max-w-48 truncate font-mono text-xs font-medium"
+            className="font-mono text-xs font-medium"
             title={row.original.event_type}
           >
             {row.original.event_type}
@@ -194,9 +194,9 @@ export function EventTypesPage() {
                   <Badge
                     variant="secondary"
                     title={q}
-                    className="max-w-48 cursor-pointer font-mono text-[11px] hover:bg-secondary/80 hover:underline"
+                    className="cursor-pointer font-mono text-[11px] hover:bg-secondary/80 hover:underline"
                   >
-                    <span className="truncate">{q}</span>
+                    {q}
                   </Badge>
                 </Link>
               ))}
@@ -240,7 +240,7 @@ export function EventTypesPage() {
             `cs.events.${row.original.business_id}.${row.original.event_type}`
           return (
             <span
-              className="block max-w-60 truncate font-mono text-xs text-muted-foreground"
+              className="font-mono text-xs text-muted-foreground"
               title={topic}
             >
               {topic}

@@ -313,7 +313,7 @@ export function TasksPage() {
         header: () => t('tasks.columns.taskId'),
         cell: ({ row }) => (
           <div className="flex items-center gap-1.5">
-            <span className="max-w-44 truncate font-mono text-xs font-medium" title={row.original.task_id}>
+            <span className="font-mono text-xs font-medium" title={row.original.task_id}>
               {row.original.task_id}
             </span>
             <button
@@ -351,7 +351,7 @@ export function TasksPage() {
             to="/tasks"
             search={(prev) => ({ ...prev, task_id: row.original.task_id, view: 'trace' })}
             onClick={(e) => e.stopPropagation()}
-            className="block max-w-44 truncate font-mono text-xs underline"
+            className="font-mono text-xs underline"
             title={row.original.trace_id}
           >
             {row.original.trace_id}
@@ -362,7 +362,7 @@ export function TasksPage() {
         accessorKey: 'queue',
         header: () => t('tasks.columns.queue'),
         cell: ({ row }) => (
-          <span className="block max-w-48 truncate font-mono text-xs" title={row.original.queue}>
+          <span className="font-mono text-xs" title={row.original.queue}>
             {row.original.queue}
           </span>
         ),
@@ -372,7 +372,7 @@ export function TasksPage() {
         header: () => t('tasks.filters.businessId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-36 truncate font-mono text-xs"
+            className="font-mono text-xs"
             title={row.original.business_id || undefined}
           >
             {row.original.business_id || '-'}
@@ -393,7 +393,7 @@ export function TasksPage() {
         header: () => t('tasks.columns.workerId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-44 truncate font-mono text-xs text-muted-foreground"
+            className="font-mono text-xs text-muted-foreground"
             title={row.original.worker_id || undefined}
           >
             {row.original.worker_id || '-'}

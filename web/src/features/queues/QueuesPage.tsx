@@ -154,12 +154,12 @@ export function QueuesPage() {
         header: () => t('queues.columns.queue'),
         cell: ({ row }) => (
           <div>
-            <div className="max-w-56 truncate font-mono text-xs font-medium" title={row.original.queue}>
+            <div className="font-mono text-xs font-medium" title={row.original.queue}>
               {row.original.queue}
             </div>
             {row.original.description && (
               <div
-                className="max-w-56 truncate text-[11px] text-muted-foreground"
+                className="max-w-md truncate text-[11px] text-muted-foreground"
                 title={row.original.description}
               >
                 {row.original.description}
@@ -204,7 +204,7 @@ export function QueuesPage() {
         header: () => t('queues.columns.businessId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-36 truncate font-mono text-xs text-muted-foreground"
+            className="font-mono text-xs text-muted-foreground"
             title={row.original.business_id || t('auth.globalScope')}
           >
             {row.original.business_id || t('auth.globalScope')}
@@ -224,7 +224,7 @@ export function QueuesPage() {
           return (
             <div className="space-y-1">
               <div className="flex items-center gap-1.5">
-                <span className="max-w-48 truncate font-mono text-xs font-medium" title={evt}>
+                <span className="font-mono text-xs font-medium" title={evt}>
                   {evt}
                 </span>
                 {modes.includes('kafka') && (
@@ -418,7 +418,7 @@ export function QueuesPage() {
         header: () => t('queues.columns.queue'),
         cell: ({ row }) => (
           <span
-            className="block max-w-64 truncate font-mono text-xs font-medium"
+            className="font-mono text-xs font-medium"
             title={row.original.queue}
           >
             {row.original.queue}

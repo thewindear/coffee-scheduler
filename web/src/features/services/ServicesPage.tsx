@@ -118,7 +118,7 @@ export function ServicesPage() {
           return (
             <div className="flex items-center gap-2">
               <span
-                className="max-w-48 truncate font-mono text-xs font-medium"
+                className="font-mono text-xs font-medium"
                 title={row.original.service_name}
               >
                 {row.original.service_name}
@@ -142,7 +142,7 @@ export function ServicesPage() {
         header: () => t('services.columns.businessId'),
         cell: ({ row }) => (
           <span
-            className="block max-w-36 truncate font-mono text-xs text-muted-foreground"
+            className="font-mono text-xs text-muted-foreground"
             title={row.original.business_id || t('auth.globalScope')}
           >
             {row.original.business_id || t('auth.globalScope')}
