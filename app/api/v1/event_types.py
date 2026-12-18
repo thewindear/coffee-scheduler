@@ -18,7 +18,6 @@ from app.core.config import Settings
 from app.core.delivery_config import (
     EventTypeConfig,
     EventTypeConflictError,
-    RecipientRule,
     default_kafka_topic,
     delete_event_type,
     get_event_type,
@@ -42,8 +41,6 @@ class EventTypeUpsertRequest(BaseModel):
     enabled: bool = True
     kafka_topic: str | None = Field(default=None, min_length=1, max_length=128)
     kafka_partitions: int | None = Field(default=None, ge=1, le=128)
-    default_services: list[RecipientRule] = Field(default_factory=list)
-    shared_grants: list[RecipientRule] = Field(default_factory=list)
     artifact_retention_seconds: int | None = Field(default=None, ge=1)
     e2e_timeout_seconds: int | None = Field(default=None, ge=1)
 
@@ -54,8 +51,6 @@ class EventTypeConfigResponse(BaseModel):
     enabled: bool
     kafka_topic: str | None = None
     kafka_partitions: int | None = None
-    default_services: list[RecipientRule] = Field(default_factory=list)
-    shared_grants: list[RecipientRule] = Field(default_factory=list)
     artifact_retention_seconds: int | None = None
     e2e_timeout_seconds: int | None = None
     bound_queues: list[str] = Field(default_factory=list)
@@ -76,23 +71,16 @@ def _row_to_response(
     bound_queues: list[str] | None = None,
     delivery_modes: list[str] | None = None,
 ) -> EventTypeConfigResponse:
-    default_rules = [RecipientRule.model_validate(item) for item in (row.default_services or [])]
-    modes: set[str] = set(delivery_modes or [])
-    for rule in default_rules:
-        if rule.enabled:
-            modes.add(rule.delivery_mode)
     return EventTypeConfigResponse(
         business_id=row.business_id,
         event_type=row.event_type,
         enabled=row.enabled,
         kafka_topic=row.kafka_topic,
         kafka_partitions=row.kafka_partitions,
-        default_services=default_rules,
-        shared_grants=[RecipientRule.model_validate(item) for item in (row.shared_grants or [])],
         artifact_retention_seconds=row.artifact_retention_seconds,
         e2e_timeout_seconds=row.e2e_timeout_seconds,
         bound_queues=sorted(bound_queues or []),
-        delivery_modes=sorted(modes),
+        delivery_modes=sorted(set(delivery_modes or [])),
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -184,11 +172,7 @@ async def get_event_type_config(
 
 
 def _involves_kafka(req: EventTypeUpsertRequest) -> bool:
-    return (
-        req.kafka_topic is not None
-        or req.kafka_partitions is not None
-        or any(r.delivery_mode == "kafka" for r in (*req.default_services, *req.shared_grants))
-    )
+    return req.kafka_topic is not None or req.kafka_partitions is not None
 
 
 @router.put("/{business_id}/{event_type}", response_model=EventTypeConfigResponse)
@@ -209,8 +193,6 @@ async def put_event_type_config(
         enabled=req.enabled,
         kafka_topic=req.kafka_topic,
         kafka_partitions=req.kafka_partitions,
-        default_services=req.default_services,
-        shared_grants=req.shared_grants,
         artifact_retention_seconds=req.artifact_retention_seconds,
         e2e_timeout_seconds=req.e2e_timeout_seconds,
     )

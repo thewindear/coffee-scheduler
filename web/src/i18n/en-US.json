@@ -539,6 +539,15 @@
     "create": "Create Event Type",
     "edit": "Edit Event Type",
     "editAction": "Edit",
+    "addSubscriptionAction": "Add Subscription",
+    "subscriptions": {
+      "title": "Bound Subscriptions",
+      "addAction": "Add Subscription",
+      "empty": "No downstream subscriptions bound to this event type yet.",
+      "errorBanner": "Failed to load bound subscriptions. Please try again.",
+      "toggledOn": "Enabled subscription {{service}} / {{step}}",
+      "toggledOff": "Disabled subscription {{service}} / {{step}}"
+    },
     "permissionDeniedTitle": "Administrator Access Required",
     "permissionDeniedDesc": "Event type configuration is restricted to administrator tokens.",
     "errorBanner": "Failed to load event type configs. Please try again.",
@@ -553,7 +562,6 @@
       "businessId": "Business ID",
       "eventType": "Event Type",
       "enabled": "Enabled",
-      "rulesSummary": "Rules",
       "retention": "Retention (s)",
       "e2eTimeout": "E2E Timeout (s)",
       "updatedAt": "Updated At",
@@ -562,7 +570,6 @@
       "boundQueues": "Bound Queues",
       "deliveryModes": "Delivery Modes"
     },
-    "rulesCount": "Default {{defaults}} / Shared {{shared}}",
     "form": {
       "businessId": "Business ID",
       "businessIdPlaceholder": "e.g. ecommerce",
@@ -572,37 +579,18 @@
       "artifactRetentionSeconds": "Artifact Retention Seconds (Optional)",
       "e2eTimeoutSeconds": "E2E Timeout Seconds (Optional)",
       "optionalPlaceholder": "Leave empty for system default",
-      "defaultServices": "Default Services (default_services)",
-      "defaultServicesHint": "Default recipients must be registered via Event Subscriptions.",
-      "sharedGrants": "Shared Grants (shared_grants)",
-      "modeStructured": "Structured Rows",
-      "modeJson": "JSON Editor",
-      "addRule": "Add Rule",
-      "emptyRules": "No rules configured. Click Add Rule or switch to JSON Editor.",
       "kafkaTopic": "Kafka Shared Topic (optional)",
       "kafkaTopicPlaceholder": "Blank defaults to cs.events.{business_id}.{event_type}",
       "kafkaPartitions": "Kafka Partitions (optional)",
       "kafkaPartitionsPlaceholder": "Blank defaults to 3 (1..128, existing topics can only increase)",
       "manualKafkaTopicNotice": "Auto-creating Kafka topics is disabled: if using Kafka delivery, pre-create topic \"{{topic}}\" with {{partitions}} partition(s) on your Kafka platform first."
     },
-    "rule": {
-      "recipientService": "Recipient Service",
-      "step": "Step",
-      "queue": "Target Queue",
-      "enabled": "Enabled",
-      "remove": "Remove"
-    },
     "validation": {
       "businessIdRequired": "business_id is required",
       "eventTypeRequired": "event_type is required",
       "keySegmentInvalid": "business_id and event_type must be 1–64 chars, cannot contain '/', and cannot be '.' or '..'",
-      "defaultHttpForbidden": "default_services cannot be configured here; use Event Subscriptions instead",
-      "duplicateRecipientStep": "Duplicate (recipient_service, step): {{service}} / {{step}}",
-      "ruleFieldsRequired": "recipient_service, step, and queue are required (1–64 chars) for every rule",
-      "invalidJsonArray": "JSON must be a valid array of rules ([...])",
       "positiveIntRequired": "Must be a positive integer (>= 1)",
-      "kafkaPartitionsRange": "Kafka partitions must be an integer between 1 and 128",
-      "fixJsonBeforeSwitch": "Current JSON is not a valid array of rules; fix it before switching back to structured rows"
+      "kafkaPartitionsRange": "Kafka partitions must be an integer between 1 and 128"
     },
     "deleteDialog": {
       "title": "Delete Event Type Config",

@@ -46,14 +46,12 @@ class EmitEvent:
 
     Return it from a Worker handler (or pass it to ``ack_task``) to publish a downstream
     event. The scheduler inherits ``trace_id`` and depth from the acknowledged task.
-    ``recipient_services=None`` uses the configured subscriptions.
     """
 
     event_type: str
     summary: dict[str, Any] = field(default_factory=dict)
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
-    recipient_services: list[str] | None = None
     business_id: str | None = None
     business_request_id: str | None = None
 
@@ -77,9 +75,6 @@ class EmitEvent:
                 "summary": dict(self.summary),
                 "artifacts": list(self.artifacts),
                 "extra": dict(self.extra),
-                "recipient_services": (
-                    None if self.recipient_services is None else list(self.recipient_services)
-                ),
             }
         )
 
@@ -107,7 +102,6 @@ class EventEmitItem:
     business_request_id: str | None = None
     idempotency_key: str | None = None
     producer_id: str | None = None
-    recipient_services: list[str] | None = None
     trace_id: str | None = None
     parent_event_id: str | None = None
     depth: int | None = None
@@ -134,9 +128,6 @@ class EventEmitItem:
                 "summary": dict(self.summary),
                 "artifacts": list(self.artifacts),
                 "extra": dict(self.extra),
-                "recipient_services": (
-                    None if self.recipient_services is None else list(self.recipient_services)
-                ),
                 "trace_id": self.trace_id,
                 "parent_event_id": self.parent_event_id,
                 "depth": self.depth,
@@ -540,7 +531,6 @@ class SchedulerClient:
         business_request_id: str | None = None,
         idempotency_key: str | None = None,
         producer_id: str | None = None,
-        recipient_services: list[str] | None = None,
         trace_id: str | None = None,
         parent_event_id: str | None = None,
         depth: int | None = None,
@@ -559,7 +549,6 @@ class SchedulerClient:
             business_request_id=business_request_id,
             idempotency_key=idempotency_key,
             producer_id=producer_id,
-            recipient_services=recipient_services,
             trace_id=trace_id,
             parent_event_id=parent_event_id,
             depth=depth,

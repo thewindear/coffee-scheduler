@@ -18,7 +18,6 @@ class EventEmitRequest(BaseModel):
     summary: dict[str, Any] = Field(default_factory=dict)
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)
-    recipient_services: list[str] | None = Field(default=None)
     trace_id: str | None = Field(default=None, max_length=36)
     parent_event_id: str | None = Field(default=None, max_length=36)
     depth: int | None = Field(default=None, ge=0)

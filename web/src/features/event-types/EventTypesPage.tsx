@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
+import { CreateSubscriptionDialog } from '@/features/subscriptions/CreateSubscriptionDialog'
 import { isAdmin } from '@/lib/permissions'
 import type { EventTypesSearch } from '@/routes/router'
 import { useAuthStore } from '@/stores/authStore'
@@ -60,6 +61,10 @@ export function EventTypesPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingConfig, setEditingConfig] = useState<EventTypeConfigResponse | null>(null)
+  const [quickSubTarget, setQuickSubTarget] = useState<{
+    business_id: string
+    event_type: string
+  } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<EventTypeConfigResponse | null>(null)
   const [deleteConflictDetail, setDeleteConflictDetail] = useState<string | null>(null)
 
@@ -169,18 +174,6 @@ export function EventTypesPage() {
           <Badge variant={row.original.enabled ? 'default' : 'secondary'} className="whitespace-nowrap">
             {row.original.enabled ? t('common.enabled') : t('common.disabled')}
           </Badge>
-        ),
-      },
-      {
-        id: 'rules',
-        header: t('eventTypes.columns.rulesSummary'),
-        cell: ({ row }) => (
-          <span className="whitespace-nowrap text-xs text-muted-foreground">
-            {t('eventTypes.rulesCount', {
-              defaults: row.original.default_services.length,
-              shared: row.original.shared_grants.length,
-            })}
-          </span>
         ),
       },
       {
@@ -294,6 +287,20 @@ export function EventTypesPage() {
         header: t('common.actions'),
         cell: ({ row }) => (
           <div className="flex items-center gap-1 whitespace-nowrap">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                setQuickSubTarget({
+                  business_id: row.original.business_id,
+                  event_type: row.original.event_type,
+                })
+              }
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t('eventTypes.addSubscriptionAction')}</span>
+            </Button>
             <Button asChild type="button" variant="ghost" size="sm">
               <Link
                 to="/admin/subscriptions"
@@ -435,6 +442,18 @@ export function EventTypesPage() {
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
         editingConfig={editingConfig}
+        onAddSubscription={setQuickSubTarget}
+        suppressOutsideDismiss={quickSubTarget !== null}
+      />
+
+      <CreateSubscriptionDialog
+        open={quickSubTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setQuickSubTarget(null)
+        }}
+        initialBusinessId={quickSubTarget?.business_id}
+        initialEventType={quickSubTarget?.event_type}
+        lockEventContext
       />
 
       <Dialog

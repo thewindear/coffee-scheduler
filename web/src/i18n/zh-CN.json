@@ -539,6 +539,15 @@
     "create": "新建事件类型",
     "edit": "编辑事件类型",
     "editAction": "编辑",
+    "addSubscriptionAction": "添加订阅",
+    "subscriptions": {
+      "title": "已绑定订阅",
+      "addAction": "添加订阅",
+      "empty": "当前事件类型暂未绑定任何下游订阅。",
+      "errorBanner": "加载已绑定订阅失败，请重试。",
+      "toggledOn": "已启用订阅 {{service}} / {{step}}",
+      "toggledOff": "已停用订阅 {{service}} / {{step}}"
+    },
     "permissionDeniedTitle": "仅管理员可访问",
     "permissionDeniedDesc": "事件类型配置仅对 administrator 身份开放。",
     "errorBanner": "加载事件类型配置失败，请重试。",
@@ -553,7 +562,6 @@
       "businessId": "业务线 ID",
       "eventType": "事件类型",
       "enabled": "启用状态",
-      "rulesSummary": "派发规则",
       "retention": "产物保留(秒)",
       "e2eTimeout": "E2E 超时(秒)",
       "updatedAt": "更新时间",
@@ -562,7 +570,6 @@
       "boundQueues": "绑定队列",
       "deliveryModes": "投递通道"
     },
-    "rulesCount": "默认 {{defaults}} / 共享 {{shared}}",
     "form": {
       "businessId": "业务线 ID",
       "businessIdPlaceholder": "例如 ecommerce",
@@ -572,37 +579,18 @@
       "artifactRetentionSeconds": "产物保留时长（秒，可选）",
       "e2eTimeoutSeconds": "端到端超时时间（秒，可选）",
       "optionalPlaceholder": "留空使用系统默认值",
-      "defaultServices": "默认派发服务 (default_services)",
-      "defaultServicesHint": "默认订阅请使用「事件订阅管理」开通。",
-      "sharedGrants": "按需共享授权 (shared_grants)",
-      "modeStructured": "结构化表单",
-      "modeJson": "JSON 编辑",
-      "addRule": "添加规则",
-      "emptyRules": "暂无规则，点击上方「添加规则」或切换至 JSON 模式编辑。",
       "kafkaTopic": "Kafka 共享 Topic（可选）",
       "kafkaTopicPlaceholder": "留空默认 cs.events.{business_id}.{event_type}",
       "kafkaPartitions": "Kafka 分区数（可选）",
       "kafkaPartitionsPlaceholder": "留空默认 3（支持 1~128，已有 Topic 仅支持调大）",
       "manualKafkaTopicNotice": "当前为非自动创建 Topic 模式：若使用 Kafka 投递，请先在云 Kafka 平台预创建 Topic「{{topic}}」，并将分区数设为 {{partitions}}。"
     },
-    "rule": {
-      "recipientService": "接收服务",
-      "step": "步骤名",
-      "queue": "目标队列",
-      "enabled": "启用",
-      "remove": "移除"
-    },
     "validation": {
       "businessIdRequired": "请输入 business_id",
       "eventTypeRequired": "请输入 event_type",
       "keySegmentInvalid": "business_id 与 event_type 长度须为 1–64，不能包含 '/'，且不能为 '.' 或 '..'",
-      "defaultHttpForbidden": "default_services 不允许在此配置，请改用「事件订阅管理」开通默认订阅",
-      "duplicateRecipientStep": "存在重复的 (recipient_service, step) 组合：{{service}} / {{step}}",
-      "ruleFieldsRequired": "每条规则的 recipient_service、step 与 queue 均不能为空（1–64 字符）",
-      "invalidJsonArray": "JSON 必须是有效的规则数组（[...]）",
       "positiveIntRequired": "请输入大于 0 的整数",
-      "kafkaPartitionsRange": "Kafka 分区数必须为 1 到 128 之间的整数",
-      "fixJsonBeforeSwitch": "当前 JSON 内容无法解析为有效规则数组，请先修正后再切换回结构化模式"
+      "kafkaPartitionsRange": "Kafka 分区数必须为 1 到 128 之间的整数"
     },
     "deleteDialog": {
       "title": "确认删除事件类型配置",

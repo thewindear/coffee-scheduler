@@ -47,8 +47,6 @@ async def test_get_stats_sql_aggregation_constant_queries_and_span_limit(app_bun
                 business_id="biz-mon",
                 event_type="t1",
                 enabled=True,
-                default_services=[],
-                shared_grants=[],
                 e2e_timeout_seconds=10,  # 10s e2e timeout
             )
         )

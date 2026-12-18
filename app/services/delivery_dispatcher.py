@@ -387,11 +387,6 @@ class DeliveryDispatcher:
                     )
                 ).all()
             }
-            shared_dispatch_ids = {
-                row.target_dispatch_id
-                for row in outbox_rows
-                if row.dispatch_kind == "shared" and row.target_dispatch_id
-            }
 
         published = 0
         for outbox in outbox_rows:
@@ -417,7 +412,7 @@ class DeliveryDispatcher:
                 "x-cs-dispatch-kind": outbox.dispatch_kind,
                 "x-cs-emitted-at-ms": str(ev.emitted_at_ms),
             }
-            if outbox.dispatch_kind in ("rerun", "shared"):
+            if outbox.dispatch_kind == "rerun":
                 if outbox.target_service:
                     headers["x-cs-target-service"] = outbox.target_service
                 if outbox.target_step:
@@ -445,7 +440,6 @@ class DeliveryDispatcher:
                     await self._mark_kafka_dispatches(
                         session,
                         outbox,
-                        shared_dispatch_ids=shared_dispatch_ids,
                         error=err_msg,
                     )
                 continue
@@ -461,7 +455,6 @@ class DeliveryDispatcher:
                 await self._mark_kafka_dispatches(
                     session,
                     outbox,
-                    shared_dispatch_ids=shared_dispatch_ids,
                     published_at_ms=now_ms,
                 )
             KAFKA_EVENTS_PUBLISHED.labels(
@@ -475,7 +468,6 @@ class DeliveryDispatcher:
         session: AsyncSession,
         outbox: EventKafkaOutbox,
         *,
-        shared_dispatch_ids: set[str],
         published_at_ms: int | None = None,
         error: str | None = None,
     ) -> None:
@@ -496,8 +488,6 @@ class DeliveryDispatcher:
             DeliveryDispatch.dispatch_kind == "normal",
             DeliveryDispatch.status == "PENDING",
         ]
-        if shared_dispatch_ids:
-            conds.append(DeliveryDispatch.dispatch_id.notin_(shared_dispatch_ids))
         disps = (await session.scalars(select(DeliveryDispatch).where(*conds))).all()
         for disp in disps:
             if published_at_ms is not None:

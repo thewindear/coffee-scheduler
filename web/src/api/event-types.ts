@@ -1,22 +1,11 @@
 import { apiClient } from './client'
 
-export interface RecipientRule {
-  recipient_service: string
-  step: string
-  delivery_mode?: 'queue' | 'kafka'
-  queue?: string | null
-  kafka_group_id?: string | null
-  enabled: boolean
-}
-
 export interface EventTypeConfigResponse {
   business_id: string
   event_type: string
   enabled: boolean
   kafka_topic?: string | null
   kafka_partitions?: number | null
-  default_services: RecipientRule[]
-  shared_grants: RecipientRule[]
   artifact_retention_seconds: number | null
   e2e_timeout_seconds: number | null
   bound_queues: string[]
@@ -29,8 +18,6 @@ export interface EventTypeUpsertRequest {
   enabled?: boolean
   kafka_topic?: string | null
   kafka_partitions?: number | null
-  default_services?: RecipientRule[]
-  shared_grants?: RecipientRule[]
   artifact_retention_seconds?: number | null
   e2e_timeout_seconds?: number | null
 }

@@ -301,7 +301,7 @@ async def test_dual_mode_subscriptions_topic_creation_and_sdk_config(kafka_bundl
     assert sdk_a["subscriptions"][0]["group_id"] == "cs.biz-d.svc-a.etl"
 
 
-async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_bundle):
+async def test_kafka_outbox_publish_rerun_and_microbatch_receipts(kafka_bundle):
     app, client, kafka_client, _ = kafka_bundle
     _, producer_headers = await seed_service(
         app,
@@ -316,22 +316,13 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
     )
     _, svc_a_headers = await seed_service(app, "svc-a", business="biz-k")
     _, svc_b_headers = await seed_service(app, "svc-b", business="biz-k")
-    await seed_service(app, "svc-shared", business="biz-k")
+    await seed_service(app, "svc-c", business="biz-k")
 
     await client.put(
         "/api/v1/admin/event-types/biz-k/order.done",
         json={
             "enabled": True,
             "kafka_topic": "custom.orders.topic",
-            "shared_grants": [
-                {
-                    "recipient_service": "svc-shared",
-                    "step": "audit",
-                    "delivery_mode": "kafka",
-                    "kafka_group_id": "grp-shared-audit",
-                    "enabled": True,
-                }
-            ],
         },
     )
     await client.post(
@@ -354,8 +345,33 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
             "delivery_mode": "kafka",
         },
     )
+    await client.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-k",
+            "event_type": "order.done",
+            "recipient_service": "svc-c",
+            "step": "audit",
+            "delivery_mode": "kafka",
+            "kafka_group_id": "grp-c-audit",
+        },
+    )
 
-    # Emit event with shared_grants recipient
+    # Reject removed recipient_services field -> 422
+    bad_emit = await client.post(
+        "/api/v1/events",
+        headers=producer_headers,
+        json={
+            "business_id": "biz-k",
+            "event_type": "order.done",
+            "producer_id": "p-1",
+            "summary": {"order_id": 42},
+            "recipient_services": ["svc-c"],
+        },
+    )
+    assert bad_emit.status_code == 422
+
+    # Emit event -> 1 shared normal outbox for all 3 kafka subscriptions
     emit_resp = await client.post(
         "/api/v1/events",
         headers=producer_headers,
@@ -364,7 +380,6 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
             "event_type": "order.done",
             "producer_id": "p-1",
             "summary": {"order_id": 42},
-            "recipient_services": ["svc-shared"],
         },
     )
     assert emit_resp.status_code == 200
@@ -383,8 +398,7 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
                 select(EventKafkaOutbox).where(EventKafkaOutbox.event_id == event_id)
             )
         ).all()
-        # 1 normal outbox (shared between svc-a & svc-b) + 1 targeted shared outbox (svc-shared)
-        assert sorted(o.dispatch_kind for o in outboxes) == ["normal", "shared"]
+        assert [o.dispatch_kind for o in outboxes] == ["normal"]
 
     # Simulated broker failure keeps outbox PENDING with last_error, then recovers on retry
     kafka_client.fail_publish = RuntimeError("BROKER_NOT_AVAILABLE")
@@ -402,17 +416,14 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
         assert "BROKER_NOT_AVAILABLE" in (normal_box.last_error or "")
 
     kafka_client.fail_publish = None
-    assert await app.state.delivery_dispatcher.publish_kafka_once() == 2
-    assert len(kafka_client.messages) == 2
+    assert await app.state.delivery_dispatcher.publish_kafka_once() == 1
+    assert len(kafka_client.messages) == 1
 
-    normal_msg = next(m for m in kafka_client.messages if m["headers"]["x-cs-dispatch-kind"] == "normal")
-    shared_msg = next(m for m in kafka_client.messages if m["headers"]["x-cs-dispatch-kind"] == "shared")
+    normal_msg = kafka_client.messages[0]
+    assert normal_msg["headers"]["x-cs-dispatch-kind"] == "normal"
     assert normal_msg["topic"] == "custom.orders.topic"
     assert normal_msg["key"] == trace_id
     assert json.loads(normal_msg["value"])["summary"] == {"order_id": 42}
-    assert shared_msg["headers"]["x-cs-target-service"] == "svc-shared"
-    assert shared_msg["headers"]["x-cs-target-step"] == "audit"
-    assert "x-cs-dispatch-id" in shared_msg["headers"]
 
     # Dispatches should now be KAFKA_PUBLISHED with partition & offset populated
     deliv_resp = (
@@ -420,13 +431,9 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
     ).json()["deliveries"]
     assert all(d["status"] == "KAFKA_PUBLISHED" for d in deliv_resp)
     deliv_by_svc = {d["recipient_service"]: d for d in deliv_resp}
-    assert deliv_by_svc["svc-a"]["kafka_partition"] == normal_msg["partition"]
-    assert deliv_by_svc["svc-a"]["kafka_offset"] == normal_msg["offset"]
-    assert deliv_by_svc["svc-b"]["kafka_partition"] == normal_msg["partition"]
-    assert deliv_by_svc["svc-b"]["kafka_offset"] == normal_msg["offset"]
-    assert deliv_by_svc["svc-shared"]["kafka_partition"] == shared_msg["partition"]
-    assert deliv_by_svc["svc-shared"]["kafka_offset"] == shared_msg["offset"]
-    assert deliv_by_svc["svc-shared"]["kafka_offset"] != deliv_by_svc["svc-a"]["kafka_offset"]
+    for svc in ("svc-a", "svc-b", "svc-c"):
+        assert deliv_by_svc[svc]["kafka_partition"] == normal_msg["partition"]
+        assert deliv_by_svc[svc]["kafka_offset"] == normal_msg["offset"]
 
     # Cross-service receipt forgery -> 403
     b_dispatch_id = next(d["dispatch_id"] for d in deliv_resp if d["recipient_service"] == "svc-b")
@@ -512,8 +519,8 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
     assert by_svc["svc-a"]["duration_ms"] == 37
     assert by_svc["svc-a"]["kafka_partition"] == normal_msg["partition"]
     assert by_svc["svc-a"]["kafka_offset"] == normal_msg["offset"]
-    assert by_svc["svc-shared"]["kafka_partition"] == shared_msg["partition"]
-    assert by_svc["svc-shared"]["kafka_offset"] == shared_msg["offset"]
+    assert by_svc["svc-c"]["kafka_partition"] == normal_msg["partition"]
+    assert by_svc["svc-c"]["kafka_offset"] == normal_msg["offset"]
     assert by_svc["svc-b"]["status"] == "FAILED"
     assert by_svc["svc-b"]["last_error"] == "downstream timeout"
 
@@ -526,7 +533,7 @@ async def test_kafka_outbox_shared_publish_rerun_and_microbatch_receipts(kafka_b
     ).json()
     assert stats["kafka_consumed_count"] == 1
     assert stats["kafka_failed_count"] == 1
-    assert stats["kafka_published_count"] == 1  # svc-shared still KAFKA_PUBLISHED
+    assert stats["kafka_published_count"] == 1  # svc-c still KAFKA_PUBLISHED
 
     # Targeted Rerun for svc-b -> publishes rerun message with target headers & deduplicates
     rerun1 = await client.post(
@@ -784,19 +791,10 @@ async def test_manual_topic_mode_event_type_validation_and_partitions(manual_kaf
     app, client, kafka_client, _ = manual_kafka_bundle
     await seed_service(app, "svc-et", administrator=False)
 
-    # 1. Pure queue event type succeeds without Kafka check
+    # 1. Plain event type (no kafka_topic / kafka_partitions) succeeds without Kafka check
     r_queue_only = await client.put(
         "/api/v1/admin/event-types/biz-m/queue.only",
-        json={
-            "shared_grants": [
-                {
-                    "recipient_service": "svc-et",
-                    "step": "pull",
-                    "delivery_mode": "queue",
-                    "queue": "q-et",
-                }
-            ]
-        },
+        json={"enabled": True},
     )
     assert r_queue_only.status_code == 200
 
@@ -810,22 +808,14 @@ async def test_manual_topic_mode_event_type_validation_and_partitions(manual_kaf
     assert "6 partition(s)" in r_missing_part.json()["detail"]
     assert (await client.get("/api/v1/admin/event-types/biz-m/order.paid")).status_code == 404
 
-    # 3. EventType with delivery_mode="kafka" rule when topic is missing -> 400 with default partitions (3)
-    r_missing_rule = await client.put(
+    # 3. EventType with explicit kafka_topic when topic is missing -> 400 with default partitions (3)
+    r_missing_topic = await client.put(
         "/api/v1/admin/event-types/biz-m/order.paid",
-        json={
-            "shared_grants": [
-                {
-                    "recipient_service": "svc-et",
-                    "step": "notify",
-                    "delivery_mode": "kafka",
-                }
-            ]
-        },
+        json={"kafka_topic": "cs.events.biz-m.order.paid"},
     )
-    assert r_missing_rule.status_code == 400
-    assert "cs.events.biz-m.order.paid" in r_missing_rule.json()["detail"]
-    assert "3 partition(s)" in r_missing_rule.json()["detail"]
+    assert r_missing_topic.status_code == 400
+    assert "cs.events.biz-m.order.paid" in r_missing_topic.json()["detail"]
+    assert "3 partition(s)" in r_missing_topic.json()["detail"]
 
     # 4. Pre-create topic with 3 partitions -> mismatch (6) returns 400 without expanding
     kafka_client.topics.add("cs.events.biz-m.order.paid")

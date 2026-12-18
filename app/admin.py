@@ -19,7 +19,6 @@ from app.core.crypto import encrypt_secret
 from app.core.db import create_db_engine, create_session_factory
 from app.core.delivery_config import (
     EventTypeConfig,
-    RecipientRule,
     delete_event_type,
     list_event_types,
     upsert_event_type,
@@ -98,8 +97,6 @@ def parser() -> argparse.ArgumentParser:
     upsert_et.add_argument("--kafka-partitions", type=int)
     upsert_et.add_argument("--artifact-retention-seconds", type=int)
     upsert_et.add_argument("--e2e-timeout-seconds", type=int)
-    upsert_et.add_argument("--default-services-json")
-    upsert_et.add_argument("--shared-grants-json")
 
     list_et = sub.add_parser("list-event-types")
     list_et.add_argument("--business", type=name)
@@ -134,8 +131,6 @@ def event_type_view(row: EventTypeConfigRecord) -> dict:
         "enabled": row.enabled,
         "kafka_topic": row.kafka_topic,
         "kafka_partitions": row.kafka_partitions,
-        "default_services": row.default_services or [],
-        "shared_grants": row.shared_grants or [],
         "artifact_retention_seconds": row.artifact_retention_seconds,
         "e2e_timeout_seconds": row.e2e_timeout_seconds,
     }
@@ -232,24 +227,12 @@ async def execute(session, args):
             stmt = stmt.where(EventSubscription.event_type == args.event_type)
         return [subscription_view(row) for row in await session.scalars(stmt)]
     if command == "upsert-event-type":
-        default_services = (
-            [RecipientRule.model_validate(item) for item in json.loads(args.default_services_json)]
-            if args.default_services_json
-            else []
-        )
-        shared_grants = (
-            [RecipientRule.model_validate(item) for item in json.loads(args.shared_grants_json)]
-            if args.shared_grants_json
-            else []
-        )
         cfg = EventTypeConfig(
             business_id=args.business,
             event_type=args.event_type,
             enabled=not args.disabled,
             kafka_topic=args.kafka_topic,
             kafka_partitions=args.kafka_partitions,
-            default_services=default_services,
-            shared_grants=shared_grants,
             artifact_retention_seconds=args.artifact_retention_seconds,
             e2e_timeout_seconds=args.e2e_timeout_seconds,
         )

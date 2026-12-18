@@ -632,18 +632,6 @@ class EventTypeConfigRecord(Base):
         nullable=True,
         comment="Kafka 共享 Topic 分区数覆盖值（1..128，未配置时回退全局 KAFKA_DEFAULT_PARTITIONS）",
     )
-    default_services: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON,
-        nullable=False,
-        default=list,
-        comment="默认派发规则列表（仅允许 Kafka 模式规则）",
-    )
-    shared_grants: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON,
-        nullable=False,
-        default=list,
-        comment="允许发射方按需附加的共享接收方规则列表",
-    )
     artifact_retention_seconds: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="产物保留时长覆盖值（秒）"
     )
@@ -797,7 +785,7 @@ class EventKafkaOutbox(Base):
         String(16),
         nullable=False,
         default="normal",
-        comment="投递类型（normal 共享广播 / rerun 单步定向补跑 / shared 按需共享）",
+        comment="投递类型（normal 共享广播 / rerun 单步定向补跑）",
     )
     target_service: Mapped[str | None] = mapped_column(
         ScopeName, nullable=True, comment="定向投递的目标接收服务身份"

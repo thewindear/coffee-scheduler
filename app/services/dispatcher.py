@@ -21,14 +21,13 @@ from app.core.delivery_config import (
     is_subscription_target_queue,
     list_event_queues,
     resolve_event_emission,
-    validate_recipients,
 )
 from app.core.logging import log_event
 from app.core.metrics import TASKS_ACKED, TASKS_NACKED, TASKS_PULLED, TASKS_SUBMITTED
 from app.core.redis_client import RedisLuaManager
 from app.core.subscriptions import (
     get_subscription_queue,
-    snapshot_recipient_deliveries,
+    snapshot_recipients,
 )
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms, uuid7
 from app.models.tables import (
@@ -290,8 +289,6 @@ class TaskDispatcher:
         identity.require("submit", business_id, queue)
         if await is_subscription_target_queue(
             session, queue, cache=cache, session_factory=self.session_factory
-        ) or await get_subscription_queue(
-            queue, cache=cache, session=session, session_factory=self.session_factory
         ):
             raise forbidden()
         return queue, business_id
@@ -566,7 +563,6 @@ class TaskDispatcher:
         summary: dict[str, Any],
         artifacts: list[dict[str, Any]],
         extra: dict[str, Any],
-        recipient_services: list[str] | None,
         business_request_id: str | None,
         idempotency_key: str | None,
         trace_id: str,
@@ -576,10 +572,9 @@ class TaskDispatcher:
         now_ms: int,
         receipt_hash: str,
     ) -> tuple[str, int]:
-        recipient_deliveries = await snapshot_recipient_deliveries(
-            session, business_id, event_type, recipient_services, cache=self.metadata_cache
+        recipients = await snapshot_recipients(
+            session, business_id, event_type, cache=self.metadata_cache
         )
-        recipients = [rule for rule, _ in recipient_deliveries]
         cfg = await get_event_type(session, business_id, event_type, cache=self.metadata_cache)
         retention = cfg.artifact_retention_seconds if cfg else None
         resolved_topic = (
@@ -610,7 +605,7 @@ class TaskDispatcher:
             )
         )
         normal_kafka_outbox_added = False
-        for rule, is_shared_only in recipient_deliveries:
+        for rule in recipients:
             dedup = hashlib.sha256(
                 json.dumps([event_id, rule.recipient_service, rule.step]).encode()
             ).hexdigest()
@@ -638,23 +633,7 @@ class TaskDispatcher:
                         emitted_at_ms=now_ms,
                     )
                 )
-                if is_shared_only:
-                    session.add(
-                        EventKafkaOutbox(
-                            outbox_id=uuid7(now_ms),
-                            event_id=event_id,
-                            trace_id=trace_id,
-                            business_id=business_id,
-                            event_type=event_type,
-                            topic=resolved_topic,
-                            dispatch_kind="shared",
-                            target_service=rule.recipient_service,
-                            target_step=rule.step,
-                            target_dispatch_id=disp_id,
-                            status="PENDING",
-                        )
-                    )
-                elif not normal_kafka_outbox_added:
+                if not normal_kafka_outbox_added:
                     session.add(
                         EventKafkaOutbox(
                             outbox_id=uuid7(now_ms),
@@ -726,7 +705,7 @@ class TaskDispatcher:
             session = await session_ctx.__aenter__() if session_ctx is not None else None
             for item in items:
                 business_id = item.business_id or identity.business_id
-                cfg = await resolve_event_emission(
+                await resolve_event_emission(
                     session,
                     identity,
                     business_id,
@@ -734,7 +713,6 @@ class TaskDispatcher:
                     cache=self.metadata_cache,
                     session_factory=self.session_factory,
                 )
-                validate_recipients(cfg, item.recipient_services)
                 ev_depth = item.depth if item.depth is not None else 0
                 if ev_depth > self.settings.max_event_depth:
                     raise HTTPException(
@@ -840,7 +818,6 @@ class TaskDispatcher:
                         summary=req_item.summary,
                         artifacts=p["artifacts"],
                         extra=req_item.extra,
-                        recipient_services=req_item.recipient_services,
                         business_request_id=req_item.business_request_id,
                         idempotency_key=req_item.idempotency_key,
                         trace_id=ev_trace_id,
@@ -1422,7 +1399,7 @@ class TaskDispatcher:
                 )
                 if emit_cfg is not None:
                     ev_biz = emit_cfg.business_id or row.business_id or identity.business_id
-                    cfg = await resolve_event_emission(
+                    await resolve_event_emission(
                         session,
                         identity,
                         ev_biz,
@@ -1430,7 +1407,6 @@ class TaskDispatcher:
                         cache=self.metadata_cache,
                         session_factory=self.session_factory,
                     )
-                    validate_recipients(cfg, emit_cfg.recipient_services)
                     emitted_event_id = uuid7(now_ms)
                     emitted_trace_id = row.trace_id or task_id
                     ev_artifacts = [a.model_dump() for a in emit_cfg.artifacts]
@@ -1447,7 +1423,6 @@ class TaskDispatcher:
                         summary=emit_cfg.summary,
                         artifacts=ev_artifacts,
                         extra=emit_cfg.extra,
-                        recipient_services=emit_cfg.recipient_services,
                         business_request_id=emit_cfg.business_request_id,
                         idempotency_key=None,
                         trace_id=emitted_trace_id,
@@ -1517,7 +1492,6 @@ class TaskDispatcher:
                             summary=auto_summary,
                             artifacts=artifacts,
                             extra=req.extra,
-                            recipient_services=None,
                             business_request_id=req.business_request_id,
                             idempotency_key=None,
                             trace_id=emitted_trace_id,
@@ -2084,11 +2058,6 @@ class TaskDispatcher:
     async def _resolve_queue_type(self, queue: str) -> QueueType:
         is_event = await is_subscription_target_queue(
             None, queue, cache=self.metadata_cache, session_factory=self.session_factory
-        ) or (
-            await get_subscription_queue(
-                queue, cache=self.metadata_cache, session_factory=self.session_factory
-            )
-            is not None
         )
         return "event" if is_event else "task"
 

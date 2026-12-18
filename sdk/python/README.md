@@ -1,7 +1,7 @@
 # Coffee Scheduler Worker SDK
 
 Build the independent wheel from the repository root with `uv build --wheel sdk/python`.
-Install the resulting `coffee_scheduler_worker-0.1.1-py3-none-any.whl` in the Worker
+Install the resulting `coffee_scheduler_worker-0.2.0-py3-none-any.whl` in the Worker
 environment. The package uses the public JSON API and depends on HTTPX.
 
 ## Model
@@ -115,7 +115,7 @@ What a handler returns decides what the ACK carries:
 | `EmitEvent(...)` | Complete the task and emit the event |
 | `{"receipt": {...}, "emit_event": EmitEvent(...) or {...}}` | Both (either key optional) |
 
-`EmitEvent` accepts `event_type`, `summary`, `artifacts`, `extra`, `recipient_services`,
+`EmitEvent` accepts `event_type`, `summary`, `artifacts`, `extra`,
 `business_id` and `business_request_id`. The scheduler inherits `trace_id` and depth
 from the acknowledged task and enforces `MAX_EVENT_DEPTH`. If it rejects the event with
 HTTP 422, the Worker NACKs the task as non-retryable with `EMIT_EVENT_REJECTED`. A dict

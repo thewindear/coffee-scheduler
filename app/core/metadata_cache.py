@@ -87,7 +87,6 @@ class MetadataCache:
         self._stores: dict[str, _TTLStore] = {
             "credentials": _TTLStore(self.max_entries),
             "event_types": _TTLStore(self.max_entries),
-            "processing_queues": _TTLStore(16),
             "subscription_queues": _TTLStore(self.max_entries),
             "subscriptions": _TTLStore(self.max_entries),
             "queue_bindings": _TTLStore(self.max_entries),
@@ -175,12 +174,6 @@ class MetadataCache:
     ) -> Any:
         return await self.get_or_load("event_types", (business_id, event_type), loader)
 
-    async def get_processing_queues(
-        self, loader: Callable[[], Awaitable[frozenset[str]]]
-    ) -> frozenset[str]:
-        res = await self.get_or_load("processing_queues", "all", loader)
-        return res if res is not None else frozenset()
-
     async def get_subscription_queue(
         self, queue: str, loader: Callable[[], Awaitable[tuple[str, str] | None]]
     ) -> tuple[str, str] | None:
@@ -207,7 +200,6 @@ class MetadataCache:
 
     def invalidate_event_type(self, business_id: str, event_type: str) -> None:
         self._bump_key("event_types", (business_id, event_type))
-        self._bump_key("processing_queues", "all")
 
     def invalidate_subscription(self, business_id: str, event_type: str) -> None:
         self._bump_key("subscriptions", (business_id, event_type))

@@ -13,7 +13,7 @@ from app.api.deps import (
     get_session_factory,
 )
 from app.core.access import Identity, forbidden
-from app.core.delivery_config import RecipientRule, list_event_queues
+from app.core.delivery_config import list_event_queues
 from app.core.metadata_cache import MetadataCache
 from app.models.tables import (
     CronJob,
@@ -296,23 +296,6 @@ async def _resolve_delivery_modes_map(
         key = (sub.business_id, sub.event_type)
         if key in modes_by_pair:
             modes_by_pair[key].add(sub.delivery_mode)
-
-    et_rows = (
-        await session.scalars(
-            select(EventTypeConfigRecord).where(
-                EventTypeConfigRecord.business_id.in_(biz_set),
-                EventTypeConfigRecord.event_type.in_(evt_set),
-            )
-        )
-    ).all()
-    for et in et_rows:
-        key = (et.business_id, et.event_type)
-        if key not in modes_by_pair:
-            continue
-        for raw_rule in et.default_services or []:
-            rule = RecipientRule.model_validate(raw_rule)
-            if rule.enabled:
-                modes_by_pair[key].add(rule.delivery_mode)
 
     return {k: sorted(v) for k, v in modes_by_pair.items()}
 

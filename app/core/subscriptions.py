@@ -1,5 +1,6 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -7,11 +8,8 @@ from app.core.access import Grant, insert_once, set_grant
 from app.core.config import Settings
 from app.core.crypto import encrypt_secret
 from app.core.delivery_config import (
-    RecipientRule,
-    configured_recipients,
     default_kafka_topic,
     get_event_type,
-    subscription_queue_allowed,
 )
 from app.models.tables import (
     EventSubscription,
@@ -25,6 +23,20 @@ from app.services.webhook_publisher import validate_webhook_url
 if TYPE_CHECKING:
     from app.core.metadata_cache import MetadataCache
     from app.services.kafka_publisher import KafkaClientProtocol
+
+
+class SubscriptionRule(BaseModel):
+    recipient_service: str = Field(..., min_length=1, max_length=64)
+    step: str = Field(..., min_length=1, max_length=64)
+    delivery_mode: Literal["queue", "kafka", "webhook"] = "queue"
+    queue: str | None = Field(default=None, min_length=1, max_length=64)
+    kafka_group_id: str | None = Field(default=None, min_length=1, max_length=128)
+    webhook_url: str | None = Field(default=None, min_length=1, max_length=1024)
+    webhook_secret_encrypted: str | None = None
+    webhook_headers: dict[str, Any] | None = None
+    webhook_timeout_seconds: int | None = Field(default=None, ge=1, le=60)
+    webhook_max_retries: int | None = Field(default=None, ge=0, le=20)
+    enabled: bool = True
 
 
 async def get_subscription_queue(
@@ -55,8 +67,8 @@ async def get_enabled_subscriptions(
     cache: "MetadataCache | None" = None,
     session: AsyncSession | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
-) -> tuple[RecipientRule, ...]:
-    async def _load() -> tuple[RecipientRule, ...]:
+) -> tuple[SubscriptionRule, ...]:
+    async def _load() -> tuple[SubscriptionRule, ...]:
         stmt = select(EventSubscription).where(
             EventSubscription.business_id == business_id,
             EventSubscription.event_type == event_type,
@@ -69,7 +81,7 @@ async def get_enabled_subscriptions(
             async with session_factory() as new_session:
                 rows = (await new_session.scalars(stmt)).all()
         return tuple(
-            RecipientRule(
+            SubscriptionRule(
                 recipient_service=r.recipient_service,
                 step=r.step,
                 delivery_mode=r.delivery_mode,
@@ -174,8 +186,6 @@ async def open_subscription(
             raise ValueError(
                 f"Direct self-loop: queue '{queue}' already emits '{event_type}' as its default event"
             )
-        if not await subscription_queue_allowed(session, queue, business_id, recipient_service):
-            raise ValueError("Queue is assigned to another route")
         await insert_once(
             session,
             SubscriptionQueue,
@@ -298,38 +308,11 @@ async def snapshot_recipients(
     session: AsyncSession,
     business_id: str,
     event_type: str,
-    requested: list[str] | None,
     *,
     cache: "MetadataCache | None" = None,
-) -> list[RecipientRule]:
-    cfg = await get_event_type(session, business_id, event_type, cache=cache)
-    rules = {
-        (r.recipient_service, r.step): r for r in configured_recipients(cfg, requested)
-    }
-    enabled_subs = await get_enabled_subscriptions(
-        business_id, event_type, cache=cache, session=session
+) -> list[SubscriptionRule]:
+    return list(
+        await get_enabled_subscriptions(
+            business_id, event_type, cache=cache, session=session
+        )
     )
-    for sub in enabled_subs:
-        rules[(sub.recipient_service, sub.step)] = sub
-    return list(rules.values())
-
-
-async def snapshot_recipient_deliveries(
-    session: AsyncSession,
-    business_id: str,
-    event_type: str,
-    requested: list[str] | None,
-    *,
-    cache: "MetadataCache | None" = None,
-) -> list[tuple[RecipientRule, bool]]:
-    """Return (rule, is_shared_only) pairs for event emission."""
-    cfg = await get_event_type(session, business_id, event_type, cache=cache)
-    rules: dict[tuple[str, str], tuple[RecipientRule, bool]] = {
-        (r.recipient_service, r.step): (r, True) for r in configured_recipients(cfg, requested)
-    }
-    enabled_subs = await get_enabled_subscriptions(
-        business_id, event_type, cache=cache, session=session
-    )
-    for sub in enabled_subs:
-        rules[(sub.recipient_service, sub.step)] = (sub, False)
-    return list(rules.values())

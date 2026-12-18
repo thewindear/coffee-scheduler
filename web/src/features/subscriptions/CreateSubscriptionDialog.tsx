@@ -19,6 +19,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 import { useKnownBusinessIds } from '@/hooks/useKnownBusinessIds'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 
 interface CreateSubscriptionDialogProps {
@@ -26,6 +27,7 @@ interface CreateSubscriptionDialogProps {
   onOpenChange: (open: boolean) => void
   initialBusinessId?: string
   initialEventType?: string
+  lockEventContext?: boolean
 }
 
 export function CreateSubscriptionDialog({
@@ -33,6 +35,7 @@ export function CreateSubscriptionDialog({
   onOpenChange,
   initialBusinessId,
   initialEventType,
+  lockEventContext = false,
 }: CreateSubscriptionDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -65,7 +68,7 @@ export function CreateSubscriptionDialog({
     queryFn: () => listAdminQueues(),
     enabled: open && deliveryMode === 'queue',
   })
-  const knownBusinessIds = useKnownBusinessIds(open)
+  const knownBusinessIds = useKnownBusinessIds(open && !lockEventContext)
 
   useEffect(() => {
     if (!open) return
@@ -88,6 +91,8 @@ export function CreateSubscriptionDialog({
     mutationFn: (body: SubscriptionCreateRequest) => createSubscription(body),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['subscriptions'] })
+      void queryClient.invalidateQueries({ queryKey: ['event-types'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
       toast.success(t('subscriptions.toast.created'))
       onOpenChange(false)
     },
@@ -230,6 +235,8 @@ export function CreateSubscriptionDialog({
                   setEventType('')
                 }}
                 placeholder={t('subscriptions.dialog.businessIdPlaceholder')}
+                disabled={lockEventContext}
+                className={cn(lockEventContext && 'bg-muted')}
               />
               <datalist id="sub-business-id-suggestions">
                 {knownBusinessIds.map((biz) => (
@@ -240,25 +247,36 @@ export function CreateSubscriptionDialog({
 
             <div className="space-y-1.5">
               <Label htmlFor="sub-event-type">{t('subscriptions.dialog.eventType')}</Label>
-              <select
-                id="sub-event-type"
-                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-                required
-                value={eventType}
-                disabled={!types.data}
-                onChange={(e) => setEventType(e.target.value)}
-              >
-                <option value="">{t('subscriptions.dialog.eventTypePlaceholder')}</option>
-                {types.data
-                  ?.filter((cfg) => cfg.enabled)
-                  .map((cfg) => (
-                    <option key={cfg.event_type} value={cfg.event_type}>
-                      {cfg.event_type}
-                    </option>
-                  ))}
-              </select>
-              {types.isError && (
-                <p role="alert">{extractApiDetail(types.error, t('errors.unknown'))}</p>
+              {lockEventContext ? (
+                <Input
+                  id="sub-event-type"
+                  value={eventType}
+                  disabled
+                  className="bg-muted"
+                />
+              ) : (
+                <>
+                  <select
+                    id="sub-event-type"
+                    className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                    required
+                    value={eventType}
+                    disabled={!types.data}
+                    onChange={(e) => setEventType(e.target.value)}
+                  >
+                    <option value="">{t('subscriptions.dialog.eventTypePlaceholder')}</option>
+                    {types.data
+                      ?.filter((cfg) => cfg.enabled)
+                      .map((cfg) => (
+                        <option key={cfg.event_type} value={cfg.event_type}>
+                          {cfg.event_type}
+                        </option>
+                      ))}
+                  </select>
+                  {types.isError && (
+                    <p role="alert">{extractApiDetail(types.error, t('errors.unknown'))}</p>
+                  )}
+                </>
               )}
             </div>
           </div>

@@ -1,14 +1,19 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertCircle, Plus } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
-  type RecipientRule,
   type EventTypeConfigResponse,
   type EventTypeUpsertRequest,
   upsertEventType,
 } from '@/api/event-types'
+import {
+  type SubscriptionResponse,
+  listSubscriptions,
+  updateSubscriptionEnabled,
+} from '@/api/subscriptions'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -24,12 +29,17 @@ import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
 import { useKnownBusinessIds } from '@/hooks/useKnownBusinessIds'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
-import { RecipientRulesEditor } from './RecipientRulesEditor'
 
 interface EventTypeDrawerProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   editingConfig: EventTypeConfigResponse | null
+  onAddSubscription?: (target: { business_id: string; event_type: string }) => void
+  suppressOutsideDismiss?: boolean
+}
+
+function subscriptionRowKey(sub: SubscriptionResponse): string {
+  return `${sub.recipient_service}\u0000${sub.step}`
 }
 
 function parseOptionalPositiveInt(raw: string): { valid: boolean; value: number | null } {
@@ -42,18 +52,13 @@ function parseOptionalPositiveInt(raw: string): { valid: boolean; value: number 
   return { valid: true, value: parsed }
 }
 
-function normalizeRulesForSubmit(rules: RecipientRule[]): RecipientRule[] {
-  return rules.map((r) => ({
-    recipient_service: r.recipient_service.trim(),
-    step: r.step.trim(),
-    delivery_mode: r.delivery_mode ?? 'queue',
-    queue: r.delivery_mode === 'kafka' ? null : (r.queue ?? '').trim(),
-    kafka_group_id: r.delivery_mode === 'kafka' ? (r.kafka_group_id?.trim() || null) : null,
-    enabled: Boolean(r.enabled),
-  }))
-}
-
-export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventTypeDrawerProps) {
+export function EventTypeDrawer({
+  open,
+  onOpenChange,
+  editingConfig,
+  onAddSubscription,
+  suppressOutsideDismiss = false,
+}: EventTypeDrawerProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const identity = useAuthStore((s) => s.identity)
@@ -69,12 +74,56 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
   const [kafkaPartitions, setKafkaPartitions] = useState('')
   const [retentionSeconds, setRetentionSeconds] = useState('')
   const [e2eTimeoutSeconds, setE2eTimeoutSeconds] = useState('')
-  const [defaultServices, setDefaultServices] = useState<RecipientRule[]>([])
-  const [sharedGrants, setSharedGrants] = useState<RecipientRule[]>([])
-  const [defaultJsonValid, setDefaultJsonValid] = useState(true)
-  const [sharedJsonValid, setSharedJsonValid] = useState(true)
-  const [resetVersion, setResetVersion] = useState(0)
   const [formError, setFormError] = useState<string | null>(null)
+  const [togglingKey, setTogglingKey] = useState<string | null>(null)
+
+  const subscriptionsQuery = useQuery({
+    queryKey: [
+      'subscriptions',
+      {
+        business_id: editingConfig?.business_id ?? '',
+        event_type: editingConfig?.event_type ?? '',
+      },
+    ],
+    queryFn: () =>
+      listSubscriptions({
+        business_id: editingConfig!.business_id,
+        event_type: editingConfig!.event_type,
+      }),
+    enabled: open && isEditing && Boolean(editingConfig),
+  })
+
+  const toggleSubscriptionMutation = useMutation({
+    mutationFn: ({ sub, nextEnabled }: { sub: SubscriptionResponse; nextEnabled: boolean }) =>
+      updateSubscriptionEnabled(sub.business_id, sub.event_type, sub.recipient_service, sub.step, {
+        enabled: nextEnabled,
+      }),
+    onMutate: ({ sub }) => {
+      setTogglingKey(subscriptionRowKey(sub))
+    },
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] })
+      void queryClient.invalidateQueries({ queryKey: ['event-types'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      toast.success(
+        updated.enabled
+          ? t('eventTypes.subscriptions.toggledOn', {
+              service: updated.recipient_service,
+              step: updated.step,
+            })
+          : t('eventTypes.subscriptions.toggledOff', {
+              service: updated.recipient_service,
+              step: updated.step,
+            }),
+      )
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('errors.unknown')))
+    },
+    onSettled: () => {
+      setTogglingKey(null)
+    },
+  })
 
   useEffect(() => {
     if (!open) return
@@ -97,8 +146,6 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
           ? String(editingConfig.e2e_timeout_seconds)
           : '',
       )
-      setDefaultServices(editingConfig.default_services ?? [])
-      setSharedGrants(editingConfig.shared_grants ?? [])
     } else {
       setBusinessId('')
       setEventType('')
@@ -107,12 +154,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       setKafkaPartitions('')
       setRetentionSeconds('')
       setE2eTimeoutSeconds('')
-      setDefaultServices([])
-      setSharedGrants([])
     }
-    setDefaultJsonValid(true)
-    setSharedJsonValid(true)
-    setResetVersion((v) => v + 1)
   }, [open, editingConfig])
 
   const upsertMutation = useMutation({
@@ -182,46 +224,6 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
       return
     }
 
-    if (!defaultJsonValid || !sharedJsonValid) {
-      setFormError(t('eventTypes.validation.invalidJsonArray'))
-      return
-    }
-
-    const normalizedDefaults = normalizeRulesForSubmit(defaultServices)
-    const normalizedShared = normalizeRulesForSubmit(sharedGrants)
-
-    if (normalizedDefaults.length > 0) {
-      setFormError(t('eventTypes.validation.defaultHttpForbidden'))
-      return
-    }
-
-    const seen = new Set<string>()
-    for (const rule of [...normalizedDefaults, ...normalizedShared]) {
-      const needsQueue = (rule.delivery_mode ?? 'queue') === 'queue'
-      if (
-        !rule.recipient_service ||
-        !rule.step ||
-        (needsQueue && !rule.queue) ||
-        rule.recipient_service.length > 64 ||
-        rule.step.length > 64 ||
-        (rule.queue && rule.queue.length > 64)
-      ) {
-        setFormError(t('eventTypes.validation.ruleFieldsRequired'))
-        return
-      }
-      const key = `${rule.recipient_service}\u0000${rule.step}`
-      if (seen.has(key)) {
-        setFormError(
-          t('eventTypes.validation.duplicateRecipientStep', {
-            service: rule.recipient_service,
-            step: rule.step,
-          }),
-        )
-        return
-      }
-      seen.add(key)
-    }
-
     upsertMutation.mutate({
       biz,
       type,
@@ -229,8 +231,6 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
         enabled,
         kafka_topic: kafkaTopic.trim() ? kafkaTopic.trim() : null,
         kafka_partitions: partitions.value,
-        default_services: normalizedDefaults,
-        shared_grants: normalizedShared,
         artifact_retention_seconds: retention.value,
         e2e_timeout_seconds: timeout.value,
       },
@@ -246,7 +246,15 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="sm:max-w-3xl">
+      <SheetContent
+        className="sm:max-w-3xl"
+        onInteractOutside={(e) => {
+          if (suppressOutsideDismiss) e.preventDefault()
+        }}
+        onEscapeKeyDown={(e) => {
+          if (suppressOutsideDismiss) e.preventDefault()
+        }}
+      >
         <SheetHeader>
           <SheetTitle>{isEditing ? t('eventTypes.edit') : t('eventTypes.create')}</SheetTitle>
           <SheetDescription>{t('eventTypes.subtitle')}</SheetDescription>
@@ -359,24 +367,105 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
               </div>
             </div>
 
-            <RecipientRulesEditor
-              label={t('eventTypes.form.defaultServices')}
-              hint={t('eventTypes.form.defaultServicesHint')}
-              allowHttp={false}
-              rules={defaultServices}
-              resetVersion={resetVersion}
-              onChange={setDefaultServices}
-              onJsonValidityChange={setDefaultJsonValid}
-            />
+            {isEditing && editingConfig && (
+              <div className="space-y-3 rounded-lg border p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-medium">{t('eventTypes.subscriptions.title')}</h3>
+                    {subscriptionsQuery.data && (
+                      <Badge variant="secondary" className="tabular-nums text-[11px]">
+                        {subscriptionsQuery.data.length}
+                      </Badge>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      onAddSubscription?.({
+                        business_id: editingConfig.business_id,
+                        event_type: editingConfig.event_type,
+                      })
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{t('eventTypes.subscriptions.addAction')}</span>
+                  </Button>
+                </div>
 
-            <RecipientRulesEditor
-              label={t('eventTypes.form.sharedGrants')}
-              allowHttp={true}
-              rules={sharedGrants}
-              resetVersion={resetVersion}
-              onChange={setSharedGrants}
-              onJsonValidityChange={setSharedJsonValid}
-            />
+                {subscriptionsQuery.isLoading ? (
+                  <p className="text-xs text-muted-foreground">{t('common.loading')}</p>
+                ) : subscriptionsQuery.isError ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                    <span>{t('eventTypes.subscriptions.errorBanner')}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void subscriptionsQuery.refetch()}
+                    >
+                      {t('eventTypes.retry')}
+                    </Button>
+                  </div>
+                ) : subscriptionsQuery.data && subscriptionsQuery.data.length === 0 ? (
+                  <div className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+                    {t('eventTypes.subscriptions.empty')}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {subscriptionsQuery.data?.map((sub) => {
+                      const rowKey = subscriptionRowKey(sub)
+                      const busy = togglingKey === rowKey
+                      const modeLabel =
+                        sub.delivery_mode === 'kafka'
+                          ? t('queues.form.deliveryModeKafka')
+                          : sub.delivery_mode === 'webhook'
+                            ? t('queues.form.deliveryModeWebhook')
+                            : t('queues.form.deliveryModeQueue')
+                      const targetSummary =
+                        sub.delivery_mode === 'kafka'
+                          ? sub.kafka_group_id || '-'
+                          : sub.delivery_mode === 'webhook'
+                            ? sub.webhook_url || '-'
+                            : sub.queue || '-'
+                      return (
+                        <div
+                          key={rowKey}
+                          className="flex items-center justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-medium">{sub.recipient_service}</span>
+                              <span className="font-mono text-xs text-muted-foreground">
+                                / {sub.step}
+                              </span>
+                              <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                                {modeLabel}
+                              </Badge>
+                            </div>
+                            <p
+                              className="truncate font-mono text-[11px] text-muted-foreground"
+                              title={targetSummary}
+                            >
+                              {targetSummary}
+                            </p>
+                          </div>
+                          <Switch
+                            checked={sub.enabled}
+                            disabled={busy}
+                            aria-label={`${sub.recipient_service}:${sub.step}`}
+                            onCheckedChange={(checked) =>
+                              toggleSubscriptionMutation.mutate({ sub, nextEnabled: checked })
+                            }
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {formError && (
               <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -397,7 +486,7 @@ export function EventTypeDrawer({ open, onOpenChange, editingConfig }: EventType
             </Button>
             <Button
               type="submit"
-              disabled={upsertMutation.isPending || !defaultJsonValid || !sharedJsonValid}
+              disabled={upsertMutation.isPending}
             >
               {upsertMutation.isPending ? t('common.loading') : t('common.save')}
             </Button>

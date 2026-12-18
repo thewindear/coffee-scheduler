@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.access import Grant, issue_credential, set_grant
 from app.core.config import Settings
-from app.core.delivery_config import EventTypeConfig, RecipientRule, upsert_event_type
+from app.core.delivery_config import EventTypeConfig, upsert_event_type
 from app.core.subscriptions import open_subscription
 from app.main import create_app
 from app.models.tables import (
@@ -85,11 +85,6 @@ async def access_app(tmp_path):
                 EventTypeConfig(
                     event_type=DOC_TYPE,
                     business_id=BUSINESS,
-                    shared_grants=[
-                        RecipientRule(
-                            recipient_service="archive", step="archive", queue=ARCHIVE
-                        )
-                    ],
                 ),
             )
         yield app

@@ -51,7 +51,7 @@ Coffee Scheduler 将**任务执行调度（Task）**与**业务结果传播（Ev
 |---|---|---|
 | **Task（`task_records`）** | 统一的可执行任务单元，共享同一套生命周期（`enqueue -> pull -> heartbeat -> ack/nack`、重试、DLQ、租约代次）。携带血缘字段 `trace_id`、`trigger_event_id`、`depth`、`step`、`recipient_service` | 1. 业务通过 `POST /api/v1/tasks` 直接向指定 `queue` 提交<br/>2. 调度器在收到事件后按订阅自动派发到下游 `target_queue` |
 | **Event（`event_records`）** | 不可变的业务产出事件，记录 `event_id`、`event_type`、`business_id`、`trace_id`、`parent_event_id`、`source_task_id`、`depth`、`summary`、`artifacts`、`extra` 与 `idempotency_key` | 1. **自驱直接上报**：`POST /api/v1/events` 或 `POST /api/v1/events/batch`（单次最多 500 条）<br/>2. **任务 ACK 顺带发射**：`POST /api/v1/tasks/{task_id}/ack` 携带可选 `emit_event` |
-| **EventTypeConfig（`event_type_configs`）** | 以 `(business_id, event_type)` 为主键配置事件策略（`enabled`、`artifact_retention_seconds`、`e2e_timeout_seconds`、`default_services`、`shared_grants`），**不强制绑定队列** | 通过 `/api/v1/admin/event-types` 或 `python -m app.admin upsert-event-type` 热更新 |
+| **EventTypeConfig（`event_type_configs`）** | 以 `(business_id, event_type)` 为主键配置事件策略（`enabled`、`kafka_topic`、`kafka_partitions`、`artifact_retention_seconds`、`e2e_timeout_seconds`），**不强制绑定队列** | 通过 `/api/v1/admin/event-types` 或 `python -m app.admin upsert-event-type` 热更新 |
 | **EventSubscription（`event_subscriptions`）** | 定义 `(business_id, event_type, recipient_service, step)` 的下游路由，派发到目标队列 `target_queue` | 通过 `/api/v1/admin/subscriptions` 或 `python -m app.admin open-subscription` 热更新 |
 
 > [!TIP]

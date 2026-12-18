@@ -11,7 +11,6 @@ export interface EventEmitRequest {
   summary?: Record<string, unknown>
   artifacts?: Array<Omit<ArtifactRef, 'meta'> & { meta?: ArtifactRef['meta'] }>
   extra?: Record<string, unknown>
-  recipient_services?: string[]
 }
 
 export interface EventEmitResponse {

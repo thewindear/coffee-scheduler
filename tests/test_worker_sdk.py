@@ -115,9 +115,10 @@ def test_resolve_result_contract():
         "artifacts": [],
         "extra": {},
     }
-    assert EmitEvent("x", recipient_services=[]).to_payload()["recipient_services"] == []
+    with pytest.raises(ValueError, match="Unknown emit_event fields"):
+        EmitEvent.from_value({"event_type": "x", "recipient_services": ["svc"]})
     assert EventEmitItem(
-        "x", idempotency_key="k", producer_id="p", recipient_services=["svc"]
+        "x", idempotency_key="k", producer_id="p"
     ).to_payload() == {
         "event_type": "x",
         "producer_id": "p",
@@ -125,8 +126,9 @@ def test_resolve_result_contract():
         "summary": {},
         "artifacts": [],
         "extra": {},
-        "recipient_services": ["svc"],
     }
+    with pytest.raises(ValueError, match="Unknown event fields"):
+        EventEmitItem.from_value({"event_type": "x", "recipient_services": ["svc"]})
     assert not hasattr(Task, "task_kind") and "task_kind" not in Task.__dataclass_fields__
 
 

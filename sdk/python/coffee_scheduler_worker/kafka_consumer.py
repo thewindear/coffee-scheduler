@@ -104,7 +104,7 @@ def should_process_message(
 ) -> bool:
     """Return True if this subscription (service_name, step) should handle the message."""
     kind = headers.get("x-cs-dispatch-kind", "normal")
-    if kind in ("rerun", "shared"):
+    if kind == "rerun":
         return (
             headers.get("x-cs-target-service") == service_name
             and headers.get("x-cs-target-step") == step
@@ -181,7 +181,6 @@ class EventContext:
         business_request_id: str | None = None,
         idempotency_key: str | None = None,
         producer_id: str | None = None,
-        recipient_services: list[str] | None = None,
     ) -> EventEmitResult:
         """Emit a downstream event inheriting trace_id, parent_event_id, and depth + 1."""
         if self._client is None:
@@ -195,7 +194,6 @@ class EventContext:
             business_request_id=business_request_id,
             idempotency_key=idempotency_key,
             producer_id=producer_id,
-            recipient_services=recipient_services,
             trace_id=self.trace_id,
             parent_event_id=self.event_id,
             depth=self.depth + 1,

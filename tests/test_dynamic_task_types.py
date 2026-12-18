@@ -1,5 +1,3 @@
-import json
-
 from sqlalchemy import delete
 
 from app.admin import execute, parser
@@ -122,8 +120,8 @@ async def test_dynamic_event_type_validation_conflicts_and_delete_protection(app
     _, admin_headers = await seed_service(app, "ops-admin", administrator=True)
     await seed_service(app, "etl-svc")
 
-    # Reject rules inside default_services (use subscriptions instead)
-    bad_http = await client.put(
+    # Reject removed inline routing fields (extra="forbid" -> 422)
+    bad_default = await client.put(
         "/api/v1/admin/event-types/biz-val/order.sync",
         headers=admin_headers,
         json={
@@ -136,7 +134,22 @@ async def test_dynamic_event_type_validation_conflicts_and_delete_protection(app
             ],
         },
     )
-    assert bad_http.status_code == 400
+    assert bad_default.status_code == 422
+
+    bad_shared = await client.put(
+        "/api/v1/admin/event-types/biz-val/order.sync",
+        headers=admin_headers,
+        json={
+            "shared_grants": [
+                {
+                    "recipient_service": "etl-svc",
+                    "step": "etl",
+                    "queue": "proc.orders",
+                }
+            ],
+        },
+    )
+    assert bad_shared.status_code == 422
 
     # Create valid config and bind a subscription on queue proc.orders
     ok = await client.put(
@@ -145,6 +158,8 @@ async def test_dynamic_event_type_validation_conflicts_and_delete_protection(app
         json={"enabled": True},
     )
     assert ok.status_code == 200
+    assert "default_services" not in ok.json()
+    assert "shared_grants" not in ok.json()
     async with app.state.session_factory.begin() as session:
         await open_subscription(
             session, "biz-val", "order.sync", "etl-svc", "etl", "proc.orders"
@@ -192,23 +207,14 @@ async def test_admin_cli_event_type_commands(app_bundle):
                     "doc.parse",
                     "--artifact-retention-seconds",
                     "7200",
-                    "--shared-grants-json",
-                    json.dumps(
-                        [
-                            {
-                                "recipient_service": "archive",
-                                "step": "archive",
-                                "queue": "proc.archive",
-                            }
-                        ]
-                    ),
                 ]
             ),
         )
         assert created["business_id"] == "biz-cli"
         assert created["enabled"] is True
         assert created["artifact_retention_seconds"] == 7200
-        assert len(created["shared_grants"]) == 1
+        assert "default_services" not in created
+        assert "shared_grants" not in created
 
         listed = await execute(
             session,

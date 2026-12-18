@@ -88,7 +88,6 @@ class EmitEventPayload(BaseModel):
     summary: dict[str, Any] = Field(default_factory=dict)
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)
-    recipient_services: list[str] | None = Field(default=None)
 
 
 class TaskAckRequest(BaseModel):

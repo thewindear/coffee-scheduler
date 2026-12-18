@@ -25,7 +25,7 @@ The `web/` directory provides a built-in management console built with `React 19
 | `/queues` | **Queue Management** | View registered and **unmanaged active queues** (Ready / Running / DLQ / Workers); admins can register/adopt queues, set `default_max_retries` and `default_lease_seconds`, pause/resume consumption, and safely delete (`409` if backlogged or referenced) |
 | `/workers` | **Workers Monitor** | Inspect recently active workers by service and queue, last-seen IP, and heartbeat window |
 | `/cron-jobs` | **Cron Jobs** | Create/edit/toggle Cron rules with **human-readable descriptions** and **next 5 trigger previews** |
-| `/admin/event-types` | **Event Types** | Dynamically configure `business_id + event_type` (no queue binding), `kafka_topic` and `kafka_partitions` (`1..128`, online expansion on existing topics, shrink rejected), retention, `e2e_timeout_seconds`, and `default_services` / `shared_grants` without restarts |
+| `/admin/event-types` | **Event Types** | Dynamically configure `business_id + event_type` (no queue binding), `kafka_topic` and `kafka_partitions` (`1..128`, online expansion on existing topics, shrink rejected), retention, and `e2e_timeout_seconds` without restarts |
 | `/admin/subscriptions` | **Subscriptions** | Create, disable, and re-enable downstream subscriptions bound to an `event_type` (supporting `queue` and `kafka` delivery modes plus `kafka_group_id`) |
 | `/admin/services` | **Services & Access** | Manage services, bind encrypted per-service Kafka consumer configs, issue/rotate/revoke credentials (one-time copy prompt), and add/remove grants with self-lockout and last-admin protection |
 

@@ -285,23 +285,32 @@ async def test_queue_safe_delete_checks_and_cleanup(app_bundle):
 async def test_queue_type_classification_and_filtering(app_bundle):
     app, client, _, _ = app_bundle
 
-    # Seed event type with a shared_grants queue target
+    # Seed event type and two subscription target queues
     assert (
         await client.put(
             "/api/v1/admin/event-types/biz-a/doc.ready",
-            json={
-                "enabled": True,
-                "shared_grants": [
-                    {
-                        "recipient_service": "shared-consumer",
-                        "step": "notify",
-                        "delivery_mode": "queue",
-                        "queue": "evt.shared.q",
-                    }
-                ],
-            },
+            json={"enabled": True},
         )
     ).status_code == 200
+    assert (
+        await client.post(
+            "/api/v1/admin/services",
+            json={"service_name": "shared-consumer", "business_id": "biz-a"},
+        )
+    ).status_code == 201
+    assert (
+        await client.post(
+            "/api/v1/admin/subscriptions",
+            json={
+                "business_id": "biz-a",
+                "event_type": "doc.ready",
+                "recipient_service": "shared-consumer",
+                "step": "notify",
+                "delivery_mode": "queue",
+                "queue": "evt.shared.q",
+            },
+        )
+    ).status_code == 201
 
     # Seed persistent subscription target queue (evt.sub.q)
     assert (
