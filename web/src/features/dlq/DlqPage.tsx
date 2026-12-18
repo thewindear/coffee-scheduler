@@ -283,6 +283,14 @@ export function DlqPage() {
       {
         accessorKey: 'business_id',
         header: () => t('tasks.filters.businessId'),
+        cell: ({ row }) => (
+          <span
+            className="block max-w-36 truncate font-mono text-xs"
+            title={row.original.business_id || undefined}
+          >
+            {row.original.business_id || '-'}
+          </span>
+        ),
       },
       {
         accessorKey: 'retry_count',
@@ -297,8 +305,8 @@ export function DlqPage() {
         cell: ({ row }) => {
           const code = readStringField(row.original.receipt, 'error_code')
           return code ? (
-            <Badge variant="destructive" className="font-mono text-[11px]">
-              {code}
+            <Badge variant="destructive" className="max-w-44 font-mono text-[11px]" title={code}>
+              <span className="truncate">{code}</span>
             </Badge>
           ) : (
             <span className="text-xs text-muted-foreground">-</span>

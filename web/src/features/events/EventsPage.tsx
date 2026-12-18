@@ -38,14 +38,51 @@ export function EventsPage() {
       accessorKey: 'event_id',
       header: t('events.id'),
       cell: ({ row }) => (
-        <button className="font-mono underline" onClick={() => selectEvent(row.original.event_id)}>
+        <button
+          className="block max-w-44 truncate font-mono text-xs underline"
+          title={row.original.event_id}
+          onClick={() => selectEvent(row.original.event_id)}
+        >
           {row.original.event_id}
         </button>
       ),
     },
-    { accessorKey: 'event_type', header: t('eventTypes.form.eventType') },
-    { accessorKey: 'business_id', header: t('tasks.filters.businessId') },
-    { accessorKey: 'trace_id', header: t('events.traceId') },
+    {
+      accessorKey: 'event_type',
+      header: t('eventTypes.form.eventType'),
+      cell: ({ row }) => (
+        <span
+          className="block max-w-48 truncate font-mono text-xs font-medium"
+          title={row.original.event_type}
+        >
+          {row.original.event_type}
+        </span>
+      ),
+    },
+    {
+      accessorKey: 'business_id',
+      header: t('tasks.filters.businessId'),
+      cell: ({ row }) => (
+        <span
+          className="block max-w-36 truncate font-mono text-xs"
+          title={row.original.business_id}
+        >
+          {row.original.business_id}
+        </span>
+      ),
+    },
+    {
+      accessorKey: 'trace_id',
+      header: t('events.traceId'),
+      cell: ({ row }) => (
+        <span
+          className="block max-w-44 truncate font-mono text-xs text-muted-foreground"
+          title={row.original.trace_id || undefined}
+        >
+          {row.original.trace_id || '-'}
+        </span>
+      ),
+    },
     { accessorKey: 'depth', header: t('events.depth') },
     {
       accessorKey: 'emitted_at_ms',

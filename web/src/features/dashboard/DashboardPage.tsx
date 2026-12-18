@@ -252,7 +252,12 @@ export function DashboardPage() {
         accessorKey: 'queue',
         header: () => t('dashboard.backlogTable.queue'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{row.original.queue}</span>
+          <span
+            className="block max-w-56 truncate font-mono text-xs font-medium"
+            title={row.original.queue}
+          >
+            {row.original.queue}
+          </span>
         ),
       },
       {

@@ -141,20 +141,32 @@ export function EventTypesPage() {
       {
         accessorKey: 'business_id',
         header: t('eventTypes.columns.businessId'),
-        cell: ({ row }) => <span className="font-mono text-xs">{row.original.business_id}</span>,
+        cell: ({ row }) => (
+          <span
+            className="block max-w-36 truncate font-mono text-xs"
+            title={row.original.business_id}
+          >
+            {row.original.business_id}
+          </span>
+        ),
       },
       {
         accessorKey: 'event_type',
         header: t('eventTypes.columns.eventType'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{row.original.event_type}</span>
+          <span
+            className="block max-w-48 truncate font-mono text-xs font-medium"
+            title={row.original.event_type}
+          >
+            {row.original.event_type}
+          </span>
         ),
       },
       {
         accessorKey: 'enabled',
         header: t('eventTypes.columns.enabled'),
         cell: ({ row }) => (
-          <Badge variant={row.original.enabled ? 'default' : 'secondary'}>
+          <Badge variant={row.original.enabled ? 'default' : 'secondary'} className="whitespace-nowrap">
             {row.original.enabled ? t('common.enabled') : t('common.disabled')}
           </Badge>
         ),
@@ -163,7 +175,7 @@ export function EventTypesPage() {
         id: 'rules',
         header: t('eventTypes.columns.rulesSummary'),
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">
+          <span className="whitespace-nowrap text-xs text-muted-foreground">
             {t('eventTypes.rulesCount', {
               defaults: row.original.default_services.length,
               shared: row.original.shared_grants.length,
@@ -176,14 +188,15 @@ export function EventTypesPage() {
         header: t('eventTypes.columns.boundQueues'),
         cell: ({ row }) =>
           row.original.bound_queues.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
+            <div className="flex items-center gap-1">
               {row.original.bound_queues.map((q) => (
                 <Link key={q} to="/queues" search={{ search: q }}>
                   <Badge
                     variant="secondary"
-                    className="cursor-pointer font-mono text-[11px] hover:bg-secondary/80 hover:underline"
+                    title={q}
+                    className="max-w-48 cursor-pointer font-mono text-[11px] hover:bg-secondary/80 hover:underline"
                   >
-                    {q}
+                    <span className="truncate">{q}</span>
                   </Badge>
                 </Link>
               ))}
@@ -197,19 +210,19 @@ export function EventTypesPage() {
         header: t('eventTypes.columns.deliveryModes'),
         cell: ({ row }) =>
           row.original.delivery_modes.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
+            <div className="flex items-center gap-1">
               {row.original.delivery_modes.includes('kafka') && (
-                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                <Badge variant="outline" className="whitespace-nowrap px-1.5 py-0 text-[11px]">
                   {t('queues.form.deliveryModeKafka')}
                 </Badge>
               )}
               {row.original.delivery_modes.includes('queue') && (
-                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                <Badge variant="outline" className="whitespace-nowrap px-1.5 py-0 text-[11px]">
                   {t('queues.form.deliveryModeQueue')}
                 </Badge>
               )}
               {row.original.delivery_modes.includes('webhook') && (
-                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                <Badge variant="outline" className="whitespace-nowrap px-1.5 py-0 text-[11px]">
                   {t('queues.form.deliveryModeWebhook')}
                 </Badge>
               )}
@@ -221,18 +234,25 @@ export function EventTypesPage() {
       {
         accessorKey: 'kafka_topic',
         header: t('eventTypes.columns.kafkaTopic'),
-        cell: ({ row }) => (
-          <span className="font-mono text-xs text-muted-foreground">
-            {row.original.kafka_topic ||
-              `cs.events.${row.original.business_id}.${row.original.event_type}`}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const topic =
+            row.original.kafka_topic ||
+            `cs.events.${row.original.business_id}.${row.original.event_type}`
+          return (
+            <span
+              className="block max-w-60 truncate font-mono text-xs text-muted-foreground"
+              title={topic}
+            >
+              {topic}
+            </span>
+          )
+        },
       },
       {
         accessorKey: 'kafka_partitions',
         header: t('eventTypes.columns.kafkaPartitions'),
         cell: ({ row }) => (
-          <span className="tabular-nums text-xs">
+          <span className="whitespace-nowrap tabular-nums text-xs">
             {row.original.kafka_partitions != null ? (
               row.original.kafka_partitions
             ) : (
@@ -245,7 +265,7 @@ export function EventTypesPage() {
         accessorKey: 'artifact_retention_seconds',
         header: t('eventTypes.columns.retention'),
         cell: ({ row }) => (
-          <span className="tabular-nums text-xs">
+          <span className="whitespace-nowrap tabular-nums text-xs">
             {row.original.artifact_retention_seconds ?? '-'}
           </span>
         ),
@@ -254,21 +274,26 @@ export function EventTypesPage() {
         accessorKey: 'e2e_timeout_seconds',
         header: t('eventTypes.columns.e2eTimeout'),
         cell: ({ row }) => (
-          <span className="tabular-nums text-xs">{row.original.e2e_timeout_seconds ?? '-'}</span>
+          <span className="whitespace-nowrap tabular-nums text-xs">
+            {row.original.e2e_timeout_seconds ?? '-'}
+          </span>
         ),
       },
       {
         accessorKey: 'updated_at',
         header: t('eventTypes.columns.updatedAt'),
         cell: ({ row }) => (
-          <TimeDisplay value={normalizeUtcIso(row.original.updated_at)} className="text-xs" />
+          <TimeDisplay
+            value={normalizeUtcIso(row.original.updated_at)}
+            className="whitespace-nowrap text-xs"
+          />
         ),
       },
       {
         id: 'actions',
         header: t('common.actions'),
         cell: ({ row }) => (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 whitespace-nowrap">
             <Button asChild type="button" variant="ghost" size="sm">
               <Link
                 to="/admin/subscriptions"

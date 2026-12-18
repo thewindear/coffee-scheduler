@@ -98,22 +98,36 @@ export function WorkersPage() {
         accessorKey: 'worker_id',
         header: () => t('workers.columns.workerId'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{row.original.worker_id}</span>
+          <span
+            className="block max-w-48 truncate font-mono text-xs font-medium"
+            title={row.original.worker_id}
+          >
+            {row.original.worker_id}
+          </span>
         ),
       },
       {
         accessorKey: 'service_name',
         header: () => t('workers.columns.serviceName'),
-        cell: ({ row }) => <span className="text-sm">{row.original.service_name}</span>,
+        cell: ({ row }) => (
+          <span className="block max-w-40 truncate text-sm" title={row.original.service_name}>
+            {row.original.service_name}
+          </span>
+        ),
       },
       {
         accessorKey: 'queues',
         header: () => t('workers.columns.queues'),
         cell: ({ row }) => (
-          <div className="flex flex-wrap gap-1">
+          <div className="flex items-center gap-1">
             {row.original.queues.map((q) => (
-              <Badge key={q} variant="secondary" className="font-mono text-[11px]">
-                {q}
+              <Badge
+                key={q}
+                variant="secondary"
+                className="max-w-48 font-mono text-[11px]"
+                title={q}
+              >
+                <span className="truncate">{q}</span>
               </Badge>
             ))}
           </div>

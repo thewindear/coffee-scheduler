@@ -117,7 +117,12 @@ export function ServicesPage() {
           const isCurrent = row.original.service_name === identity?.service_name
           return (
             <div className="flex items-center gap-2">
-              <span className="font-mono text-xs font-medium">{row.original.service_name}</span>
+              <span
+                className="max-w-48 truncate font-mono text-xs font-medium"
+                title={row.original.service_name}
+              >
+                {row.original.service_name}
+              </span>
               {row.original.kafka_configured && (
                 <Badge variant="outline" className="font-mono text-[10px]">
                   Kafka
@@ -136,7 +141,10 @@ export function ServicesPage() {
         accessorKey: 'business_id',
         header: () => t('services.columns.businessId'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-muted-foreground">
+          <span
+            className="block max-w-36 truncate font-mono text-xs text-muted-foreground"
+            title={row.original.business_id || t('auth.globalScope')}
+          >
             {row.original.business_id || t('auth.globalScope')}
           </span>
         ),

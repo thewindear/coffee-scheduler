@@ -135,14 +135,22 @@ export function CronJobsPage() {
         accessorKey: 'name',
         header: t('cronJobs.columns.name'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{row.original.name}</span>
+          <span
+            className="block max-w-44 truncate font-mono text-xs font-medium"
+            title={row.original.name}
+          >
+            {row.original.name}
+          </span>
         ),
       },
       {
         accessorKey: 'owner_service',
         header: t('cronJobs.columns.ownerService'),
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">
+          <span
+            className="block max-w-36 truncate text-xs text-muted-foreground"
+            title={row.original.owner_service ?? undefined}
+          >
             {row.original.owner_service ?? '-'}
           </span>
         ),
@@ -151,15 +159,20 @@ export function CronJobsPage() {
         accessorKey: 'business_id',
         header: t('cronJobs.columns.businessId'),
         cell: ({ row }) => (
-          <span className="text-xs">{row.original.business_id || '-'}</span>
+          <span
+            className="block max-w-36 truncate font-mono text-xs"
+            title={row.original.business_id || undefined}
+          >
+            {row.original.business_id || '-'}
+          </span>
         ),
       },
       {
         accessorKey: 'queue',
         header: t('cronJobs.columns.queue'),
         cell: ({ row }) => (
-          <Badge variant="outline" className="font-mono text-xs">
-            {row.original.queue}
+          <Badge variant="outline" className="max-w-48 font-mono text-xs" title={row.original.queue}>
+            <span className="truncate">{row.original.queue}</span>
           </Badge>
         ),
       },
@@ -174,9 +187,13 @@ export function CronJobsPage() {
         cell: ({ row }) => {
           const desc = describeCronSafe(row.original.cron_expr, locale)
           return (
-            <div className="space-y-0.5">
-              <div className="font-mono text-xs font-medium">{row.original.cron_expr}</div>
-              {desc && <div className="text-[11px] text-muted-foreground">{desc}</div>}
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs font-medium">{row.original.cron_expr}</span>
+              {desc && (
+                <span className="max-w-48 truncate text-[11px] text-muted-foreground" title={desc}>
+                  {desc}
+                </span>
+              )}
             </div>
           )
         },

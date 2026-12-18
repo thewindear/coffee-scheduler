@@ -126,24 +126,47 @@ export function SubscriptionsPage() {
       {
         accessorKey: 'business_id',
         header: t('subscriptions.columns.businessId'),
-        cell: ({ row }) => <span className="font-mono text-xs">{row.original.business_id}</span>,
+        cell: ({ row }) => (
+          <span
+            className="block max-w-36 truncate font-mono text-xs"
+            title={row.original.business_id}
+          >
+            {row.original.business_id}
+          </span>
+        ),
       },
       {
         accessorKey: 'event_type',
         header: t('subscriptions.columns.eventType'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{row.original.event_type}</span>
+          <span
+            className="block max-w-48 truncate font-mono text-xs font-medium"
+            title={row.original.event_type}
+          >
+            {row.original.event_type}
+          </span>
         ),
       },
       {
         accessorKey: 'recipient_service',
         header: t('subscriptions.columns.recipientService'),
-        cell: ({ row }) => <span className="text-xs font-medium">{row.original.recipient_service}</span>,
+        cell: ({ row }) => (
+          <span
+            className="block max-w-40 truncate text-xs font-medium"
+            title={row.original.recipient_service}
+          >
+            {row.original.recipient_service}
+          </span>
+        ),
       },
       {
         accessorKey: 'step',
         header: t('subscriptions.columns.step'),
-        cell: ({ row }) => <span className="font-mono text-xs">{row.original.step}</span>,
+        cell: ({ row }) => (
+          <span className="block max-w-36 truncate font-mono text-xs" title={row.original.step}>
+            {row.original.step}
+          </span>
+        ),
       },
       {
         accessorKey: 'delivery_mode',
@@ -162,15 +185,23 @@ export function SubscriptionsPage() {
         header: t('subscriptions.columns.target'),
         cell: ({ row }) =>
           row.original.delivery_mode === 'kafka' ? (
-            <div className="space-y-0.5 font-mono text-xs">
-              <div>{row.original.kafka_topic || '-'}</div>
-              <div className="text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-1.5 font-mono text-xs">
+              <span className="max-w-60 truncate" title={row.original.kafka_topic || undefined}>
+                {row.original.kafka_topic || '-'}
+              </span>
+              <span className="text-muted-foreground">/</span>
+              <span
+                className="max-w-44 truncate text-[11px] text-muted-foreground"
+                title={row.original.kafka_group_id || undefined}
+              >
                 {row.original.kafka_group_id || '-'}
-              </div>
+              </span>
             </div>
           ) : row.original.delivery_mode === 'webhook' ? (
-            <div className="space-y-0.5 font-mono text-xs">
-              <div className="max-w-xs truncate">{row.original.webhook_url || '-'}</div>
+            <div className="flex items-center gap-1.5 font-mono text-xs">
+              <span className="max-w-60 truncate" title={row.original.webhook_url || undefined}>
+                {row.original.webhook_url || '-'}
+              </span>
               {row.original.has_webhook_secret && (
                 <Badge variant="secondary" className="text-[10px]">
                   {t('subscriptions.columns.secretConfigured')}
@@ -178,8 +209,12 @@ export function SubscriptionsPage() {
               )}
             </div>
           ) : (
-            <Badge variant="outline" className="font-mono text-xs">
-              {row.original.queue || '-'}
+            <Badge
+              variant="outline"
+              className="max-w-52 font-mono text-xs"
+              title={row.original.queue || undefined}
+            >
+              <span className="truncate">{row.original.queue || '-'}</span>
             </Badge>
           ),
       },

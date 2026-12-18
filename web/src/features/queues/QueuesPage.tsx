@@ -147,9 +147,14 @@ export function QueuesPage() {
         header: () => t('queues.columns.queue'),
         cell: ({ row }) => (
           <div>
-            <div className="font-mono text-xs font-medium">{row.original.queue}</div>
+            <div className="max-w-56 truncate font-mono text-xs font-medium" title={row.original.queue}>
+              {row.original.queue}
+            </div>
             {row.original.description && (
-              <div className="max-w-xs truncate text-[11px] text-muted-foreground">
+              <div
+                className="max-w-56 truncate text-[11px] text-muted-foreground"
+                title={row.original.description}
+              >
                 {row.original.description}
               </div>
             )}
@@ -160,7 +165,7 @@ export function QueuesPage() {
         id: 'status',
         header: () => t('queues.columns.status'),
         cell: ({ row }) => (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
             {row.original.registered ? (
               <Badge variant="secondary">{t('queues.badges.registered')}</Badge>
             ) : (
@@ -176,7 +181,10 @@ export function QueuesPage() {
         accessorKey: 'business_id',
         header: () => t('queues.columns.businessId'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-muted-foreground">
+          <span
+            className="block max-w-36 truncate font-mono text-xs text-muted-foreground"
+            title={row.original.business_id || t('auth.globalScope')}
+          >
             {row.original.business_id || t('auth.globalScope')}
           </span>
         ),
@@ -193,8 +201,10 @@ export function QueuesPage() {
           const missingServices = row.original.missing_event_emit_services ?? []
           return (
             <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-mono text-xs font-medium">{evt}</span>
+              <div className="flex items-center gap-1.5">
+                <span className="max-w-48 truncate font-mono text-xs font-medium" title={evt}>
+                  {evt}
+                </span>
                 {modes.includes('kafka') && (
                   <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                     {t('queues.form.deliveryModeKafka')}
@@ -223,7 +233,7 @@ export function QueuesPage() {
               </div>
               {missingServices.length > 0 && (
                 <div
-                  className="flex flex-wrap items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400"
+                  className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400"
                   title={t('queues.form.missingEmitPermWarning', {
                     services: missingServices.join(', '),
                   })}
@@ -299,7 +309,7 @@ export function QueuesPage() {
         cell: ({ row }) => {
           const item = row.original
           return (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1.5">
               {item.registered ? (
                 <>
                   <Button
@@ -385,7 +395,12 @@ export function QueuesPage() {
         accessorKey: 'queue',
         header: () => t('queues.columns.queue'),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{row.original.queue}</span>
+          <span
+            className="block max-w-64 truncate font-mono text-xs font-medium"
+            title={row.original.queue}
+          >
+            {row.original.queue}
+          </span>
         ),
       },
       {

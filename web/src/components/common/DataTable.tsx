@@ -28,7 +28,15 @@ interface DataTableProps<TData, TValue> {
   getRowId?: (row: TData, index: number) => string
   onRowClick?: (row: TData) => void
   skeletonRows?: number
+  stickyActions?: boolean
 }
+
+const STICKY_ACTION_HEAD_CLASS =
+  'sticky right-0 z-10 bg-card shadow-[-1px_0_0_0_var(--border),-6px_0_12px_-6px_rgb(0_0_0/0.08)]'
+const STICKY_ACTION_CELL_CLASS =
+  'sticky right-0 z-10 bg-card shadow-[-1px_0_0_0_var(--border),-6px_0_12px_-6px_rgb(0_0_0/0.08)] group-hover:bg-muted group-data-[state=selected]:bg-muted'
+const STICKY_ACTION_SKELETON_CLASS =
+  'sticky right-0 z-10 bg-card shadow-[-1px_0_0_0_var(--border)]'
 
 export function DataTable<TData, TValue>({
   columns,
@@ -40,6 +48,7 @@ export function DataTable<TData, TValue>({
   getRowId,
   onRowClick,
   skeletonRows = 5,
+  stickyActions = true,
 }: DataTableProps<TData, TValue>) {
   const { t } = useTranslation()
 
@@ -54,13 +63,16 @@ export function DataTable<TData, TValue>({
   })
 
   return (
-    <div className="rounded-md border bg-card">
+    <div className="overflow-hidden rounded-md border bg-card">
       <Table>
         <TableHeader>
           {table.getHeaderGroups().map((headerGroup) => (
             <TableRow key={headerGroup.id}>
               {headerGroup.headers.map((header) => (
-                <TableHead key={header.id}>
+                <TableHead
+                  key={header.id}
+                  className={cn(stickyActions && header.column.id === 'actions' && STICKY_ACTION_HEAD_CLASS)}
+                >
                   {header.isPlaceholder
                     ? null
                     : flexRender(header.column.columnDef.header, header.getContext())}
@@ -73,8 +85,13 @@ export function DataTable<TData, TValue>({
           {isLoading ? (
             Array.from({ length: skeletonRows }).map((_, idx) => (
               <TableRow key={`skeleton-${idx}`}>
-                {columns.map((__, colIdx) => (
-                  <TableCell key={`skeleton-cell-${idx}-${colIdx}`}>
+                {columns.map((col, colIdx) => (
+                  <TableCell
+                    key={`skeleton-cell-${idx}-${colIdx}`}
+                    className={cn(
+                      stickyActions && col.id === 'actions' && STICKY_ACTION_SKELETON_CLASS,
+                    )}
+                  >
                     <Skeleton className="h-4 w-full" />
                   </TableCell>
                 ))}
@@ -95,7 +112,12 @@ export function DataTable<TData, TValue>({
                 onClick={() => onRowClick?.(row.original)}
               >
                 {row.getVisibleCells().map((cell) => (
-                  <TableCell key={cell.id}>
+                  <TableCell
+                    key={cell.id}
+                    className={cn(
+                      stickyActions && cell.column.id === 'actions' && STICKY_ACTION_CELL_CLASS,
+                    )}
+                  >
                     {flexRender(cell.column.columnDef.cell, cell.getContext())}
                   </TableCell>
                 ))}
