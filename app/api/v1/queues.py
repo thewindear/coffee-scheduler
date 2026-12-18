@@ -13,7 +13,7 @@ from app.api.deps import (
     get_session_factory,
 )
 from app.core.access import Identity, forbidden
-from app.core.delivery_config import RecipientRule
+from app.core.delivery_config import RecipientRule, list_event_queues
 from app.core.metadata_cache import MetadataCache
 from app.models.tables import (
     CronJob,
@@ -24,7 +24,7 @@ from app.models.tables import (
     ServiceIdentity,
     SubscriptionQueue,
 )
-from app.schemas.tasks import QueueStatsResponse
+from app.schemas.tasks import QueueStatsResponse, QueueType
 from app.services.dispatcher import TaskDispatcher
 
 router = APIRouter(
@@ -98,6 +98,7 @@ class QueueUpdateRequest(BaseModel):
 
 class AdminQueueResponse(BaseModel):
     queue: str
+    queue_type: QueueType = "task"
     registered: bool
     business_id: str | None = None
     default_event_type: str | None = None
@@ -321,11 +322,13 @@ def _merge_queue_view(
     record: QueueRecord | None,
     stats: QueueStatsResponse | None,
     *,
+    queue_type: QueueType | None = None,
     delivery_modes: list[str] | None = None,
     missing_event_emit_services: list[str] | None = None,
 ) -> AdminQueueResponse:
     return AdminQueueResponse(
         queue=queue_name,
+        queue_type=queue_type if queue_type is not None else (stats.queue_type if stats else "task"),
         registered=record is not None,
         business_id=record.business_id if record else None,
         default_event_type=record.default_event_type if record else None,
@@ -349,6 +352,7 @@ async def list_admin_queues(
     business_id: str | None = Query(default=None),
     registered: bool | None = Query(default=None),
     paused: bool | None = Query(default=None),
+    queue_type: QueueType | None = Query(default=None),
     search: str | None = Query(default=None),
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
@@ -364,6 +368,7 @@ async def list_admin_queues(
         }
         modes_map = await _resolve_delivery_modes_map(session, pairs)
         missing_map = await _compute_missing_event_emit_services_map(session, list(records))
+        event_queues = await list_event_queues(session)
     record_map = {row.queue: row for row in records}
     stats_list = await dispatcher.list_queues_stats(identity)
     stats_map = {item.queue: item for item in stats_list}
@@ -383,6 +388,7 @@ async def list_admin_queues(
             name,
             rec,
             stats_map.get(name),
+            queue_type="event" if name in event_queues else "task",
             delivery_modes=modes,
             missing_event_emit_services=missing_map.get(name, []),
         )
@@ -391,6 +397,8 @@ async def list_admin_queues(
         if registered is not None and item.registered != registered:
             continue
         if paused is not None and item.paused != paused:
+            continue
+        if queue_type is not None and item.queue_type != queue_type:
             continue
         if search_term is not None and search_term not in item.queue.lower():
             continue

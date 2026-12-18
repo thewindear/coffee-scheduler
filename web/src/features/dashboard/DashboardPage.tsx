@@ -112,7 +112,7 @@ export function DashboardPage() {
 
   const queuesQuery = useQuery({
     queryKey: ['queues'],
-    queryFn: fetchQueues,
+    queryFn: () => fetchQueues(),
     enabled: canMonitor,
     refetchInterval,
   })

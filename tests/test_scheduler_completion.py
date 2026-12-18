@@ -148,6 +148,7 @@ async def test_list_accepts_timezone_and_metrics_expose_queue_depth(app_bundle):
     stats = (await client.get("/api/v1/queues/observed/stats")).json()
     assert stats == {
         "queue": "observed",
+        "queue_type": "task",
         "ready_count": 0,
         "running_count": 0,
         "dlq_count": 1,

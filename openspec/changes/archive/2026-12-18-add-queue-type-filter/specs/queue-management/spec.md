@@ -1,0 +1,29 @@
+## ADDED Requirements
+
+### Requirement: 队列类型自动推导与按类型筛选
+系统 SHALL 基于现有数据库订阅关系自动推导队列只读字段 `queue_type`（`"task"` 或 `"event"`）：出现在 `subscription_queues` 或 `event_type_configs.shared_grants`（`delivery_mode="queue"`）中的队列判定为 `"event"`，其余判定为 `"task"`。队列列表、详情、创建与更新接口均 MUST 返回 `queue_type`，且 `GET /api/v1/admin/queues` 与 `GET /api/v1/queues` SHALL 支持可选 `queue_type` 查询筛选。
+
+#### Scenario: 订阅队列与 shared_grants 队列判定为事件队列，其余判定为任务队列
+- **WHEN** 存在持久订阅目标队列 `evt.sub.q`（位于 `subscription_queues`）、按需共享目标队列 `evt.shared.q`（位于 `event_type_configs.shared_grants` 且 `delivery_mode="queue"`）以及绑定了 `default_event_type` 的普通队列 `task.crawl.q`
+- **THEN** `GET /api/v1/admin/queues`、`GET /api/v1/admin/queues/{queue}`、`POST/PATCH /api/v1/admin/queues`、`GET /api/v1/queues` 与 `GET /api/v1/queues/{queue}/stats` 均返回 `evt.sub.q` 与 `evt.shared.q` 的 `queue_type="event"`，`task.crawl.q` 的 `queue_type="task"`。
+
+#### Scenario: 按 queue_type 参数筛选队列及非法值校验
+- **WHEN** 管理员或具备 `monitor` 权限的用户调用 `GET /api/v1/admin/queues?queue_type=event` 或 `GET /api/v1/queues?queue_type=task`
+- **THEN** 服务端仅返回匹配该类型的队列列表；若传入非 `"task"` / `"event"` 的非法值，服务端返回 `422 Unprocessable Entity`。
+
+#### Scenario: 停用订阅后队列仍维持事件队列分类
+- **WHEN** 某事件订阅在 `event_subscriptions` 中被设为 `enabled=false`，但其目标队列仍存在于 `subscription_queues` 中
+- **THEN** 该队列的 `queue_type` 仍保持 `"event"`，与运行时禁止向订阅队列直接提交任务的隔离语义一致。
+
+## MODIFIED Requirements
+
+### Requirement: Web 后台队列管理界面与双语支持
+Web 后台 `QueuesPage` SHALL 为管理员提供新建、纳管、编辑、暂停/恢复、安全删除与状态筛选操作，同时为非管理员保留只读监控视图；两种视图的表格均 SHALL 展示独立的「类型」列（区分「任务队列」与「事件队列」Badge），工具栏均 SHALL 提供「队列类型」下拉筛选（全部类型 / 任务队列 / 事件队列），支持与关键词搜索、管理员状态筛选组合过滤并在清空筛选时一并重置，且支持 `zh-CN` / `en-US` 双语。
+
+#### Scenario: 管理员与普通监控用户视角隔离
+- **WHEN** 管理员或普通 `monitor` 用户访问 `/queues`
+- **THEN** 管理员看到完整管理操作与筛选栏，普通 `monitor` 用户仅看到只读队列水位监控
+
+#### Scenario: 队列监控页按类型筛选与展示类型徽标
+- **WHEN** 管理员或普通 `monitor` 用户在 `/queues` 工具栏选择「事件队列」或「任务队列」筛选
+- **THEN** 表格仅展示匹配类型的队列并在「类型」列显示对应的「任务队列」或「事件队列」Badge，点击清空筛选后所有筛选条件恢复默认。

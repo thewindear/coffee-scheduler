@@ -58,7 +58,7 @@ export function WorkersPage() {
 
   const queuesQuery = useQuery({
     queryKey: ['queues'],
-    queryFn: fetchQueues,
+    queryFn: () => fetchQueues(),
     enabled: admin,
     refetchInterval,
   })

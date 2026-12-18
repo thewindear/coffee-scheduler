@@ -1,7 +1,10 @@
 import { apiClient } from './client'
 
+export type QueueType = 'task' | 'event'
+
 export interface QueueStatsResponse {
   queue: string
+  queue_type: QueueType
   ready_count: number
   running_count: number
   dlq_count: number
@@ -26,7 +29,12 @@ export interface AdminQueueListParams {
   business_id?: string
   registered?: boolean
   paused?: boolean
+  queue_type?: QueueType
   search?: string
+}
+
+export interface QueueListParams {
+  queue_type?: QueueType
 }
 
 export interface QueueCreateRequest {
@@ -48,8 +56,10 @@ export interface QueueUpdateRequest {
   paused?: boolean
 }
 
-export async function fetchQueues(): Promise<QueueStatsResponse[]> {
-  const response = await apiClient.get<QueueStatsResponse[]>('/api/v1/queues')
+export async function fetchQueues(params?: QueueListParams): Promise<QueueStatsResponse[]> {
+  const response = await apiClient.get<QueueStatsResponse[]>('/api/v1/queues', {
+    params: params?.queue_type ? { queue_type: params.queue_type } : undefined,
+  })
   return response.data
 }
 

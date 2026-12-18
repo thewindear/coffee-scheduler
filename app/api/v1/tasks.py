@@ -13,6 +13,7 @@ from app.core.logging import log_event
 from app.schemas.tasks import (
     DlqBatchRetryRequest,
     QueueStatsResponse,
+    QueueType,
     TaskAckRequest,
     TaskAckResponse,
     TaskBatchSubmitRequest,
@@ -175,10 +176,11 @@ async def list_tasks(
 
 @router.get("/queues", response_model=list[QueueStatsResponse])
 async def list_queues(
+    queue_type: QueueType | None = Query(default=None),
     identity: Identity = Depends(get_identity),
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
 ) -> list[QueueStatsResponse]:
-    return await dispatcher.list_queues_stats(identity)
+    return await dispatcher.list_queues_stats(identity, queue_type=queue_type)
 
 
 @router.get("/queues/{queue}/stats", response_model=QueueStatsResponse)

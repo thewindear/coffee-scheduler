@@ -20,6 +20,7 @@ import { toast } from 'sonner'
 import {
   type AdminQueueResponse,
   type QueueStatsResponse,
+  type QueueType,
   deleteQueue,
   fetchQueues,
   listAdminQueues,
@@ -54,6 +55,7 @@ import { useUiStore } from '@/stores/uiStore'
 import { QueueFormDialog, type QueueFormMode } from './QueueFormDialog'
 
 type AdminStatusFilter = 'all' | 'registered' | 'unmanaged' | 'paused'
+type QueueTypeFilter = 'all' | QueueType
 
 export function QueuesPage() {
   const { t } = useTranslation()
@@ -72,6 +74,7 @@ export function QueuesPage() {
     setSearchText(search.search ?? '')
   }, [search.search])
   const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>('all')
+  const [queueTypeFilter, setQueueTypeFilter] = useState<QueueTypeFilter>('all')
   const [formOpen, setFormOpen] = useState(false)
   const [formMode, setFormMode] = useState<QueueFormMode>('create')
   const [editingQueue, setEditingQueue] = useState<AdminQueueResponse | null>(null)
@@ -86,7 +89,7 @@ export function QueuesPage() {
 
   const monitorQueuesQuery = useQuery({
     queryKey: ['queues'],
-    queryFn: fetchQueues,
+    queryFn: () => fetchQueues(),
     enabled: !admin && canMonitor,
     refetchInterval,
   })
@@ -126,19 +129,23 @@ export function QueuesPage() {
     const list = adminQueuesQuery.data ?? []
     return list.filter((item) => {
       if (query && !item.queue.toLowerCase().includes(query)) return false
+      if (queueTypeFilter !== 'all' && item.queue_type !== queueTypeFilter) return false
       if (statusFilter === 'registered' && !item.registered) return false
       if (statusFilter === 'unmanaged' && item.registered) return false
       if (statusFilter === 'paused' && !item.paused) return false
       return true
     })
-  }, [adminQueuesQuery.data, searchText, statusFilter])
+  }, [adminQueuesQuery.data, searchText, queueTypeFilter, statusFilter])
 
   const filteredMonitorQueues = useMemo(() => {
     const query = searchText.trim().toLowerCase()
     const list = monitorQueuesQuery.data ?? []
-    if (!query) return list
-    return list.filter((item) => item.queue.toLowerCase().includes(query))
-  }, [monitorQueuesQuery.data, searchText])
+    return list.filter((item) => {
+      if (query && !item.queue.toLowerCase().includes(query)) return false
+      if (queueTypeFilter !== 'all' && item.queue_type !== queueTypeFilter) return false
+      return true
+    })
+  }, [monitorQueuesQuery.data, searchText, queueTypeFilter])
 
   const adminColumns = useMemo<ColumnDef<AdminQueueResponse>[]>(
     () => [
@@ -160,6 +167,21 @@ export function QueuesPage() {
             )}
           </div>
         ),
+      },
+      {
+        accessorKey: 'queue_type',
+        header: () => t('queues.columns.type'),
+        cell: ({ row }) =>
+          row.original.queue_type === 'event' ? (
+            <Badge
+              variant="secondary"
+              className="border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+            >
+              {t('queues.badges.eventQueue')}
+            </Badge>
+          ) : (
+            <Badge variant="outline">{t('queues.badges.taskQueue')}</Badge>
+          ),
       },
       {
         id: 'status',
@@ -404,6 +426,21 @@ export function QueuesPage() {
         ),
       },
       {
+        accessorKey: 'queue_type',
+        header: () => t('queues.columns.type'),
+        cell: ({ row }) =>
+          row.original.queue_type === 'event' ? (
+            <Badge
+              variant="secondary"
+              className="border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+            >
+              {t('queues.badges.eventQueue')}
+            </Badge>
+          ) : (
+            <Badge variant="outline">{t('queues.badges.taskQueue')}</Badge>
+          ),
+      },
+      {
         accessorKey: 'ready_count',
         header: () => t('queues.columns.ready'),
         cell: ({ row }) => (
@@ -542,6 +579,19 @@ export function QueuesPage() {
             className="pl-9 font-mono text-sm"
           />
         </div>
+        <Select
+          value={queueTypeFilter}
+          onValueChange={(value) => setQueueTypeFilter(value as QueueTypeFilter)}
+        >
+          <SelectTrigger className="w-36 text-sm">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t('queues.filters.allTypes')}</SelectItem>
+            <SelectItem value="task">{t('queues.filters.taskQueue')}</SelectItem>
+            <SelectItem value="event">{t('queues.filters.eventQueue')}</SelectItem>
+          </SelectContent>
+        </Select>
         {admin && (
           <Select
             value={statusFilter}
@@ -558,13 +608,14 @@ export function QueuesPage() {
             </SelectContent>
           </Select>
         )}
-        {(searchText || (admin && statusFilter !== 'all')) && (
+        {(searchText || queueTypeFilter !== 'all' || (admin && statusFilter !== 'all')) && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => {
               setSearchText('')
+              setQueueTypeFilter('all')
               setStatusFilter('all')
             }}
           >

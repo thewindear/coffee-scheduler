@@ -19,6 +19,7 @@ from app.core.delivery_config import (
     get_event_type,
     get_queue_binding,
     is_subscription_target_queue,
+    list_event_queues,
     resolve_event_emission,
     validate_recipients,
 )
@@ -49,6 +50,7 @@ from app.schemas.tasks import (
     EmitEventPayload,
     PulledTask,
     QueueStatsResponse,
+    QueueType,
     TaskAckRequest,
     TaskAckResponse,
     TaskDetailResponse,
@@ -2079,6 +2081,17 @@ class TaskDispatcher:
             for worker in workers
         )
 
+    async def _resolve_queue_type(self, queue: str) -> QueueType:
+        is_event = await is_subscription_target_queue(
+            None, queue, cache=self.metadata_cache, session_factory=self.session_factory
+        ) or (
+            await get_subscription_queue(
+                queue, cache=self.metadata_cache, session_factory=self.session_factory
+            )
+            is not None
+        )
+        return "event" if is_event else "task"
+
     async def get_queue_stats(
         self,
         queue: str,
@@ -2087,6 +2100,7 @@ class TaskDispatcher:
         _workers: list[dict] | None = None,
         _owner_business: str | None = None,
         _owner_resolved: bool = False,
+        _queue_type: QueueType | None = None,
     ) -> QueueStatsResponse:
         scopes = identity.queue_scopes("monitor", queue)
         businesses = {g.business_id for g in scopes}
@@ -2126,8 +2140,12 @@ class TaskDispatcher:
 
         workers = _workers if _workers is not None else await self.worker_activity(queue)
         worker_count = self._count_workers_for_queue(workers, queue, businesses)
+        resolved_type: QueueType = (
+            _queue_type if _queue_type is not None else await self._resolve_queue_type(queue)
+        )
         return QueueStatsResponse(
             queue=queue,
+            queue_type=resolved_type,
             ready_count=counts[0],
             running_count=counts[1],
             dlq_count=counts[2],
@@ -2164,7 +2182,9 @@ class TaskDispatcher:
         raw = await self.redis.hgetall(self.redis_mgr.queue_config_key(queue))
         return {_decode(k): _decode(v) for k, v in raw.items()}
 
-    async def list_queues_stats(self, identity: Identity) -> list[QueueStatsResponse]:
+    async def list_queues_stats(
+        self, identity: Identity, *, queue_type: QueueType | None = None
+    ) -> list[QueueStatsResponse]:
         scopes = identity.scopes("monitor")
         candidates: set[str] = set()
         async for raw_queue in self.redis.sscan_iter(self.redis_mgr.active_queues_key(), count=100):
@@ -2177,10 +2197,17 @@ class TaskDispatcher:
             ):
                 rows = (await session.scalars(select(model).distinct())).all()
                 candidates.update(q for q in rows if q)
+            event_queues = await list_event_queues(session)
+            candidates.update(event_queues)
         for grant in scopes:
             if grant.queue:
                 candidates.add(grant.queue)
-        allowed = sorted(q for q in candidates if any(not g.queue or g.queue == q for g in scopes))
+        allowed = sorted(
+            q
+            for q in candidates
+            if any(not g.queue or g.queue == q for g in scopes)
+            and (queue_type is None or (("event" if q in event_queues else "task") == queue_type))
+        )
         if not allowed:
             return []
 
@@ -2222,6 +2249,7 @@ class TaskDispatcher:
         results: list[QueueStatsResponse] = []
         for q in allowed:
             q_workers = workers_by_queue.get(q, [])
+            q_type: QueueType = "event" if q in event_queues else "task"
             if q in fast_counts:
                 q_scopes = identity.queue_scopes("monitor", q)
                 businesses = {g.business_id for g in q_scopes}
@@ -2229,6 +2257,7 @@ class TaskDispatcher:
                 results.append(
                     QueueStatsResponse(
                         queue=q,
+                        queue_type=q_type,
                         ready_count=c[0],
                         running_count=c[1],
                         dlq_count=c[2],
@@ -2243,6 +2272,7 @@ class TaskDispatcher:
                         _workers=q_workers,
                         _owner_business=owners.get(q),
                         _owner_resolved=True,
+                        _queue_type=q_type,
                     )
                 )
         return results

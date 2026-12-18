@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -171,8 +171,12 @@ class TaskListResponse(BaseModel):
     next_cursor: str | None = None
 
 
+QueueType = Literal["task", "event"]
+
+
 class QueueStatsResponse(BaseModel):
     queue: str
+    queue_type: QueueType = "task"
     ready_count: int
     running_count: int
     dlq_count: int

@@ -62,7 +62,7 @@ export function SubmitTaskDialog({
 
   const queuesQuery = useQuery({
     queryKey: ['queues'],
-    queryFn: fetchQueues,
+    queryFn: () => fetchQueues(),
     enabled: open && canMonitor,
   })
 

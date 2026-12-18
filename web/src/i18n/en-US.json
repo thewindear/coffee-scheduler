@@ -167,16 +167,22 @@
       "all": "All Statuses",
       "registered": "Registered",
       "unmanaged": "Unmanaged",
-      "paused": "Paused"
+      "paused": "Paused",
+      "allTypes": "All Types",
+      "taskQueue": "Task Queue",
+      "eventQueue": "Event Queue"
     },
     "badges": {
       "registered": "Registered",
       "unmanaged": "Unmanaged",
       "paused": "Paused",
+      "taskQueue": "Task Queue",
+      "eventQueue": "Event Queue",
       "missingEmitPerm": "Missing emit perm ({{count}})"
     },
     "columns": {
       "queue": "Queue",
+      "type": "Type",
       "status": "Status",
       "businessId": "Business ID",
       "defaultEvent": "Default Event",

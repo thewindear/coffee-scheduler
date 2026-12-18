@@ -213,6 +213,19 @@ async def is_subscription_target_queue(
     return False
 
 
+async def list_event_queues(session: AsyncSession) -> set[str]:
+    """Return all queue names configured as event delivery targets."""
+    sub_queues = (await session.scalars(select(SubscriptionQueue.queue))).all()
+    event_queues: set[str] = {q for q in sub_queues if q}
+    grant_rows = (await session.scalars(select(EventTypeConfigRecord.shared_grants))).all()
+    for raw_grants in grant_rows:
+        for raw_rule in raw_grants or []:
+            rule = RecipientRule.model_validate(raw_rule)
+            if rule.delivery_mode == "queue" and rule.queue:
+                event_queues.add(rule.queue)
+    return event_queues
+
+
 async def subscription_queue_allowed(
     session: AsyncSession,
     queue: str,

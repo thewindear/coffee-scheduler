@@ -280,3 +280,165 @@ async def test_queue_safe_delete_checks_and_cleanup(app_bundle):
     del_cron_ref = await client.delete("/api/v1/admin/queues/q-cron-ref")
     assert del_cron_ref.status_code == 409
     assert "cron_jobs" in del_cron_ref.json()["detail"]
+
+
+async def test_queue_type_classification_and_filtering(app_bundle):
+    app, client, _, _ = app_bundle
+
+    # Seed event type with a shared_grants queue target
+    assert (
+        await client.put(
+            "/api/v1/admin/event-types/biz-a/doc.ready",
+            json={
+                "enabled": True,
+                "shared_grants": [
+                    {
+                        "recipient_service": "shared-consumer",
+                        "step": "notify",
+                        "delivery_mode": "queue",
+                        "queue": "evt.shared.q",
+                    }
+                ],
+            },
+        )
+    ).status_code == 200
+
+    # Seed persistent subscription target queue (evt.sub.q)
+    assert (
+        await client.post(
+            "/api/v1/admin/services",
+            json={"service_name": "sub-consumer", "business_id": "biz-a"},
+        )
+    ).status_code == 201
+    sub_resp = await client.post(
+        "/api/v1/admin/subscriptions",
+        json={
+            "business_id": "biz-a",
+            "event_type": "doc.ready",
+            "recipient_service": "sub-consumer",
+            "step": "store",
+            "queue": "evt.sub.q",
+        },
+    )
+    assert sub_resp.status_code == 201
+
+    # 1. Task queue bound with default_event_type -> still "task"
+    create_task_resp = await client.post(
+        "/api/v1/admin/queues",
+        json={
+            "queue": "task.crawl.q",
+            "business_id": "biz-a",
+            "default_event_type": "doc.ready",
+        },
+    )
+    assert create_task_resp.status_code == 201
+    assert create_task_resp.json()["queue_type"] == "task"
+
+    # 2. Unmanaged active task queue -> "task"
+    assert (
+        await client.post("/api/v1/tasks", json={"queue": "task.unmanaged.q", "payload": {}})
+    ).status_code == 200
+
+    # 3. Register evt.sub.q via POST /api/v1/admin/queues -> "event"
+    create_evt_resp = await client.post(
+        "/api/v1/admin/queues",
+        json={"queue": "evt.sub.q", "business_id": "biz-a", "description": "Event sub queue"},
+    )
+    assert create_evt_resp.status_code == 201
+    assert create_evt_resp.json()["queue_type"] == "event"
+
+    # PATCH keeps accurate queue_type
+    patch_evt = await client.patch(
+        "/api/v1/admin/queues/evt.sub.q",
+        json={"description": "Updated event sub queue"},
+    )
+    assert patch_evt.status_code == 200
+    assert patch_evt.json()["queue_type"] == "event"
+
+    patch_task = await client.patch(
+        "/api/v1/admin/queues/task.crawl.q",
+        json={"description": "Updated task queue"},
+    )
+    assert patch_task.status_code == 200
+    assert patch_task.json()["queue_type"] == "task"
+
+    # GET single queue endpoints
+    assert (await client.get("/api/v1/admin/queues/evt.sub.q")).json()["queue_type"] == "event"
+    assert (await client.get("/api/v1/admin/queues/task.crawl.q")).json()["queue_type"] == "task"
+    assert (await client.get("/api/v1/queues/evt.shared.q/stats")).json()["queue_type"] == "event"
+    assert (await client.get("/api/v1/queues/evt.sub.q/stats")).json()["queue_type"] == "event"
+    assert (await client.get("/api/v1/queues/task.crawl.q/stats")).json()["queue_type"] == "task"
+
+    # Admin list & filter
+    all_admin = {q["queue"]: q["queue_type"] for q in (await client.get("/api/v1/admin/queues")).json()}
+    assert all_admin == {
+        "evt.shared.q": "event",
+        "evt.sub.q": "event",
+        "task.crawl.q": "task",
+        "task.unmanaged.q": "task",
+    }
+    assert [
+        q["queue"]
+        for q in (await client.get("/api/v1/admin/queues", params={"queue_type": "event"})).json()
+    ] == ["evt.shared.q", "evt.sub.q"]
+    assert [
+        q["queue"]
+        for q in (await client.get("/api/v1/admin/queues", params={"queue_type": "task"})).json()
+    ] == ["task.crawl.q", "task.unmanaged.q"]
+
+    # Monitor service list, stats & filter
+    _, monitor_headers = await seed_service(
+        app,
+        "monitor-svc",
+        business="biz-a",
+        grants=[Grant("monitor", "biz-a", "")],
+    )
+    all_monitor = {
+        q["queue"]: q["queue_type"]
+        for q in (await client.get("/api/v1/queues", headers=monitor_headers)).json()
+    }
+    assert all_monitor == {
+        "evt.shared.q": "event",
+        "evt.sub.q": "event",
+        "task.crawl.q": "task",
+        "task.unmanaged.q": "task",
+    }
+    assert [
+        q["queue"]
+        for q in (
+            await client.get(
+                "/api/v1/queues", params={"queue_type": "event"}, headers=monitor_headers
+            )
+        ).json()
+    ] == ["evt.shared.q", "evt.sub.q"]
+    assert [
+        q["queue"]
+        for q in (
+            await client.get(
+                "/api/v1/queues", params={"queue_type": "task"}, headers=monitor_headers
+            )
+        ).json()
+    ] == ["task.crawl.q", "task.unmanaged.q"]
+    assert (
+        await client.get("/api/v1/queues/evt.shared.q/stats", headers=monitor_headers)
+    ).json()["queue_type"] == "event"
+
+    # Disabling subscription keeps queue_type="event" while subscription_queues entry exists
+    assert (
+        await client.patch(
+            "/api/v1/admin/subscriptions/biz-a/doc.ready/sub-consumer/store",
+            json={"enabled": False},
+        )
+    ).status_code == 200
+    assert (await client.get("/api/v1/admin/queues/evt.sub.q")).json()["queue_type"] == "event"
+    assert (
+        await client.get("/api/v1/queues/evt.sub.q/stats", headers=monitor_headers)
+    ).json()["queue_type"] == "event"
+
+    # Invalid queue_type query parameter -> 422
+    assert (
+        await client.get("/api/v1/admin/queues", params={"queue_type": "invalid"})
+    ).status_code == 422
+    assert (
+        await client.get("/api/v1/queues", params={"queue_type": "invalid"}, headers=monitor_headers)
+    ).status_code == 422

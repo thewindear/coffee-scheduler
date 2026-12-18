@@ -134,7 +134,7 @@ export function TasksPage() {
 
   const queuesQuery = useQuery({
     queryKey: ['queues'],
-    queryFn: fetchQueues,
+    queryFn: () => fetchQueues(),
     enabled: canRead && canMonitor,
     refetchInterval,
   })

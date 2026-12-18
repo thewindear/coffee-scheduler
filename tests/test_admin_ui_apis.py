@@ -147,6 +147,7 @@ async def test_list_queues_aggregation_and_scoping(app_bundle):
     assert scoped_queues.json() == [
         {
             "queue": "q-active",
+            "queue_type": "task",
             "ready_count": 1,
             "running_count": 0,
             "dlq_count": 0,
