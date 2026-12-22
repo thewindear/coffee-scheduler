@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, Plus } from 'lucide-react'
+import { AlertCircle, Plus, Trash2 } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { extractApiDetail } from '@/features/cron-jobs/cronUtils'
+import { DeleteSubscriptionDialog } from '@/features/subscriptions/DeleteSubscriptionDialog'
 import { useKnownBusinessIds } from '@/hooks/useKnownBusinessIds'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
@@ -76,6 +77,7 @@ export function EventTypeDrawer({
   const [e2eTimeoutSeconds, setE2eTimeoutSeconds] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
   const [togglingKey, setTogglingKey] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<SubscriptionResponse | null>(null)
 
   const subscriptionsQuery = useQuery({
     queryKey: [
@@ -244,17 +246,20 @@ export function EventTypeDrawer({
       : 'cs.events.<business_id>.<event_type>')
   const effectivePartitions = kafkaPartitions.trim() || String(defaultKafkaPartitions)
 
+  const effectiveSuppressOutsideDismiss = suppressOutsideDismiss || deleteTarget !== null
+
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        className="sm:max-w-3xl"
-        onInteractOutside={(e) => {
-          if (suppressOutsideDismiss) e.preventDefault()
-        }}
-        onEscapeKeyDown={(e) => {
-          if (suppressOutsideDismiss) e.preventDefault()
-        }}
-      >
+    <>
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent
+          className="sm:max-w-3xl"
+          onInteractOutside={(e) => {
+            if (effectiveSuppressOutsideDismiss) e.preventDefault()
+          }}
+          onEscapeKeyDown={(e) => {
+            if (effectiveSuppressOutsideDismiss) e.preventDefault()
+          }}
+        >
         <SheetHeader>
           <SheetTitle>{isEditing ? t('eventTypes.edit') : t('eventTypes.create')}</SheetTitle>
           <SheetDescription>{t('eventTypes.subtitle')}</SheetDescription>
@@ -451,14 +456,26 @@ export function EventTypeDrawer({
                               {targetSummary}
                             </p>
                           </div>
-                          <Switch
-                            checked={sub.enabled}
-                            disabled={busy}
-                            aria-label={`${sub.recipient_service}:${sub.step}`}
-                            onCheckedChange={(checked) =>
-                              toggleSubscriptionMutation.mutate({ sub, nextEnabled: checked })
-                            }
-                          />
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <Switch
+                              checked={sub.enabled}
+                              disabled={busy}
+                              aria-label={`${sub.recipient_service}:${sub.step}`}
+                              onCheckedChange={(checked) =>
+                                toggleSubscriptionMutation.mutate({ sub, nextEnabled: checked })
+                              }
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                              aria-label={`${t('common.delete')} ${sub.recipient_service}:${sub.step}`}
+                              onClick={() => setDeleteTarget(sub)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
                         </div>
                       )
                     })}
@@ -493,6 +510,15 @@ export function EventTypeDrawer({
           </div>
         </form>
       </SheetContent>
-    </Sheet>
+      </Sheet>
+
+      <DeleteSubscriptionDialog
+        open={deleteTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDeleteTarget(null)
+        }}
+        subscription={deleteTarget}
+      />
+    </>
   )
 }

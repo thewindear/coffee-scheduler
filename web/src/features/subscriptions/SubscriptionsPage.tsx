@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useSearch } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { AlertTriangle, Info, Plus, RefreshCw, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, Info, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
 import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -21,6 +21,7 @@ import { isAdmin } from '@/lib/permissions'
 import type { SubscriptionsSearch } from '@/routes/router'
 import { useAuthStore } from '@/stores/authStore'
 import { CreateSubscriptionDialog } from './CreateSubscriptionDialog'
+import { DeleteSubscriptionDialog } from './DeleteSubscriptionDialog'
 
 function subscriptionRowKey(row: SubscriptionResponse): string {
   return `${row.business_id}\u0000${row.event_type}\u0000${row.recipient_service}\u0000${row.step}`
@@ -39,6 +40,7 @@ export function SubscriptionsPage() {
   const [appliedBusiness, setAppliedBusiness] = useState(search.business_id ?? '')
   const [appliedEventType, setAppliedEventType] = useState(search.event_type ?? '')
   const [createOpen, setCreateOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<SubscriptionResponse | null>(null)
   const [togglingKey, setTogglingKey] = useState<string | null>(null)
 
   useEffect(() => {
@@ -208,14 +210,22 @@ export function SubscriptionsPage() {
                 </Badge>
               )}
             </div>
-          ) : (
-            <Badge
-              variant="outline"
-              className="font-mono text-xs"
-              title={row.original.queue || undefined}
+          ) : row.original.queue ? (
+            <Link
+              to="/queues"
+              search={{ search: row.original.queue }}
+              onClick={(e) => e.stopPropagation()}
             >
-              {row.original.queue || '-'}
-            </Badge>
+              <Badge
+                variant="outline"
+                className="cursor-pointer font-mono text-xs hover:bg-accent hover:underline"
+                title={t('subscriptions.columns.queueLinkTitle', { queue: row.original.queue })}
+              >
+                {row.original.queue}
+              </Badge>
+            </Link>
+          ) : (
+            <span className="text-xs text-muted-foreground">-</span>
           ),
       },
       {
@@ -241,6 +251,25 @@ export function SubscriptionsPage() {
             </div>
           )
         },
+      },
+      {
+        id: 'actions',
+        header: t('common.actions'),
+        cell: ({ row }) => (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-destructive hover:text-destructive"
+            onClick={(e) => {
+              e.stopPropagation()
+              setDeleteTarget(row.original)
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>{t('common.delete')}</span>
+          </Button>
+        ),
       },
     ],
     [t, togglingKey, toggleMutation],
@@ -360,6 +389,14 @@ export function SubscriptionsPage() {
         onOpenChange={setCreateOpen}
         initialBusinessId={appliedBusiness || undefined}
         initialEventType={appliedEventType || undefined}
+      />
+
+      <DeleteSubscriptionDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null)
+        }}
+        subscription={deleteTarget}
       />
     </div>
   )

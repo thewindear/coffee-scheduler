@@ -69,12 +69,17 @@ export function QueuesPage() {
   const search = useSearch({ strict: false }) as QueuesSearch
 
   const [searchText, setSearchText] = useState(search.search ?? '')
+  const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>('all')
+  const [queueTypeFilter, setQueueTypeFilter] = useState<QueueTypeFilter>(
+    search.search ? 'all' : 'task',
+  )
 
   useEffect(() => {
     setSearchText(search.search ?? '')
+    if (search.search) {
+      setQueueTypeFilter('all')
+    }
   }, [search.search])
-  const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>('all')
-  const [queueTypeFilter, setQueueTypeFilter] = useState<QueueTypeFilter>('task')
   const [formOpen, setFormOpen] = useState(false)
   const [formMode, setFormMode] = useState<QueueFormMode>('create')
   const [editingQueue, setEditingQueue] = useState<AdminQueueResponse | null>(null)
@@ -289,6 +294,56 @@ export function QueuesPage() {
             <span className="font-mono text-xs text-muted-foreground">
               {retries ?? '-'} / {lease !== null ? `${lease}s` : '-'}
             </span>
+          )
+        },
+      },
+      {
+        id: 'retention',
+        header: () => t('queues.columns.retention'),
+        cell: ({ row }) => {
+          const sec = row.original.effective_task_retention_seconds
+          const action = row.original.effective_task_retention_action
+          const isInheritedDuration = row.original.task_retention_seconds === null
+          const isInheritedAction = row.original.task_retention_action === null
+          const isInherited = isInheritedDuration && isInheritedAction
+
+          let durationLabel: string
+          if (sec === 0) {
+            durationLabel = t('queues.retention.never')
+          } else if (sec % 86400 === 0) {
+            durationLabel = t('queues.retention.days', { count: sec / 86400 })
+          } else if (sec % 3600 === 0) {
+            durationLabel = t('queues.retention.hours', { count: sec / 3600 })
+          } else {
+            durationLabel = t('queues.retention.seconds', { count: sec })
+          }
+
+          return (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-xs whitespace-nowrap">{durationLabel}</span>
+                {sec > 0 && (
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      'px-1.5 py-0 font-mono text-[10px]',
+                      action === 'delete'
+                        ? 'border-amber-500/40 text-amber-600 dark:text-amber-400'
+                        : 'text-muted-foreground',
+                    )}
+                  >
+                    {action === 'delete'
+                      ? t('queues.retention.actionDelete')
+                      : t('queues.retention.actionExpire')}
+                  </Badge>
+                )}
+              </div>
+              {isInherited && (
+                <span className="text-[10px] text-muted-foreground">
+                  {t('queues.retention.inherited')}
+                </span>
+              )}
+            </div>
           )
         },
       },

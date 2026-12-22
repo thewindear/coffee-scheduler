@@ -14,6 +14,7 @@ const STATUS_STYLE_MAP: Record<string, string> = {
   KAFKA_PUBLISHED: 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400',
   PENDING_DISPATCH: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400',
   DEAD: 'border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400',
+  EXPIRED: 'border-zinc-500/30 bg-zinc-500/10 text-zinc-600 dark:text-zinc-400',
   FAILED: 'border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400',
   RETRY: 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400',
   SKIPPED: 'border-zinc-500/30 bg-zinc-500/10 text-zinc-600 dark:text-zinc-400',

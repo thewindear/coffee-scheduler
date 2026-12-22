@@ -52,15 +52,16 @@ if __name__ == "__main__":
 
 ## Configuration & Lifecycle Rules
 
-- **Three-tier inheritance**: `worker_id`, `capacity`, `poll_interval`, `auto_renew`, `extend_seconds`, and `execution_timeout` resolve in order `@task(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` defaults. Passing `None` explicitly (e.g. `execution_timeout=None` or `extend_seconds=None`) overrides an upper-tier non-`None` default.
+- **Three-tier inheritance**: `worker_id`, `capacity`, `poll_interval`, `auto_renew`, `extend_seconds`, and `execution_timeout` resolve in order `@task(...)` / `@on_event(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` defaults. Passing `None` explicitly (e.g. `execution_timeout=None` or `extend_seconds=None`) overrides an upper-tier non-`None` default.
+- **Event-name binding (`queue` delivery mode)**: Use `@app.on_event("media.asset.download.completed")` or `@router.on_event(..., business_id=..., step=...)` instead of hardcoding generated subscription queue names. `app.run()` calls `await app.resolve_event_subscriptions()` (backed by `GET /api/v1/sdk/queue-subscriptions`) **only when at least one event handler is registered**. On zero matches, `WorkerApp(auto_subscribe=True)` (default) calls `client.ensure_queue_subscription(...)` (`POST /api/v1/sdk/queue-subscriptions/ensure`) to idempotently create a default Redis queue subscription and logs at `INFO` when created (distinct queues per service for fan-out; same service replicas share one queue for load balancing); `auto_subscribe=False` fails fast with `RuntimeError`. `ensure` errors (`400`/`403`/`404`/`409`, e.g. already configured as Kafka/Webhook) and ambiguous matches fail fast with `RuntimeError`, target queue collisions fail fast atomically with `ValueError`, and disabled subscriptions log a warning and continue draining already-dispatched tasks. Use `await app.run_once_event(event_type, *, business_id=None, step=None)` for single-task debugging.
 - **Client ownership**:
   - `WorkerApp(base_url=..., token=...)` creates and auto-closes its `SchedulerClient` when `run()` or `async with app:` exits.
   - `WorkerApp(client=existing_client)` reuses `existing_client` without closing it.
 - **Registration contracts**:
   - Decorators return the original `async def` function unchanged for direct unit testing.
   - Sync `def` functions raise `TypeError` at registration.
-  - Duplicate `queue` registrations (including conflicts in `include_router`) raise `ValueError` atomically.
-  - Calling `app.run()` with no registered handlers raises `RuntimeError`; `app.run_once(queue)` raises `KeyError` for an unregistered queue.
+  - Duplicate `queue` or `(business_id, event_type, step)` registrations (including conflicts in `include_router`) raise `ValueError` atomically.
+  - Calling `app.run()` with no registered task or event handlers raises `RuntimeError`; `app.run_once(queue)` and `app.run_once_event(...)` raise `KeyError` when unregistered.
 - **Graceful shutdown & fail-fast**:
   - `await app.run(install_signal_handlers=True, shutdown_timeout=30.0)` stops pulling new tasks on `SIGINT`/`SIGTERM` or `app.stop()`, waits up to `shutdown_timeout` for in-flight tasks before cancelling stragglers.
   - Non-transient `pull` errors (e.g. HTTP `401`/`403`) fail fast: all other queues stop pulling and the exception propagates.

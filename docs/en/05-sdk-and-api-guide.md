@@ -69,10 +69,11 @@ app.include_router(router)
 | Feature / Method | Behavior |
 |---|---|
 | `WorkerApp(client=\|base_url=, token=, ...)` | Accepts an injected `SchedulerClient` or `base_url` + `token` (auto-closed on exit); `worker_id` defaults to `f"{socket.gethostname()}-{os.getpid()}"` |
-| Three-tier option inheritance | `@task(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` defaults; explicit `None` (e.g. `execution_timeout=None`) overrides upper-tier defaults |
-| `@app.task` / `@router.task` / `include_router` | Returns the original function unchanged for direct unit testing; sync functions raise `TypeError`, duplicate queues (including router conflicts) raise `ValueError` atomically |
+| Three-tier option inheritance | `@task(...)` / `@on_event(...)` > `TaskRouter(...)` > `WorkerApp(...)` > `Worker` defaults; explicit `None` (e.g. `execution_timeout=None`) overrides upper-tier defaults |
+| `@app.task` / `@router.task` / `include_router` | Returns the original function unchanged for direct unit testing; sync functions raise `TypeError`, duplicate queues or event keys (including router conflicts) raise `ValueError` atomically |
+| `@app.on_event(event_type, *, business_id=None, step=None, ...)` | Binds handlers by event name without hardcoding generated subscription queue names; `run()` resolves them via `/api/v1/sdk/queue-subscriptions` only when event handlers are registered (zero requests for pure `@app.task` apps). On zero matches, `auto_subscribe=True` (default) calls `POST /api/v1/sdk/queue-subscriptions/ensure` to idempotently create a default Redis queue subscription (distinct queues per service for fan-out, shared queue across replicas of the same service for load balancing; existing Kafka/Webhook subscriptions fail with `409` -> `RuntimeError`). Set `auto_subscribe=False` for strict fail-fast `RuntimeError`. Ambiguous matches raise `RuntimeError`; queue collisions raise `ValueError`; disabled subscriptions warn and still drain |
 | `await app.run(install_signal_handlers=True, shutdown_timeout=30.0)` | Handles `SIGINT`/`SIGTERM`, stops pulling new tasks and drains in-flight work up to `shutdown_timeout`; fails fast on non-transient errors (e.g. `401`/`403`) |
-| `app.stop()` / `await app.run_once(queue)` | Triggers graceful drain, or pulls and executes one task from `queue` (`KeyError` if unregistered) |
+| `app.stop()` / `await app.run_once(queue)` / `await app.run_once_event(...)` | Triggers graceful drain, or pulls and executes one task for a registered queue or event handler (`KeyError` if unregistered) |
 
 ```python
 worker = Worker(
@@ -158,6 +159,8 @@ See [examples/kafka_event_consumer.py](../../examples/kafka_event_consumer.py).
 | `POST` | `/api/v1/events/{event_id}/deliveries/{recipient_service}/{step}/rerun` | Rerun a downstream step from stored event results |
 | `POST` | `/api/v1/events/kafka-receipts/batch` | Batch-report Kafka consumption receipts from SDK |
 | `GET` | `/api/v1/sdk/kafka-config` | Fetch service-level Kafka connection config and enabled subscriptions |
+| `GET` | `/api/v1/sdk/queue-subscriptions` | Fetch service-level queue-mode event subscriptions (includes `enabled`, supports `version` / `304`) |
+| `POST` | `/api/v1/sdk/queue-subscriptions/ensure` | Idempotently get or auto-create a default Redis queue subscription and `pull` grant for an enabled `EventType` (returns `409` if already configured as Kafka/Webhook) |
 | `GET` | `/api/v1/traces/{trace_id}` | Inspect multi-hop events and tasks for a `trace_id` (includes `kafka_partition` & `kafka_offset`) |
 | `GET` | `/api/v1/deliveries/stats` | Delivery & processing statistics |
 | `GET` | `/api/v1/deliveries/backlog` | Pending dispatch and downstream task backlog |
@@ -174,7 +177,7 @@ See [examples/kafka_event_consumer.py](../../examples/kafka_event_consumer.py).
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/admin/workers` | List recently active workers |
-| `GET/POST/PATCH/DELETE` | `/api/v1/admin/queues` | Register/adopt queues, set defaults, pause/resume, safe delete |
+| `GET/POST/PATCH/DELETE` | `/api/v1/admin/queues` | Register/adopt queues, set defaults, task retention policy (`task_retention_seconds` / `task_retention_action`), pause/resume, safe delete |
 | `GET/PUT/DELETE` | `/api/v1/admin/event-types` | Manage dynamic event type configs (`kafka_topic`, `kafka_partitions` online expansion) |
 | `GET/POST/PATCH` | `/api/v1/admin/subscriptions` | Manage downstream subscriptions (`queue` / `kafka` delivery modes) |
 | `GET/POST/PATCH/DELETE` | `/api/v1/admin/services` | Manage services, credentials, and grants |

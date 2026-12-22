@@ -63,3 +63,39 @@ Web 管理台 SHALL 允许管理员在 `EventTypeDrawer`（仅编辑已存在事
 #### Scenario: 新建未保存事件类型时不展示订阅操作
 - **WHEN** 管理员打开 `EventTypeDrawer` 新建尚未保存的事件类型
 - **THEN** 抽屉不渲染已绑定订阅区块与「+ 添加订阅」按钮，避免在事件类型未创建前发起订阅请求。
+
+### Requirement: 订阅创建弹窗提供服务联想、队列名自动推荐与可选队列配置
+
+Web 管理台的 `CreateSubscriptionDialog` SHALL 在开通订阅时提供 `recipient_service` 服务下拉/搜索联想（优先按当前 `business_id` 展示可用服务），在 `delivery_mode="queue"` 下根据 `business_id`、`recipient_service`、`event_type` 与 `step` 自动推荐符合 1~64 字符且不含 `/` 规范的投递队列名，并提供默认折叠的「队列配置（可选）」区块以支持随订阅一次提交描述、默认重试次数与默认租约时长。
+
+#### Scenario: 选择服务后自动生成符合规范的队列名
+- **WHEN** 管理员在 `CreateSubscriptionDialog` 中填写或选择 `business_id`、`event_type`、`recipient_service`、`step` 且尚未手动修改 `queue`
+- **THEN** 弹窗自动填充符合点分命名规范且长度不超过 64 字符的推荐 `queue` 名称，并支持直接提交创建。
+
+#### Scenario: 手动修改队列名后不被自动覆盖
+- **WHEN** 管理员在推荐队列名生成后手动编辑了 `queue` 输入框，随后又调整 `step` 或 `event_type`
+- **THEN** 弹窗保留管理员手动输入的 `queue` 值，不再自动覆盖。
+
+#### Scenario: 展开可选队列配置并随订阅一次提交
+- **WHEN** 管理员在 `queue` 模式下展开「队列配置（可选）」，填写描述、默认重试与默认租约并点击确认
+- **THEN** 请求体携带 `queue_description`、`queue_default_max_retries`、`queue_default_lease_seconds` 调用 `POST /api/v1/admin/subscriptions`，创建成功后刷新订阅与队列管理列表缓存。
+
+### Requirement: 订阅列表与事件类型抽屉支持删除订阅与队列跳转
+
+Web 管理台 SHALL 在 `SubscriptionsPage` 与 `EventTypeDrawer`（「已绑定订阅」区块）中提供删除订阅入口及共享二次确认弹窗（`DeleteSubscriptionDialog`）。对于 `queue` 模式订阅，确认弹窗 SHALL 提供「同时清理无引用的空队列」勾选项并在后端返回 `409 Conflict` 时清晰展示阻塞原因；同时 `SubscriptionsPage` 中的目标队列标识 SHALL 支持点击跳转至对应队列管理或任务视图。
+
+#### Scenario: 在订阅列表确认删除订阅并可选清理空队列
+- **WHEN** 管理员在 `SubscriptionsPage` 点击某条 `queue` 模式订阅的「删除」按钮，在确认弹窗中勾选「同时清理无引用的空队列」并确认
+- **THEN** 前端携带 `cleanup_queue=true` 调用 `DELETE /api/v1/admin/subscriptions/...`，成功后弹出结果提示并刷新订阅、事件类型与队列管理列表。
+
+#### Scenario: 清理空队列遇阻塞时在弹窗内提示
+- **WHEN** 管理员勾选「同时清理无引用的空队列」提交删除，后端因队列非空或存在 Cron 引用返回 `409 Conflict`
+- **THEN** 弹窗保持打开并展示阻塞原因，管理员可取消勾选后再次点击确认，仅删除订阅而不删除队列。
+
+#### Scenario: 在事件类型编辑抽屉内删除订阅
+- **WHEN** 管理员在 `EventTypeDrawer` 的「已绑定订阅」列表中点击某条订阅的「删除」按钮并确认
+- **THEN** 复用 `DeleteSubscriptionDialog` 完成删除，抽屉内的订阅列表与事件列表的交付模式徽章立即刷新，且抽屉不会因弹窗交互被误关闭。
+
+#### Scenario: 从订阅列表点击目标队列快速跳转
+- **WHEN** 管理员在 `SubscriptionsPage` 点击某条 `queue` 模式订阅的目标队列 Badge
+- **THEN** 页面导航至对应队列的监控或任务视图，无需手动复制队列名切换菜单搜索。

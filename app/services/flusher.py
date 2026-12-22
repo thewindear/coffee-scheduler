@@ -92,7 +92,7 @@ class AsyncFlusher:
                         (incoming.lease_generation > TaskRecord.lease_generation)
                         | (
                             (incoming.lease_generation == TaskRecord.lease_generation)
-                            & TaskRecord.status.notin_(["SUCCEEDED", "DEAD"])
+                            & TaskRecord.status.notin_(["SUCCEEDED", "DEAD", "EXPIRED"])
                         )
                     )
                     updates = [
@@ -121,7 +121,7 @@ class AsyncFlusher:
                             (stmt.excluded.lease_generation > TaskRecord.lease_generation)
                             | (
                                 (stmt.excluded.lease_generation == TaskRecord.lease_generation)
-                                & TaskRecord.status.notin_(["SUCCEEDED", "DEAD"])
+                                & TaskRecord.status.notin_(["SUCCEEDED", "DEAD", "EXPIRED"])
                             )
                         ),
                     )
@@ -173,6 +173,7 @@ class AsyncFlusher:
                             tbl.c.created_at < bindparam("b_day_end"),
                             tbl.c.status != "SUCCEEDED",
                             tbl.c.status != "DEAD",
+                            tbl.c.status != "EXPIRED",
                             tbl.c.lease_generation < bindparam("b_lease_generation"),
                         )
                         .values(
@@ -192,6 +193,7 @@ class AsyncFlusher:
                             tbl.c.task_id == bindparam("b_task_id"),
                             tbl.c.status != "SUCCEEDED",
                             tbl.c.status != "DEAD",
+                            tbl.c.status != "EXPIRED",
                             tbl.c.lease_generation < bindparam("b_lease_generation"),
                         )
                         .values(

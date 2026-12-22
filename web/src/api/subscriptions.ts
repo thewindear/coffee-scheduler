@@ -44,6 +44,13 @@ export interface SubscriptionUpdateRequest {
   enabled: boolean
 }
 
+export interface SubscriptionDeleteResponse {
+  deleted: boolean
+  queue_unbound: boolean
+  queue_deleted: boolean
+  queue: string | null
+}
+
 export async function listSubscriptions(
   params?: SubscriptionListParams,
 ): Promise<SubscriptionResponse[]> {
@@ -70,6 +77,22 @@ export async function updateSubscriptionEnabled(
   const response = await apiClient.patch<SubscriptionResponse>(
     `/api/v1/admin/subscriptions/${encodeURIComponent(businessId)}/${encodeURIComponent(eventType)}/${encodeURIComponent(recipientService)}/${encodeURIComponent(step)}`,
     body,
+  )
+  return response.data
+}
+
+export async function deleteSubscription(
+  businessId: string,
+  eventType: string,
+  recipientService: string,
+  step: string,
+  options?: { cleanup_queue?: boolean },
+): Promise<SubscriptionDeleteResponse> {
+  const response = await apiClient.delete<SubscriptionDeleteResponse>(
+    `/api/v1/admin/subscriptions/${encodeURIComponent(businessId)}/${encodeURIComponent(eventType)}/${encodeURIComponent(recipientService)}/${encodeURIComponent(step)}`,
+    {
+      params: options?.cleanup_queue ? { cleanup_queue: true } : undefined,
+    },
   )
   return response.data
 }

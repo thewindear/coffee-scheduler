@@ -36,3 +36,15 @@ FastAPI 应用 SHALL 支持在 `web/dist` 存在时于根路径 `/` 托管前端
 #### Scenario: 访问前端路由与未知 API 路径的隔离行为
 - **WHEN** `web/dist` 存在时，客户端访问 `/` 或前端子路径 `/tasks`，以及访问未知后端路径 `/api/v1/not-exist`
 - **THEN** `/` 与 `/tasks` 返回 `index.html`（HTTP 200），而 `/api/v1/not-exist` 返回 HTTP 404 JSON，不被 SPA fallback 吞没。
+
+### Requirement: 队列管理界面支持配置与展示任务保留天数及超期策略
+
+管理端 `QueueFormDialog` SHALL 提供任务保留时长（支持按天/小时配置，留空继承全局默认 3 天，`0` 表示永不过期）与超期策略（继承默认 / `expire` 标记过期 / `delete` 物理删除）表单项；`QueuesPage` SHALL 展示各队列生效的保留天数与超期策略，且支持双语文案与 `EXPIRED` 状态徽章。
+
+#### Scenario: 在队列编辑弹窗中设置保留 7 天并选择 delete 策略
+- **WHEN** 管理员在 `QueueFormDialog` 中将保留时长设为 `7` 天、超期策略选为 `delete` 并保存
+- **THEN** 前端调用队列创建/更新接口传入 `task_retention_seconds=604800` 与 `task_retention_action="delete"`，列表刷新后正确展示 `7 天` 与 `delete` 策略标签。
+
+#### Scenario: 留空保留时长时展示继承的默认 3 天
+- **WHEN** 某队列未配置自定义保留时长与策略
+- **THEN** `QueuesPage` 列表展示其生效值（默认 `3 天` / `expire`）并标明继承自全局默认。

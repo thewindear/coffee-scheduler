@@ -175,6 +175,34 @@ class KafkaConfigResponse:
 
 
 @dataclass(frozen=True, slots=True)
+class QueueSubscriptionItem:
+    business_id: str
+    event_type: str
+    step: str
+    queue: str
+    enabled: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class QueueSubscriptionsResponse:
+    service_name: str
+    config_version: str
+    business_id: str | None = None
+    subscriptions: list[QueueSubscriptionItem] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class EnsureQueueSubscriptionResult:
+    business_id: str
+    event_type: str
+    recipient_service: str
+    step: str
+    queue: str
+    enabled: bool = True
+    created: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class KafkaReceiptItem:
     event_id: str
     step: str
@@ -591,6 +619,42 @@ class SchedulerClient:
             connection=conn,
             subscriptions=subs,
         )
+
+    async def get_queue_subscriptions(
+        self, *, version: str | None = None
+    ) -> QueueSubscriptionsResponse | None:
+        """Fetch service-level queue-mode event subscriptions (None on 304)."""
+        params = {"version": version} if version is not None else None
+        response = await self._http.get("sdk/queue-subscriptions", params=params)
+        if response.status_code == 304:
+            return None
+        response.raise_for_status()
+        data = response.json()
+        subs = [_from_mapping(QueueSubscriptionItem, item) for item in data.get("subscriptions", [])]
+        return QueueSubscriptionsResponse(
+            service_name=data["service_name"],
+            business_id=data.get("business_id"),
+            config_version=data["config_version"],
+            subscriptions=subs,
+        )
+
+    async def ensure_queue_subscription(
+        self,
+        event_type: str,
+        *,
+        business_id: str | None = None,
+        step: str | None = None,
+    ) -> EnsureQueueSubscriptionResult:
+        """Idempotently ensure a default queue-mode subscription for this service."""
+        body = _compact(
+            {
+                "event_type": event_type,
+                "business_id": business_id,
+                "step": step,
+            }
+        )
+        data = await self._request("POST", "sdk/queue-subscriptions/ensure", body)
+        return _from_mapping(EnsureQueueSubscriptionResult, data)
 
     async def report_kafka_receipts_batch(
         self, receipts: Sequence[KafkaReceiptItem | Mapping[str, Any]]

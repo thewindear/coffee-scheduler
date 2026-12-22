@@ -1,6 +1,7 @@
 from .app import TaskRouter, WorkerApp
 from .client import (
     EmitEvent,
+    EnsureQueueSubscriptionResult,
     EventEmitItem,
     EventEmitResult,
     KafkaConfigResponse,
@@ -8,6 +9,8 @@ from .client import (
     KafkaReceiptBatchResult,
     KafkaReceiptItem,
     KafkaSubscriptionItem,
+    QueueSubscriptionItem,
+    QueueSubscriptionsResponse,
     SchedulerClient,
     Task,
     TaskAckResult,
@@ -22,6 +25,7 @@ from .worker import Handler, HandlerResult, JobError, Worker, resolve_result
 __all__ = [
     "ConcurrencyMode",
     "EmitEvent",
+    "EnsureQueueSubscriptionResult",
     "EventContext",
     "EventEmitItem",
     "EventEmitResult",
@@ -34,6 +38,8 @@ __all__ = [
     "KafkaReceiptBatchResult",
     "KafkaReceiptItem",
     "KafkaSubscriptionItem",
+    "QueueSubscriptionItem",
+    "QueueSubscriptionsResponse",
     "SchedulerClient",
     "Task",
     "TaskAckResult",

@@ -2,13 +2,13 @@ import asyncio
 import logging
 import time
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from croniter import croniter
 from fastapi import HTTPException
 from redis.exceptions import LockNotOwnedError
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.access import load_identity
@@ -18,13 +18,19 @@ from app.core.logging import log_event
 from app.core.metrics import TASKS_NACKED
 from app.core.redis_client import RedisLuaManager
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms
-from app.models.tables import CronJob, ServiceIdentity, TaskRecord
+from app.models.tables import CronJob, QueueRecord, ServiceIdentity, TaskRecord
 from app.schemas.tasks import TaskSubmitRequest
 from app.services.dispatcher import TERMINAL_PRUNE_FIELDS, TaskDispatcher, _decode
 from app.services.flusher import AsyncFlusher
 
 logger = logging.getLogger(__name__)
 CRON_LOCK_SECONDS = 5
+RETENTION_LOCK_SECONDS = 30
+RETENTION_CANDIDATE_STATUSES = ("DELAYED", "READY", "DEAD")
+RETENTION_EXPIRED_RECEIPT = {
+    "error_code": "RETENTION_EXPIRED",
+    "error_message": "Task exceeded retention window",
+}
 
 
 class SchedulerEngine:
@@ -155,7 +161,7 @@ class SchedulerEngine:
                     for db_row in db_rows:
                         outcome, rc, wid, gen, next_run_at, svc = persistent_updates[db_row.task_id]
                         if (
-                            db_row.status not in ("SUCCEEDED", "DEAD")
+                            db_row.status not in ("SUCCEEDED", "DEAD", "EXPIRED")
                             and db_row.lease_generation <= gen
                         ):
                             db_row.lease_generation = gen
@@ -341,6 +347,154 @@ class SchedulerEngine:
             except TimeoutError:
                 pass
 
+    async def expire_retention_once(self) -> int:
+        lock_key = f"{self.redis_mgr.prefix}:lock:task_retention"
+        lock = self.redis.lock(lock_key, timeout=RETENTION_LOCK_SECONDS)
+        if not await lock.acquire(blocking=False):
+            return 0
+        try:
+            now_utc = datetime.now(UTC).replace(tzinfo=None)
+            now_ms = int(time.time() * 1000)
+            batch_limit = self.settings.task_retention_batch_size
+            default_seconds = self.settings.default_task_retention_seconds
+            default_action = self.settings.default_task_retention_action
+
+            async with self.session_factory() as session:
+                queue_rows = (
+                    await session.execute(
+                        select(
+                            QueueRecord.queue,
+                            QueueRecord.task_retention_seconds,
+                            QueueRecord.task_retention_action,
+                        )
+                    )
+                ).all()
+
+                action_overrides: dict[str, str | None] = {}
+                custom_retention_queues: dict[str, int] = {}
+                for q_name, q_seconds, q_action in queue_rows:
+                    action_overrides[q_name] = q_action
+                    if q_seconds is not None:
+                        custom_retention_queues[q_name] = q_seconds
+
+                candidates: list[tuple[str, str, datetime]] = []
+                remaining = batch_limit
+
+                for q_name, q_seconds in custom_retention_queues.items():
+                    if remaining <= 0:
+                        break
+                    if q_seconds <= 0:
+                        continue
+                    cutoff = now_utc - timedelta(seconds=q_seconds)
+                    rows = (
+                        await session.execute(
+                            select(TaskRecord.task_id, TaskRecord.queue, TaskRecord.created_at)
+                            .where(
+                                TaskRecord.queue == q_name,
+                                TaskRecord.status.in_(RETENTION_CANDIDATE_STATUSES),
+                                TaskRecord.created_at <= cutoff,
+                            )
+                            .order_by(TaskRecord.created_at.asc())
+                            .limit(remaining)
+                        )
+                    ).all()
+                    candidates.extend((r[0], r[1], r[2]) for r in rows)
+                    remaining -= len(rows)
+
+                if remaining > 0 and default_seconds > 0:
+                    cutoff = now_utc - timedelta(seconds=default_seconds)
+                    conds = [
+                        TaskRecord.status.in_(RETENTION_CANDIDATE_STATUSES),
+                        TaskRecord.created_at <= cutoff,
+                    ]
+                    if custom_retention_queues:
+                        conds.append(TaskRecord.queue.notin_(list(custom_retention_queues)))
+                    rows = (
+                        await session.execute(
+                            select(TaskRecord.task_id, TaskRecord.queue, TaskRecord.created_at)
+                            .where(*conds)
+                            .order_by(TaskRecord.created_at.asc())
+                            .limit(remaining)
+                        )
+                    ).all()
+                    candidates.extend((r[0], r[1], r[2]) for r in rows)
+
+            if not candidates:
+                return 0
+
+            script = self.redis_mgr.get_script("expire_task")
+            to_expire: list[tuple[str, datetime]] = []
+            to_delete: list[tuple[str, datetime]] = []
+            queue_stats: dict[str, dict[str, Any]] = {}
+
+            for tid, q_name, created_at in candidates:
+                action = action_overrides.get(q_name) or default_action
+                stats = queue_stats.setdefault(
+                    q_name,
+                    {"action": action, "evicted_count": 0, "skipped_running_count": 0},
+                )
+                raw_outcome = await script(
+                    keys=[
+                        self.redis_mgr.task_key(tid),
+                        self.redis_mgr.ready_key(q_name),
+                        self.redis_mgr.delay_key(self.redis_mgr.delay_shard_for(tid)),
+                        self.redis_mgr.dlq_key(q_name),
+                    ],
+                    args=[tid, str(now_ms)],
+                )
+                outcome = _decode(raw_outcome)
+                if outcome == "SKIPPED_RUNNING":
+                    stats["skipped_running_count"] += 1
+                    continue
+                stats["evicted_count"] += 1
+                if action == "delete":
+                    to_delete.append((tid, created_at))
+                else:
+                    to_expire.append((tid, created_at))
+
+            if to_expire or to_delete:
+                async with self.session_factory.begin() as session:
+                    for tid, created_at in to_expire:
+                        await session.execute(
+                            update(TaskRecord)
+                            .where(
+                                TaskRecord.task_id == tid,
+                                TaskRecord.created_at == created_at,
+                                TaskRecord.status.in_(RETENTION_CANDIDATE_STATUSES),
+                            )
+                            .values(
+                                status="EXPIRED",
+                                finished_at=now_ms,
+                                receipt=RETENTION_EXPIRED_RECEIPT,
+                            )
+                        )
+                    for tid, created_at in to_delete:
+                        await session.execute(
+                            delete(TaskRecord).where(
+                                TaskRecord.task_id == tid,
+                                TaskRecord.created_at == created_at,
+                                TaskRecord.status.in_(RETENTION_CANDIDATE_STATUSES),
+                            )
+                        )
+
+            total_evicted = 0
+            for q_name, stats in queue_stats.items():
+                total_evicted += stats["evicted_count"]
+                if stats["evicted_count"] > 0 or stats["skipped_running_count"] > 0:
+                    log_event(
+                        logger,
+                        logging.INFO,
+                        "tasks_retention_expired",
+                        queue=q_name,
+                        action=stats["action"],
+                        evicted_count=stats["evicted_count"],
+                        skipped_running_count=stats["skipped_running_count"],
+                    )
+            return total_evicted
+        finally:
+            with suppress(LockNotOwnedError):
+                await lock.release()
+
     async def _maintain_partitions(self) -> None:
         await ensure_task_records_partitions(
             self.engine, days_ahead=self.settings.partition_precreate_days
@@ -368,6 +522,14 @@ class SchedulerEngine:
             asyncio.create_task(
                 self._run_periodic("partitions", 3600_000, self._maintain_partitions),
                 name="sched-partitions",
+            ),
+            asyncio.create_task(
+                self._run_periodic(
+                    "retention",
+                    self.settings.task_retention_interval_ms,
+                    self.expire_retention_once,
+                ),
+                name="sched-retention",
             ),
         ]
         if self.delivery_dispatcher is not None:

@@ -14,6 +14,7 @@
 | **优先级 & 延迟队列** | 支持 `0–9` 级优先级（同级 FIFO），支持 `delay_seconds` 与 `run_at_ms` 精确定时 |
 | **租约、心跳 & 防脑裂** | 每次领取签发递增 `lease_generation`，支持 `auto_renew` 续租，过期自动回收且拦截旧代次提交（`409`） |
 | **自动重试 & 死信队列** | 指数退避重试，超限或显式拒绝进入 `DEAD` 死信队列（DLQ），支持单条与批量重跑 |
+| **队列任务保留与自动清理** | 全局默认保留 3 天（`0` 为永不过期），支持队列级覆盖与 `expire`（标记 `EXPIRED`）/ `delete`（物理删除）策略，原子跳过执行中（`RUNNING`）任务 |
 | **多级结果派发（Task + Event）** | 支持自驱上报事件（`POST /api/v1/events`）与 Worker ACK 顺带发射事件（`emit_event`），支持 Pull 队列与 Kafka 共享 Topic 双交付模式、事件类型级分区配置与在线扩容、派发 `partition`/`offset` 追踪及单步定向补跑 |
 | **多租户细粒度 RBAC** | 基于服务身份、可轮换凭证与作用域授权（`business_id` / `queue` / `event_type`） |
 | **动态配置无需重启** | 队列参数、暂停/恢复消费、事件类型配置与下游订阅均可热更新 |
@@ -31,7 +32,7 @@ flowchart LR
     W["Worker 集群（Pull / Heartbeat / ACK / NACK）"] <-->|"Bearer Token"| API
     API <-->|"Lua 原子脚本"| R["Redis（Delay / Ready / Lease / DLQ）"]
     API <-->|"同步 / 异步刷盘"| M["MySQL（按天 RANGE 分区）"]
-    S["Scheduler Engine（Pump / Reaper / Cron / Flusher / Delivery）"] <--> R
+    S["Scheduler Engine（Pump / Reaper / Retention / Cron / Flusher / Delivery）"] <--> R
     S --> M
 ```
 

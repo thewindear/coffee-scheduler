@@ -112,6 +112,9 @@ server {
 | `RETRY_BASE_DELAY_MS` | `1000` | 指数退避基数（毫秒） |
 | `MAX_RECEIPT_BYTES` | `16384` | ACK/NACK 回执最大字节数（16KB） |
 | `TASK_HASH_TTL_SECONDS` | `300` | Redis 终态存根保留时间（秒） |
+| `DEFAULT_TASK_RETENTION_SECONDS` | `259200` | 全局默认队列任务保留时长（秒，默认 3 天，`0` 表示永不过期；可被队列级 `task_retention_seconds` 覆盖） |
+| `DEFAULT_TASK_RETENTION_ACTION` | `expire` | 任务超期后的默认 MySQL 处理策略（`expire` 标记 `EXPIRED` 终态 / `delete` 物理删除 `task_records`；可被队列级 `task_retention_action` 覆盖） |
+| `TASK_RETENTION_INTERVAL_MS` / `TASK_RETENTION_BATCH_SIZE` | `60000` / `200` | 后台保留期清理循环（`sched-retention`）扫描间隔（毫秒）与单批清理上限 |
 | `IDEMPOTENCY_TTL_SECONDS` | `86400` | 幂等键保留时间（秒） |
 | `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Worker 在线心跳统计窗口（秒） |
 | `PARTITION_PRECREATE_DAYS` / `MAX_QUERY_SPAN_DAYS` | `7` / `7` | MySQL 按天分区预创建天数与单次查询最大时间跨度 |

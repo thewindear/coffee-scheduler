@@ -18,7 +18,12 @@ from app.core.access import Identity, forbidden
 from app.core.config import Settings
 from app.core.delivery_config import default_kafka_topic
 from app.core.metadata_cache import MetadataCache
-from app.core.subscriptions import open_subscription, set_subscription_enabled
+from app.core.subscriptions import (
+    SubscriptionDeleteConflictError,
+    delete_subscription,
+    open_subscription,
+    set_subscription_enabled,
+)
 from app.models.tables import EventSubscription, EventTypeConfigRecord, QueueRecord
 from app.services.dispatcher import TaskDispatcher
 from app.services.kafka_publisher import KafkaAdminError, KafkaClientProtocol
@@ -108,6 +113,13 @@ class SubscriptionResponse(BaseModel):
     webhook_timeout_seconds: int | None = None
     webhook_max_retries: int | None = None
     enabled: bool
+
+
+class SubscriptionDeleteResponse(BaseModel):
+    deleted: bool
+    queue_unbound: bool
+    queue_deleted: bool
+    queue: str | None = None
 
 
 def _require_admin(identity: Identity) -> None:
@@ -310,3 +322,80 @@ async def update_subscription(
             scope="subscription", business_id=business_id, event_type=event_type
         )
     return resp
+
+
+@router.delete(
+    "/{business_id}/{event_type}/{recipient_service}/{step}",
+    response_model=SubscriptionDeleteResponse,
+)
+async def delete_subscription_endpoint(
+    business_id: str,
+    event_type: str,
+    recipient_service: str,
+    step: str,
+    cleanup_queue: bool = Query(default=False),
+    identity: Identity = Depends(get_identity),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+    cache: MetadataCache | None = Depends(get_metadata_cache),
+) -> SubscriptionDeleteResponse:
+    _require_admin(identity)
+    queue_stats_blockers: list[str] = []
+    if cleanup_queue:
+        target_queue: str | None = None
+        async with session_factory() as session:
+            sub = await session.get(
+                EventSubscription,
+                (business_id, event_type, recipient_service, step),
+            )
+            if sub is not None and sub.delivery_mode == "queue" and sub.queue:
+                target_queue = sub.queue
+        if target_queue is not None:
+            stats = await dispatcher.get_queue_stats(target_queue, identity)
+            if stats.ready_count > 0:
+                queue_stats_blockers.append("ready_tasks")
+            if stats.running_count > 0:
+                queue_stats_blockers.append("running_tasks")
+            if stats.dlq_count > 0:
+                queue_stats_blockers.append("dlq_tasks")
+
+    async with session_factory.begin() as session:
+        try:
+            result = await delete_subscription(
+                session,
+                business_id,
+                event_type,
+                recipient_service,
+                step,
+                cleanup_queue=cleanup_queue,
+                queue_stats_blockers=queue_stats_blockers,
+            )
+        except SubscriptionDeleteConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+        except ValueError as exc:
+            msg = str(exc)
+            if "does not exist" in msg:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg) from exc
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
+
+    if result.queue_deleted and result.queue:
+        await dispatcher.delete_queue_config(result.queue)
+    if cache is not None:
+        await cache.publish_invalidation(
+            scope="subscription", business_id=business_id, event_type=event_type
+        )
+        if result.queue_unbound and result.queue:
+            await cache.publish_invalidation(scope="subscription_queue", queue=result.queue)
+            await cache.publish_invalidation(scope="service", service_name=recipient_service)
+        if result.queue_deleted and result.queue:
+            await cache.publish_invalidation(scope="queue_binding", queue=result.queue)
+
+    return SubscriptionDeleteResponse(
+        deleted=result.deleted,
+        queue_unbound=result.queue_unbound,
+        queue_deleted=result.queue_deleted,
+        queue=result.queue,
+    )

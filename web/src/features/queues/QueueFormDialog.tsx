@@ -11,6 +11,7 @@ import {
 } from '@/api/event-types'
 import {
   type AdminQueueResponse,
+  type TaskRetentionAction,
   createQueue,
   updateQueue,
 } from '@/api/queues'
@@ -64,6 +65,9 @@ export function QueueFormDialog({
   const [description, setDescription] = useState('')
   const [defaultMaxRetries, setDefaultMaxRetries] = useState('')
   const [defaultLeaseSeconds, setDefaultLeaseSeconds] = useState('')
+  const [retentionValue, setRetentionValue] = useState('')
+  const [retentionUnit, setRetentionUnit] = useState<'days' | 'hours'>('days')
+  const [retentionAction, setRetentionAction] = useState<'' | TaskRetentionAction>('')
   const [paused, setPaused] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [quickCreateOpen, setQuickCreateOpen] = useState(false)
@@ -92,6 +96,21 @@ export function QueueFormDialog({
           ? String(initialQueue.default_lease_seconds)
           : '',
       )
+      const sec = initialQueue.task_retention_seconds
+      if (sec === null || sec === undefined) {
+        setRetentionValue('')
+        setRetentionUnit('days')
+      } else if (sec === 0) {
+        setRetentionValue('0')
+        setRetentionUnit('days')
+      } else if (sec % 86400 === 0) {
+        setRetentionValue(String(sec / 86400))
+        setRetentionUnit('days')
+      } else {
+        setRetentionValue(String(Math.round((sec / 3600) * 100) / 100))
+        setRetentionUnit('hours')
+      }
+      setRetentionAction(initialQueue.task_retention_action ?? '')
       setPaused(initialQueue.paused)
     } else {
       setQueueName('')
@@ -100,6 +119,9 @@ export function QueueFormDialog({
       setDescription('')
       setDefaultMaxRetries('')
       setDefaultLeaseSeconds('')
+      setRetentionValue('')
+      setRetentionUnit('days')
+      setRetentionAction('')
       setPaused(false)
     }
     setFormError(null)
@@ -137,6 +159,8 @@ export function QueueFormDialog({
       description: string | null
       default_max_retries: number | null
       default_lease_seconds: number | null
+      task_retention_seconds: number | null
+      task_retention_action: TaskRetentionAction | null
       paused: boolean
     }) => createQueue(payload),
     onSuccess: (created) => {
@@ -161,6 +185,8 @@ export function QueueFormDialog({
       description: string | null
       default_max_retries: number | null
       default_lease_seconds: number | null
+      task_retention_seconds: number | null
+      task_retention_action: TaskRetentionAction | null
       paused: boolean
     }) => updateQueue(initialQueue!.queue, payload),
     onSuccess: (updated) => {
@@ -210,6 +236,17 @@ export function QueueFormDialog({
       parsedLease = val
     }
 
+    let parsedRetentionSeconds: number | null = null
+    if (retentionValue.trim() !== '') {
+      const val = Number(retentionValue.trim())
+      if (!Number.isInteger(val) || val < 0) {
+        setFormError(t('queues.form.taskRetentionRange'))
+        return
+      }
+      parsedRetentionSeconds =
+        val === 0 ? 0 : val * (retentionUnit === 'days' ? 86400 : 3600)
+    }
+
     const common = {
       business_id: businessId.trim() ? businessId.trim() : null,
       default_event_type:
@@ -217,6 +254,8 @@ export function QueueFormDialog({
       description: description.trim() ? description.trim() : null,
       default_max_retries: parsedRetries,
       default_lease_seconds: parsedLease,
+      task_retention_seconds: parsedRetentionSeconds,
+      task_retention_action: retentionAction === '' ? null : retentionAction,
       paused,
     }
 
@@ -530,6 +569,65 @@ export function QueueFormDialog({
                 disabled={pending}
                 className="font-mono text-sm"
               />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="queue-retention">{t('queues.form.taskRetention')}</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="queue-retention"
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={retentionValue}
+                  onChange={(e) => setRetentionValue(e.target.value)}
+                  placeholder={t('queues.form.taskRetentionPlaceholder')}
+                  disabled={pending}
+                  className="font-mono text-sm"
+                />
+                <Select
+                  value={retentionUnit}
+                  onValueChange={(val) => setRetentionUnit(val as 'days' | 'hours')}
+                  disabled={pending}
+                >
+                  <SelectTrigger className="w-24 shrink-0 text-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="days">{t('queues.form.unitDays')}</SelectItem>
+                    <SelectItem value="hours">{t('queues.form.unitHours')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <p className="text-xs text-muted-foreground">{t('queues.form.taskRetentionHint')}</p>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="queue-retention-action">{t('queues.form.taskRetentionAction')}</Label>
+              <Select
+                value={retentionAction || '__inherit__'}
+                onValueChange={(val) =>
+                  setRetentionAction(val === '__inherit__' ? '' : (val as TaskRetentionAction))
+                }
+                disabled={pending}
+              >
+                <SelectTrigger id="queue-retention-action" className="text-sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__inherit__">
+                    {t('queues.form.taskRetentionActionInherit')}
+                  </SelectItem>
+                  <SelectItem value="expire">
+                    {t('queues.form.taskRetentionActionExpire')}
+                  </SelectItem>
+                  <SelectItem value="delete">
+                    {t('queues.form.taskRetentionActionDelete')}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 

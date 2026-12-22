@@ -52,7 +52,7 @@ import {
   parseDatetimeInputToIso,
 } from './taskUtils'
 
-const STATUS_OPTIONS = ['PENDING', 'READY', 'DELAYED', 'RUNNING', 'SUCCEEDED', 'DEAD'] as const
+const STATUS_OPTIONS = ['PENDING', 'READY', 'DELAYED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'EXPIRED'] as const
 const RANGE_OPTIONS: TimeRangePreset[] = ['1h', '6h', '24h', '3d', '7d', 'custom']
 
 export function TasksPage() {

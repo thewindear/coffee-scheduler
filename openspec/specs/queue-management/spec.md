@@ -145,3 +145,71 @@ Web 后台 `QueuesPage` SHALL 为管理员提供新建、纳管、编辑、暂�
 #### Scenario: 停用订阅后队列仍维持事件队列分类
 - **WHEN** 某事件订阅在 `event_subscriptions` 中被设为 `enabled=false`，但其目标队列仍存在于 `subscription_queues` 中
 - **THEN** 该队列的 `queue_type` 仍保持 `"event"`，与运行时禁止向订阅队列直接提交任务的隔离语义一致。
+
+### Requirement: 开通 queue 模式事件订阅时自动纳管队列
+
+系统 SHALL 在开通 `delivery_mode="queue"` 的事件订阅时检查目标队列是否已登记于 `queue_records`；若尚未登记，系统 MUST 在同一事务内自动创建对应的 `QueueRecord`（归属订阅的 `business_id`），并在事务提交后同步 Redis 队列配置与发布缓存失效通知。`SubscriptionCreateRequest` SHALL 支持可选的 `queue_description`、`queue_default_max_retries`、`queue_default_lease_seconds` 参数用于初始化新纳管的队列；若目标队列已登记，系统 MUST 保留其既有配置不予覆盖，且 MUST 拒绝跨业务归属的冲突绑定。
+
+#### Scenario: 开通订阅时自动创建未登记的队列记录
+- **WHEN** 管理员调用 `POST /api/v1/admin/subscriptions` 开通 `delivery_mode="queue"` 的订阅，且目标 `queue` 在 `queue_records` 中不存在
+- **THEN** 系统在同一事务内创建 `SubscriptionQueue`、`EventSubscription` 与 `QueueRecord`（`business_id` 等于订阅的 `business_id`，未提供描述时写入默认描述），事务提交后将队列配置同步到 Redis 并失效 `queue_binding` 缓存，队列管理页立即可见该队列为「已注册」状态。
+
+#### Scenario: 开通订阅时透传可选队列默认参数
+- **WHEN** 管理员为新队列开通 `queue` 模式订阅并同时提供 `queue_description`、`queue_default_max_retries` 与 `queue_default_lease_seconds`
+- **THEN** 自动创建的 `QueueRecord` 与同步到 Redis 的队列配置使用上述传入值。
+
+#### Scenario: 复用已登记的同业务队列时保留既有参数
+- **WHEN** 管理员开通 `queue` 模式订阅指向同业务下已存在的 `QueueRecord`，即使请求中携带了新的可选队列参数
+- **THEN** 订阅创建成功，但既有 `QueueRecord` 的描述、默认重试、默认租约与暂停状态均保持不变，不会被覆盖。
+
+#### Scenario: 绑定其他业务的已登记队列返回冲突
+- **WHEN** 管理员开通 `business_id="meta"` 的 `queue` 模式订阅，但目标 `queue` 已在 `queue_records` 中登记为 `business_id="amz"`
+- **THEN** 系统拒绝请求并返回 `409 Conflict`，不写入订阅记录或修改原队列归属。
+
+### Requirement: 服务端支持规范化生成订阅目标队列名
+
+`app/core/subscriptions.py` SHALL 提供 `suggest_subscription_queue_name(business_id, recipient_service, event_type, step)` 函数，生成符合 1~64 字符且不含 `/` 的目标队列名（与管理端 `queueNameUtils.ts` 规则一致），并在与既有 `SubscriptionQueue` 归属冲突或与 `default_event_type` 自环时附加确定性短哈希后缀规避冲突。
+
+#### Scenario: 正常生成规范化目标队列名并限制长度
+- **WHEN** 输入 `business_id="meta"`、`recipient_service="etl-service"`、`event_type="media.asset.download.completed"`、`step="default"`
+- **THEN** 返回不含 `/` 且长度不超过 64 字符的点分队列名（如 `meta.etl.media.asset.download.default`）。
+
+#### Scenario: 候选队列名冲突时附加确定性短哈希
+- **WHEN** 默认生成的候选队列名已被其他业务/服务占用或存在直接自环风险
+- **THEN** 生成逻辑在 64 字符上限内附加 6 位确定性 SHA-256 后缀以避免冲突。
+
+### Requirement: 服务端提供幂等默认 Redis 队列订阅自动开通接口
+
+系统 SHALL 提供 `POST /api/v1/sdk/queue-subscriptions/ensure` 接口（使用 `AuthenticatedRoute` 鉴权，限定于 `identity.service_name`），允许已认证服务为已启用的 `EventType` 幂等获取或自动开通 `delivery_mode="queue"` 订阅、自动纳管 `QueueRecord` 并授予 `pull` 权限，同时保护已显式配置为 `kafka` 或 `webhook` 的订阅不被重复创建或覆盖。
+
+#### Scenario: 首次调用自动开通默认 Queue 订阅与授权
+- **WHEN** 归属 `meta` 业务的 `etl-service` 调用 `POST /api/v1/sdk/queue-subscriptions/ensure` 传入 `{"event_type": "media.asset.download.completed"}`，且 `(meta, media.asset.download.completed)` 已启用且该服务尚未订阅
+- **THEN** 服务端使用 `step="default"` 创建 `QueueRecord`、`SubscriptionQueue`、`EventSubscription(delivery_mode="queue")` 及 `Grant("pull", "meta", queue)`，同步 Redis 队列配置并失效相关元数据缓存，返回 `201 Created` 且 `created=true`。
+
+#### Scenario: 并发或重复调用幂等复用已有 Queue 订阅
+- **WHEN** 同服务再次调用（或多副本并发调用）`ensure` 且对应 `queue` 订阅已存在
+- **THEN** 服务端返回 `200 OK`、`created=false` 及既有目标队列名，不会产生重复订阅或冲突报错。
+
+#### Scenario: 已显式配置为 Kafka 或 Webhook 时返回 409 拒绝自动建队列
+- **WHEN** 该服务对目标事件已配置 `delivery_mode="kafka"` 或 `delivery_mode="webhook"` 订阅
+- **THEN** 接口返回 `409 Conflict`，提示该订阅已指定为 Kafka/Webhook 模式，不会创建额外的 Redis 队列订阅。
+
+#### Scenario: 事件类型不存在、未启用或跨业务越权时拒绝创建
+- **WHEN** 目标 `event_type` 不存在、已停用，或非管理员服务尝试为非自身 `business_id` 开通订阅
+- **THEN** 服务端分别返回 `404 Not Found`（不存在）、`400 Bad Request`（未启用）或 `403 Forbidden`（越权），不创建任何队列或订阅记录。
+
+### Requirement: 队列元数据支持配置任务保留时长与超期策略
+
+系统 SHALL 在 `queues` 表（`QueueRecord`）中新增可空字段 `task_retention_seconds`（>= 0，单位秒）与 `task_retention_action`（`"expire" | "delete"`），附带 Alembic 迁移 `0014_add_queue_task_retention.py` 与中文列注释；`POST /api/v1/admin/queues`、`PATCH /api/v1/admin/queues/{queue}` 与 `AdminQueueResponse` SHALL 支持设置/清空这两项覆盖配置并返回解析后的 `effective_task_retention_seconds` 与 `effective_task_retention_action`。
+
+#### Scenario: 未单独配置时继承全局默认 3 天与 expire 策略
+- **WHEN** 管理员创建队列时未传入 `task_retention_seconds` 与 `task_retention_action`
+- **THEN** 数据库中两者为 `null`，接口响应中 `effective_task_retention_seconds` 为 `259200`（3 天），`effective_task_retention_action` 为 `"expire"`。
+
+#### Scenario: 队列级覆写保留时长为 7 天及 delete 策略
+- **WHEN** 管理员调用 `PATCH /api/v1/admin/queues/{queue}` 设置 `task_retention_seconds=604800` 与 `task_retention_action="delete"`
+- **THEN** 更新成功，响应中 `effective_task_retention_seconds` 为 `604800`，`effective_task_retention_action` 为 `"delete"`。
+
+#### Scenario: 非法保留时长或动作被拒绝
+- **WHEN** 管理员传入负数 `task_retention_seconds` 或非 `"expire" | "delete"` 的 `task_retention_action`
+- **THEN** 接口返回 HTTP `422 Unprocessable Entity`。

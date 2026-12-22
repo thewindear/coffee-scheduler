@@ -1,5 +1,6 @@
 from functools import lru_cache
 from ipaddress import ip_network
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -36,6 +37,10 @@ class Settings(BaseSettings):
 
     max_receipt_bytes: int = 16384
     task_hash_ttl_seconds: int = 300
+    default_task_retention_seconds: int = Field(default=259200, ge=0)
+    default_task_retention_action: Literal["expire", "delete"] = "expire"
+    task_retention_interval_ms: int = Field(default=60000, ge=1000)
+    task_retention_batch_size: int = Field(default=200, ge=1, le=2000)
     idempotency_ttl_seconds: int = 86400
     worker_heartbeat_ttl_seconds: int = Field(default=60, ge=1)
     trusted_proxy_ips: list[str] = Field(default_factory=list)

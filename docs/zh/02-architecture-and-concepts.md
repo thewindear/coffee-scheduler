@@ -19,6 +19,7 @@ flowchart LR
     API <-->|"强同步 / 异步刷盘"| M["MySQL（按天 RANGE 分区 + 事件/订阅表）"]
     S["Scheduler Engine"] -->|"Delay Pump（到期搬运）"| R
     S -->|"Lease Reaper（过期租约回收）"| R
+    S -->|"Retention Cleaner（超期淘汰）"| R
     S -->|"Cron Scanner（定时生成）"| R
     S -->|"Async Flusher（批量刷盘）"| M
     S -->|"Delivery Dispatcher（事件订阅派发）"| M
@@ -26,7 +27,7 @@ flowchart LR
 
 ### 为什么是 Redis + MySQL 双存储？
 
-- **Redis（热路径调度）**：所有高频调度动作（`enqueue`、`pull`、`heartbeat`、`ack`、`nack`、`pump`、`reap_lease`）均通过 **Redis Lua 脚本**原子执行，无锁竞争、延迟极低。
+- **Redis（热路径调度）**：所有高频调度动作（`enqueue`、`pull`、`heartbeat`、`ack`、`nack`、`pump`、`reap_lease`、`expire_task`）均通过 **Redis Lua 脚本**原子执行，无锁竞争、延迟极低。
 - **MySQL（持久化与查询）**：`task_records` 使用 **按天 RANGE 分区 + UUIDv7**，配合 `Async Flusher` 批量落盘（普通任务）或状态强同步（派发链路任务），兼顾海量历史查询与审计能力。
 
 ### Redis 核心数据结构
@@ -72,6 +73,9 @@ stateDiagram-v2
     RUNNING --> DELAYED: "Lease Reaper 租约超时回收（未超重试上限）"
     RUNNING --> DEAD: "NACK（retryable=false）或重试耗尽"
     DEAD --> READY: "人工重试（单任务 retry 或 DLQ 批量 retry）"
+    DELAYED --> EXPIRED: "超过保留时长（expire 策略）"
+    READY --> EXPIRED: "超过保留时长（expire 策略）"
+    DEAD --> EXPIRED: "超过保留时长（expire 策略）"
 ```
 
 ---
@@ -98,6 +102,12 @@ stateDiagram-v2
 ### 4.5 指数退避重试与死信队列（DLQ）
 - 发生可重试失败（`NACK retryable=true` 或租约超时）时，调度器按 `RETRY_BASE_DELAY_MS * 2^(retry_count - 1)` 计算退避时间后重新放回延迟队列。
 - 当 `retry_count >= max_retries` 或 Worker 显式上报 `retryable=false` 时，任务进入 `DEAD` 状态并写入 `cs:dlq:{queue}`，等待人工排查后通过单任务重试或批量重跑恢复。
+
+### 4.6 队列任务保留期与自动清理（Retention）
+- 全局默认保留时长为 **3 天（`259200` 秒）**，可在管理端按队列通过 `task_retention_seconds` 覆盖（`0` 表示永不过期）并通过 `task_retention_action` 选择超期处理策略：
+  - `expire`（默认）：清理 Redis 后将 MySQL `task_records.status` 更新为 `EXPIRED`，并写入 `{"error_code": "RETENTION_EXPIRED", ...}` 回执以便排查。
+  - `delete`：清理 Redis 后分批物理删除对应的 `task_records` 行（不删除 `event_records` 或 `delivery_dispatches`）。
+- 后台 `sched-retention` 循环通过原子脚本 `app/lua/expire_task.lua` 移除超龄的 `READY` / `DELAYED` / `DEAD` 任务，并严格跳过正在执行中（`RUNNING`）的任务。
 
 ---
 

@@ -73,6 +73,7 @@
     "RUNNING": "执行中",
     "SUCCEEDED": "成功",
     "DEAD": "死信",
+    "EXPIRED": "已过期",
     "RETRY": "重试中",
     "DELIVERED": "已派发",
     "FAILED": "失败",
@@ -187,6 +188,7 @@
       "businessId": "所属业务",
       "defaultEvent": "默认触发事件",
       "defaults": "默认重试 / 租约",
+      "retention": "保留策略",
       "ready": "就绪 (Ready)",
       "running": "执行中 (Running)",
       "dlq": "死信 (DLQ)",
@@ -233,6 +235,16 @@
       "defaultMaxRetries": "默认最大重试次数 (0-20)",
       "defaultLeaseSeconds": "默认租约时长秒数 (1-86400)",
       "fallbackPlaceholder": "留空回退全局配置",
+      "taskRetention": "任务保留时长",
+      "taskRetentionPlaceholder": "留空继承默认 (3 天)",
+      "taskRetentionHint": "留空继承全局默认（3 天）；填 0 表示永不过期",
+      "taskRetentionRange": "任务保留时长需为大于或等于 0 的整数",
+      "unitDays": "天",
+      "unitHours": "小时",
+      "taskRetentionAction": "超期清理策略",
+      "taskRetentionActionInherit": "继承全局默认",
+      "taskRetentionActionExpire": "标记为 EXPIRED（保留排查记录）",
+      "taskRetentionActionDelete": "物理删除任务记录",
       "paused": "暂停消费",
       "pausedHint": "开启后允许继续入队，但 Worker 拉取将返回空列表",
       "saving": "保存中...",
@@ -255,6 +267,15 @@
     },
     "viewTasks": "任务列表",
     "viewDlq": "死信队列",
+    "retention": {
+      "never": "永不过期",
+      "days": "{{count}} 天",
+      "hours": "{{count}} 小时",
+      "seconds": "{{count}} 秒",
+      "actionExpire": "expire",
+      "actionDelete": "delete",
+      "inherited": "默认策略"
+    },
     "empty": "未找到匹配的队列"
   },
   "workers": {
@@ -628,6 +649,7 @@
       "enabled": "启用状态",
       "deliveryMode": "交付模式",
       "target": "目标（队列 / Topic / URL）",
+      "queueLinkTitle": "查看队列 {{queue}}",
       "secretConfigured": "已配置签名密钥"
     },
     "dialog": {
@@ -677,7 +699,20 @@
     "toast": {
       "created": "订阅开通成功",
       "toggledOn": "已启用订阅 {{service}} / {{step}}",
-      "toggledOff": "已停用订阅 {{service}} / {{step}}"
+      "toggledOff": "已停用订阅 {{service}} / {{step}}",
+      "deleted": "订阅已删除",
+      "deletedQueueUnbound": "订阅已删除，并已解绑孤儿队列 {{queue}}",
+      "deletedWithQueue": "订阅已删除，并已清理空队列 {{queue}}"
+    },
+    "deleteDialog": {
+      "title": "确认删除事件订阅",
+      "description": "删除后该订阅将停止接收新事件。此操作不可撤销。",
+      "historyNotice": "历史投递记录（DeliveryDispatch / EventRecord / TaskRecord）会被保留，仅移除订阅关系。",
+      "cleanupQueueLabel": "同时清理无引用的空队列",
+      "cleanupQueueHint": "仅当队列 {{queue}} 无其他订阅引用、无待消费/在途/死信任务且未被 Cron 引用时才会被删除。",
+      "conflictTitle": "队列存在阻塞项，无法连带删除（409）",
+      "conflictHint": "当前订阅与队列均未发生变更。您可以取消勾选「同时清理无引用的空队列」后再次点击确认，仅删除订阅。",
+      "confirm": "确认删除"
     },
     "mode": {
       "queue": "Queue（拉取队列）",

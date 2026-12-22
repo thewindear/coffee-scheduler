@@ -1,6 +1,7 @@
 import { apiClient } from './client'
 
 export type QueueType = 'task' | 'event'
+export type TaskRetentionAction = 'expire' | 'delete'
 
 export interface QueueStatsResponse {
   queue: string
@@ -20,6 +21,10 @@ export interface AdminQueueResponse extends QueueStatsResponse {
   description: string | null
   default_max_retries: number | null
   default_lease_seconds: number | null
+  task_retention_seconds: number | null
+  task_retention_action: TaskRetentionAction | null
+  effective_task_retention_seconds: number
+  effective_task_retention_action: TaskRetentionAction
   paused: boolean
   created_at: string | null
   updated_at: string | null
@@ -44,6 +49,8 @@ export interface QueueCreateRequest {
   description?: string | null
   default_max_retries?: number | null
   default_lease_seconds?: number | null
+  task_retention_seconds?: number | null
+  task_retention_action?: TaskRetentionAction | null
   paused?: boolean
 }
 
@@ -53,6 +60,8 @@ export interface QueueUpdateRequest {
   description?: string | null
   default_max_retries?: number | null
   default_lease_seconds?: number | null
+  task_retention_seconds?: number | null
+  task_retention_action?: TaskRetentionAction | null
   paused?: boolean
 }
 

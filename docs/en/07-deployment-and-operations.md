@@ -58,6 +58,9 @@ python -m app.worker_scheduler
 | `RETRY_BASE_DELAY_MS` | `1000` | Exponential backoff base (ms) |
 | `MAX_RECEIPT_BYTES` | `16384` | Maximum ACK/NACK body size (16KB) |
 | `TASK_HASH_TTL_SECONDS` | `300` | Redis terminal tombstone TTL (seconds) |
+| `DEFAULT_TASK_RETENTION_SECONDS` | `259200` | Global default queue task retention in seconds (3 days; `0` = never expire; overridable per queue via `task_retention_seconds`) |
+| `DEFAULT_TASK_RETENTION_ACTION` | `expire` | Default MySQL action for expired tasks (`expire` marks `EXPIRED` / `delete` physically removes `task_records`; overridable per queue via `task_retention_action`) |
+| `TASK_RETENTION_INTERVAL_MS` / `TASK_RETENTION_BATCH_SIZE` | `60000` / `200` | Background retention cleanup loop (`sched-retention`) interval (ms) & batch size limit |
 | `IDEMPOTENCY_TTL_SECONDS` | `86400` | Idempotency key TTL (seconds) |
 | `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Active worker window (seconds) |
 | `PARTITION_PRECREATE_DAYS` / `MAX_QUERY_SPAN_DAYS` | `7` / `7` | Daily MySQL partition pre-creation & max query span |

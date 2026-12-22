@@ -19,6 +19,7 @@ flowchart LR
     API <-->|"Sync / Async Flush"| M["MySQL (Daily RANGE Partitions + Events/Subscriptions)"]
     S["Scheduler Engine"] -->|"Delay Pump"| R
     S -->|"Lease Reaper"| R
+    S -->|"Retention Cleaner"| R
     S -->|"Cron Scanner"| R
     S -->|"Async Flusher"| M
     S -->|"Delivery Dispatcher"| M
@@ -26,7 +27,7 @@ flowchart LR
 
 ### Why Redis + MySQL?
 
-- **Redis (Hot Path)**: Every high-frequency scheduling transition (`enqueue`, `pull`, `heartbeat`, `ack`, `nack`, `pump`, `reap_lease`) executes atomically inside **Redis Lua scripts** with sub-millisecond latency.
+- **Redis (Hot Path)**: Every high-frequency scheduling transition (`enqueue`, `pull`, `heartbeat`, `ack`, `nack`, `pump`, `reap_lease`, `expire_task`) executes atomically inside **Redis Lua scripts** with sub-millisecond latency.
 - **MySQL (Persistent Store)**: `task_records` uses **daily RANGE partitioning + UUIDv7** for automatic partition pruning. Normal tasks flush asynchronously via `Async Flusher`, while delivery-pipeline tasks sync key state transitions directly for end-to-end auditability.
 
 ### Redis Key Layout
@@ -72,6 +73,9 @@ stateDiagram-v2
     RUNNING --> DELAYED: "Lease Reaper reclaims expired lease"
     RUNNING --> DEAD: "NACK (retryable=false) or retries exhausted"
     DEAD --> READY: "Manual single retry or DLQ batch retry"
+    DELAYED --> EXPIRED: "Exceeded retention (expire action)"
+    READY --> EXPIRED: "Exceeded retention (expire action)"
+    DEAD --> EXPIRED: "Exceeded retention (expire action)"
 ```
 
 ---
@@ -83,6 +87,10 @@ stateDiagram-v2
 - **Idempotency (`idempotency_key`)**: Duplicate submissions within `IDEMPOTENCY_TTL_SECONDS` (default 24h) return the existing `task_id` with `deduplicated: true`.
 - **Leases & `lease_generation`**: Every `pull` assigns `lease_expire_at_ms` and increments `lease_generation` (`1` on first pull). Long-running tasks renew via `/heartbeat` (or `Worker(..., auto_renew=True)`). If a lease expires and another worker re-pulls (`lease_generation=2`), a stale ACK with `lease_generation=1` is rejected with **`409 Conflict`**.
 - **Exponential Backoff & DLQ**: Retryable failures re-enter `DELAYED` with `RETRY_BASE_DELAY_MS * 2^(retry_count - 1)`. Exhausted retries or `retryable=false` move the task to `DEAD` and push its ID onto `cs:dlq:{queue}`.
+- **Queue Task Retention & Auto-Cleanup**: Global default retention is **3 days (`259200s`)**, overridable per queue via `task_retention_seconds` (`0` = never expire) and `task_retention_action`:
+  - `expire` (default): evicts Redis data and updates MySQL `task_records.status` to `EXPIRED` with a `RETENTION_EXPIRED` receipt for auditing.
+  - `delete`: evicts Redis data and physically deletes overdue `task_records` rows in batches (preserving `event_records` and `delivery_dispatches`).
+  - The background `sched-retention` loop uses atomic `app/lua/expire_task.lua` to clean overdue `READY` / `DELAYED` / `DEAD` tasks while strictly skipping in-flight `RUNNING` tasks.
 
 ---
 

@@ -48,14 +48,14 @@
 
 ### Requirement: 多队列并发调度与现有 Worker 语义复用
 
-`WorkerApp` SHALL 为每个已注册队列启动独立的 `Worker` 轮询与执行循环，在同一事件循环中按各队列配置的 `capacity` 并发执行任务，并完全沿用现有 `Worker` 的租约续租、`execution_timeout`、`resolve_result`（含 `EmitEvent`）及 ACK/NACK 语义；未注册任何队列时调用 `run()` MUST 抛出 `RuntimeError`。
+`WorkerApp` SHALL 为每个已注册队列（含启动时由 `@app.on_event` 解析绑定的目标队列）启动独立的 `Worker` 轮询与执行循环，在同一事件循环中按各队列配置的 `capacity` 并发执行任务，并完全沿用现有 `Worker` 的租约续租、`execution_timeout`、`resolve_result`（含 `EmitEvent`）及 ACK/NACK 语义；当既未注册任何队列处理器也未注册任何事件处理器时调用 `run()` MUST 抛出 `RuntimeError`。
 
 #### Scenario: 单进程同时消费多个队列
 - **WHEN** `WorkerApp` 注册了 `"documents.inspect"`（`capacity=2`）与 `"documents.archive"`（`capacity=1`）并运行 `await app.run()`
 - **THEN** 两个队列各自独立按自身 `capacity` 和 `poll_interval` 拉取并并发执行任务，互不阻塞。
 
 #### Scenario: 空注册时调用 run() 报错
-- **WHEN** `WorkerApp` 未注册任何队列处理器即调用 `await app.run()`
+- **WHEN** `WorkerApp` 既未注册任何队列处理器也未注册任何事件处理器即调用 `await app.run()`
 - **THEN** `run()` 立即抛出 `RuntimeError`。
 
 #### Scenario: 使用 run_once 调试执行单个队列任务
@@ -89,3 +89,71 @@
 #### Scenario: 现有单队列 Worker 用法不受影响
 - **WHEN** 既有业务代码或测试继续使用 `Worker(client, "feed.etl", "etl-1").run(handler)` 或 `Worker(...).execute(task, handler)`
 - **THEN** 其参数签名、返回值与执行/续租/超时/ACK/NACK 行为与变更前完全一致。
+
+### Requirement: 服务端提供 Queue 模式订阅发现接口
+
+系统 SHALL 提供 `GET /api/v1/sdk/queue-subscriptions` 接口（使用 `AuthenticatedRoute` 鉴权），仅返回当前认证身份 `identity.service_name` 名下 `delivery_mode="queue"` 且 `queue` 非空的 `EventSubscription` 记录，按 `(business_id, event_type, step)` 升序排列，并包含 `enabled` 状态、`service_name`、`business_id` 与 `config_version`。
+
+#### Scenario: 返回当前服务的 Queue 订阅并隔离其他服务与交付模式
+- **WHEN** 服务 `etl-service` 调用 `GET /api/v1/sdk/queue-subscriptions`，且数据库中同时存在 `etl-service` 的 `queue` 订阅、`etl-service` 的 `kafka`/`webhook` 订阅以及其他服务的 `queue` 订阅
+- **THEN** 响应状态码为 `200`，仅包含 `etl-service` 的 `queue` 订阅项（含 `business_id`、`event_type`、`step`、`queue`、`enabled`），并附带 `service_name="etl-service"`、`business_id`（来自 `identity.business_id`）及 `config_version`。
+
+#### Scenario: 保留已停用的 Queue 订阅用于排空历史任务
+- **WHEN** 服务 `etl-service` 名下存在一条 `enabled=False` 的 `queue` 订阅
+- **THEN** `GET /api/v1/sdk/queue-subscriptions` 仍返回该订阅项，且其 `enabled` 字段为 `false`。
+
+#### Scenario: 版本号未变化时返回 304 Not Modified
+- **WHEN** 客户端携带 `?version=<config_version>` 请求 `GET /api/v1/sdk/queue-subscriptions` 且与当前服务端计算的 `config_version` 一致
+- **THEN** 服务端返回 HTTP `304 Not Modified` 并在响应头中包含 `ETag: <config_version>`。
+
+### Requirement: SchedulerClient 支持查询 Queue 订阅列表
+
+`coffee_scheduler_worker` SHALL 导出 `QueueSubscriptionItem` 与 `QueueSubscriptionsResponse` 数据类，并在 `SchedulerClient` 上提供 `get_queue_subscriptions(*, version: str | None = None) -> QueueSubscriptionsResponse | None`。
+
+#### Scenario: 正常拉取与 304 响应解析
+- **WHEN** 调用 `await client.get_queue_subscriptions()` 收到 `200` 响应
+- **THEN** 返回包含 `service_name`、`business_id`、`config_version` 和 `QueueSubscriptionItem` 列表的 `QueueSubscriptionsResponse`；当携带匹配 `version` 收到 `304` 响应时返回 `None`。
+
+### Requirement: SchedulerClient 支持调用默认队列订阅自动开通接口
+
+`coffee_scheduler_worker` SHALL 导出 `EnsureQueueSubscriptionResult` 数据类，并在 `SchedulerClient` 上提供 `ensure_queue_subscription(event_type, *, business_id=None, step=None) -> EnsureQueueSubscriptionResult` 方法调用 `POST /api/v1/sdk/queue-subscriptions/ensure`。
+
+#### Scenario: 通过 SDK 自动开通并解析响应
+- **WHEN** 调用 `await client.ensure_queue_subscription("media.asset.download.completed")`
+- **THEN** 向 `POST sdk/queue-subscriptions/ensure` 发送请求并返回包含 `business_id`、`event_type`、`recipient_service`、`step`、`queue`、`enabled` 与 `created` 的 `EnsureQueueSubscriptionResult`。
+
+### Requirement: WorkerApp 与 TaskRouter 支持按事件名注册处理器
+
+`WorkerApp` SHALL 提供 `@app.on_event(event_type, *, business_id=None, step=None, ...)` 装饰器与 `app.add_event(...)` 方法，`TaskRouter` SHALL 提供对应的 `@router.on_event(...)` 与 `router.add_event(...)`；注册 MUST 校验处理器为异步函数、`event_type`（及非空的 `business_id`/`step`）为非空字符串、拒绝重复注册 `(business_id, event_type, step)` 键，复用 `@on_event` > `TaskRouter` > `WorkerApp` > `Worker` 默认值的三层参数继承，并在 `include_router` 时原子合并队列路由与事件路由。
+
+#### Scenario: 通过 TaskRouter 按事件名注册并聚合到 WorkerApp
+- **WHEN** 子模块使用 `@router.on_event("media.asset.download.completed")` 装饰异步函数 `handle_media`，入口模块调用 `app.include_router(router)`
+- **THEN** `handle_media` 函数原样返回，且 `app` 原子合并该事件注册及 `router` 中的队列注册。
+
+#### Scenario: 重复注册同一事件键或传入同步函数时立即报错
+- **WHEN** 对同一个 `(business_id, event_type, step)` 键重复调用 `@app.on_event` / `add_event` / `include_router`，或装饰同步 `def` 函数
+- **THEN** 重复注册抛出 `ValueError`，同步函数抛出 `TypeError`。
+
+### Requirement: 启动时自动解析事件绑定并执行严格 Fail-fast 校验
+
+`WorkerApp` SHALL 提供 `auto_subscribe: bool = True` 配置项以及幂等的 `await app.resolve_event_subscriptions()`（并在 `WorkerApp.run()` 启动前按需调用）：仅在存在事件注册时请求 `GET /api/v1/sdk/queue-subscriptions`，按 `显式 business_id > 响应 business_id > 跨业务通配` 与 `event_type`、可选 `step` 匹配订阅，并在唯一匹配时绑定目标队列；对零匹配，当 `auto_subscribe=True` 时 SHALL 调用 `ensure_queue_subscription(...)` 自动开通默认 Redis 队列订阅（`created=True` 时记录 INFO 日志），当 `auto_subscribe=False` 时 MUST 抛出 `RuntimeError`；对多匹配歧义、`ensure` 返回 `409`/`400`/`404` 及目标队列冲突 MUST 在启动任何消费循环前快速失败。
+
+#### Scenario: auto_subscribe=True 时零匹配自动开通并绑定队列
+- **WHEN** `WorkerApp(client=client, auto_subscribe=True)` 注册 `@app.on_event("media.asset.download.completed")`，且首次查询返回 0 条匹配
+- **THEN** `resolve_event_subscriptions()` 自动调用 `ensure_queue_subscription("media.asset.download.completed", business_id=..., step=...)`，记录 INFO 日志并绑定服务端返回的默认目标队列。
+
+#### Scenario: auto_subscribe=False 时零匹配保持严格 Fail-fast
+- **WHEN** `WorkerApp(client=client, auto_subscribe=False)` 注册 `@app.on_event("does.not.exist")` 且服务端返回 0 条匹配
+- **THEN** `resolve_event_subscriptions()` 不调用 `ensure`，直接抛出包含服务名、查询条件及候选订阅信息的 `RuntimeError`。
+
+#### Scenario: 目标事件已显式配置为 Kafka 时快速失败并给出清晰提示
+- **WHEN** `auto_subscribe=True` 且调用 `ensure_queue_subscription` 返回 HTTP `409 Conflict`（已配置为 Kafka/Webhook）
+- **THEN** `resolve_event_subscriptions()` 抛出包含服务端提示信息的 `RuntimeError`，阻止启动 Redis 队列消费循环。
+
+#### Scenario: 多个不同服务各自自动开通独立队列实现扇出
+- **WHEN** 两个不同服务 `svc-a` 与 `svc-b` 分别以各自 Token 启动并注册 `@app.on_event("media.asset.download.completed")`
+- **THEN** 服务端分别为 `svc-a` 与 `svc-b` 自动创建各自独立的目标队列，后续发射的 1 条事件会同时派发给两个服务各一份；同一服务多副本启动则收敛到同一队列做负载均衡。
+
+#### Scenario: 唯一匹配、停用告警、多匹配歧义与纯队列零请求保持既有语义
+- **WHEN** 已有唯一匹配（含 `enabled=False` 告警排空）、存在多条匹配歧义、目标队列冲突，或仅使用 `@app.task` 注册队列
+- **THEN** 行为与 `sdk-event-queue-binding` 规格保持完全一致，且纯 `@app.task` 应用不发起任何订阅查询或 `ensure` 请求。

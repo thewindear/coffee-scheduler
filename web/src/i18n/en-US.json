@@ -73,6 +73,7 @@
     "RUNNING": "Running",
     "SUCCEEDED": "Succeeded",
     "DEAD": "Dead",
+    "EXPIRED": "Expired",
     "RETRY": "Retry",
     "DELIVERED": "Delivered",
     "FAILED": "Failed",
@@ -187,6 +188,7 @@
       "businessId": "Business ID",
       "defaultEvent": "Default Event",
       "defaults": "Retries / Lease",
+      "retention": "Retention",
       "ready": "Ready",
       "running": "Running",
       "dlq": "DLQ",
@@ -233,6 +235,16 @@
       "defaultMaxRetries": "Default Max Retries (0-20)",
       "defaultLeaseSeconds": "Default Lease Seconds (1-86400)",
       "fallbackPlaceholder": "Leave blank for global default",
+      "taskRetention": "Task Retention",
+      "taskRetentionPlaceholder": "Default (3d)",
+      "taskRetentionHint": "Leave blank to inherit global default (3 days); enter 0 for never expire",
+      "taskRetentionRange": "Task retention must be a non-negative integer",
+      "unitDays": "Days",
+      "unitHours": "Hours",
+      "taskRetentionAction": "Expiry Action",
+      "taskRetentionActionInherit": "Inherit Global Default",
+      "taskRetentionActionExpire": "Mark as EXPIRED (keep record)",
+      "taskRetentionActionDelete": "Physically delete record",
       "paused": "Pause Consumption",
       "pausedHint": "New tasks can still be enqueued, but worker pulls will return empty",
       "saving": "Saving...",
@@ -255,6 +267,15 @@
     },
     "viewTasks": "Tasks",
     "viewDlq": "DLQ",
+    "retention": {
+      "never": "Never",
+      "days": "{{count}}d",
+      "hours": "{{count}}h",
+      "seconds": "{{count}}s",
+      "actionExpire": "expire",
+      "actionDelete": "delete",
+      "inherited": "Default"
+    },
     "empty": "No matching queues found"
   },
   "workers": {
@@ -628,6 +649,7 @@
       "enabled": "Enabled",
       "deliveryMode": "Mode",
       "target": "Target (Queue / Topic / URL)",
+      "queueLinkTitle": "View queue {{queue}}",
       "secretConfigured": "HMAC Secret Configured"
     },
     "dialog": {
@@ -677,7 +699,20 @@
     "toast": {
       "created": "Subscription created",
       "toggledOn": "Enabled subscription {{service}} / {{step}}",
-      "toggledOff": "Disabled subscription {{service}} / {{step}}"
+      "toggledOff": "Disabled subscription {{service}} / {{step}}",
+      "deleted": "Subscription deleted",
+      "deletedQueueUnbound": "Subscription deleted and orphan queue {{queue}} unbound",
+      "deletedWithQueue": "Subscription deleted and empty queue {{queue}} removed"
+    },
+    "deleteDialog": {
+      "title": "Delete Event Subscription",
+      "description": "This subscription will stop receiving new events. This action cannot be undone.",
+      "historyNotice": "Historical delivery records (DeliveryDispatch / EventRecord / TaskRecord) are preserved; only the subscription binding is removed.",
+      "cleanupQueueLabel": "Also delete unreferenced empty queue",
+      "cleanupQueueHint": "Queue {{queue}} will only be deleted if no other subscriptions, pending/running/DLQ tasks, or cron jobs reference it.",
+      "conflictTitle": "Queue cannot be deleted due to blockers (409)",
+      "conflictHint": "Neither the subscription nor the queue was changed. Uncheck \"Also delete unreferenced empty queue\" and confirm again to delete only the subscription.",
+      "confirm": "Delete"
     },
     "mode": {
       "queue": "Queue (Pull)",

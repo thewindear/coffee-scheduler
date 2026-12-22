@@ -14,6 +14,7 @@ A high-throughput, pull-based asynchronous task scheduler built with Python, **R
 | **Priority & Delayed Queues** | `0–9` priority levels (FIFO within each level) plus `delay_seconds` and `run_at_ms` scheduling |
 | **Leases, Heartbeats & Anti-Split-Brain** | Monotonic `lease_generation` on every pull, `auto_renew` heartbeats, automatic lease reaping, and `409 Conflict` protection against stale ACKs |
 | **Exponential Backoff & DLQ** | Automatic retries with exponential backoff; exhausted or non-retryable tasks enter `DEAD` / DLQ for single or batch replay |
+| **Queue Task Retention & Cleanup** | Global 3-day default retention (`0` = never expire) with per-queue overrides, configurable `expire` (`EXPIRED` status) / `delete` (physical removal) actions, and atomic skipping of in-flight `RUNNING` tasks |
 | **Multi-Stage Result Delivery (Task + Event)** | Supports autonomous event emission (`POST /api/v1/events`) and Worker ACK `emit_event`, dual Pull-queue and Kafka shared-topic delivery, per-event-type `kafka_partitions` with online expansion, `partition`/`offset` dispatch tracing, and step-level reruns |
 | **Multi-Tenant Scoped RBAC** | Service identities, rotatable credentials, and grants scoped by `business_id`, `queue`, and `event_type` |
 | **Zero-Restart Dynamic Config** | Hot-update queue defaults, pause/resume consumption, event type configs, and subscriptions |
@@ -31,7 +32,7 @@ flowchart LR
     W["Worker Pool (Pull / Heartbeat / ACK / NACK)"] <-->|"Bearer Token"| API
     API <-->|"Atomic Lua Scripts"| R["Redis (Delay / Ready / Lease / DLQ)"]
     API <-->|"Sync / Async Flush"| M["MySQL (Daily RANGE Partitions)"]
-    S["Scheduler Engine (Pump / Reaper / Cron / Flusher / Delivery)"] <--> R
+    S["Scheduler Engine (Pump / Reaper / Retention / Cron / Flusher / Delivery)"] <--> R
     S --> M
 ```
 

@@ -1,7 +1,7 @@
 # Coffee Scheduler Worker SDK
 
 Build the independent wheel from the repository root with `uv build --wheel sdk/python`.
-Install the resulting `coffee_scheduler_worker-0.2.0-py3-none-any.whl` in the Worker
+Install the resulting `coffee_scheduler_worker-0.3.0-py3-none-any.whl` in the Worker
 environment. The package uses the public JSON API and depends on HTTPX.
 
 ## Model
@@ -57,20 +57,26 @@ asyncio.run(app.run())
 - **Validation & error contracts**:
   - Decorators return the original `async def` function unchanged so handlers stay directly unit-testable.
   - Sync `def` handlers raise `TypeError` at registration.
-  - Duplicate `queue` registrations (including conflicts in `include_router`) raise `ValueError` atomically.
-  - Calling `app.run()` with zero registered handlers raises `RuntimeError`; calling `app.run_once(queue)` for an unregistered queue raises `KeyError`.
+  - Duplicate `queue` or `(business_id, event_type, step)` registrations (including conflicts in `include_router`) raise `ValueError` atomically.
+  - Calling `app.run()` with zero registered task or event handlers raises `RuntimeError`; calling `app.run_once(queue)` for an unregistered queue or `app.run_once_event(...)` for an unregistered event raises `KeyError`.
+- **Event-name binding for queue subscriptions (`@app.on_event` / `@router.on_event`)**:
+  - Instead of hardcoding generated subscription queue names (e.g. `meta.etl-service.media_download.notify`), register `@app.on_event("media.asset.download.completed")` (with optional `business_id` / `step`).
+  - Before starting loops, `app.run()` calls `await app.resolve_event_subscriptions()` **only when at least one event handler is registered** (pure `@app.task` apps make zero extra requests).
+  - Matching precedence is explicit `business_id` > service identity `business_id` > wildcard across businesses. For zero matches, `auto_subscribe=True` (default) calls `ensure_queue_subscription(...)` (`POST /api/v1/sdk/queue-subscriptions/ensure`) to idempotently create a default Redis queue subscription (`created=True` logs at `INFO`, different services get distinct fan-out queues while replicas of the same service share one queue for load balancing); `auto_subscribe=False` fails fast with `RuntimeError`. Ambiguous matches, `ensure` HTTP `400`/`403`/`404`/`409` (e.g. already configured as Kafka/Webhook), and target queue collisions fail fast; disabled subscriptions (`enabled=False`) log a warning and still bind so already-dispatched tasks can drain.
 - **Graceful shutdown & fail-fast**: `app.run(*, install_signal_handlers=True, shutdown_timeout=30.0)` listens to `SIGINT`/`SIGTERM`, stops pulling new tasks on shutdown, waits up to `shutdown_timeout` for in-flight tasks before cancelling stragglers, and fails fast (stopping all queues and propagating the error) if any queue hits a non-transient error (e.g. HTTP 401/403).
 - Single-queue `Worker(client, queue, worker_id, ...)` remains 100% supported. See [`examples/worker_app.py`](../../examples/worker_app.py).
 
 | API / Method | Purpose |
 | --- | --- |
-| `WorkerApp(client=\|base_url=, token=, ...)` | Multi-queue host with app-level defaults and optional `SchedulerClient` ownership |
+| `WorkerApp(client=\|base_url=, token=, auto_subscribe=True, ...)` | Multi-queue host with app-level defaults, optional `SchedulerClient` ownership, and default queue auto-subscription |
 | `@app.task(queue, ...)` / `app.add_task(queue, fn, ...)` | Register an `async def` handler for `queue` (returns `fn` unchanged) |
-| `TaskRouter(...)` / `@router.task(queue, ...)` / `router.add_task(...)` | Declare modular queue handlers in separate files with router-level defaults |
-| `app.include_router(router)` | Atomically merge all routes from a `TaskRouter` into `app` |
-| `await app.run(install_signal_handlers=True, shutdown_timeout=30.0)` | Run all registered queues concurrently until stopped or failed |
+| `@app.on_event(event_type, *, business_id=None, step=None, ...)` / `app.add_event(...)` | Register an `async def` handler resolved to its server-assigned target queue on startup |
+| `TaskRouter(...)` / `@router.task(...)` / `@router.on_event(...)` | Declare modular queue and event handlers in separate files with router-level defaults |
+| `app.include_router(router)` | Atomically merge all queue and event routes from a `TaskRouter` into `app` |
+| `await app.resolve_event_subscriptions()` | Idempotently resolve registered event handlers via `GET /sdk/queue-subscriptions` (and auto-ensure when `auto_subscribe=True`) |
+| `await app.run(install_signal_handlers=True, shutdown_timeout=30.0)` | Resolve pending event handlers (if any) and run all workers concurrently until stopped or failed |
 | `app.stop()` | Trigger graceful drain of all running queues |
-| `await app.run_once(queue)` | Pull at most one task from `queue` and execute it (`TaskAckResult \| TaskNackResult \| None`) |
+| `await app.run_once(queue)` / `await app.run_once_event(event_type, *, business_id=None, step=None)` | Pull at most one task for a queue or event handler and execute it (`TaskAckResult \| TaskNackResult \| None`) |
 | `async with app:` | Context manager that closes an app-owned `SchedulerClient` on exit |
 
 ## Worker
@@ -184,6 +190,8 @@ Reusing an `idempotency_key` with identical content returns the original event w
 | `rerun_event_delivery(event_id, recipient_service, step, idempotency_key=)` | `POST /events/{id}/deliveries/{svc}/{step}/rerun` |
 | `get_trace(trace_id)` | `GET /traces/{trace_id}` |
 | `get_kafka_config(version=)` → `KafkaConfigResponse \| None` | `GET /sdk/kafka-config` |
+| `get_queue_subscriptions(version=)` → `QueueSubscriptionsResponse \| None` | `GET /sdk/queue-subscriptions` |
+| `ensure_queue_subscription(event_type, business_id=, step=)` → `EnsureQueueSubscriptionResult` | `POST /sdk/queue-subscriptions/ensure` |
 | `report_kafka_receipts_batch(receipts)` → `KafkaReceiptBatchResult` | `POST /events/kafka-receipts/batch` |
 
 `TaskAckResult` carries `event_id`, `trace_id` and `dispatch_count` when the ACK emitted

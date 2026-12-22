@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -7,12 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import (
     AuthenticatedRoute,
+    get_app_settings,
     get_dispatcher,
     get_identity,
     get_metadata_cache,
     get_session_factory,
 )
 from app.core.access import Identity, forbidden
+from app.core.config import Settings
 from app.core.delivery_config import list_event_queues
 from app.core.metadata_cache import MetadataCache
 from app.models.tables import (
@@ -58,6 +61,9 @@ def _validate_optional_business_id(value: str | None) -> str | None:
     return value
 
 
+TaskRetentionAction = Literal["expire", "delete"]
+
+
 class QueueCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -67,6 +73,8 @@ class QueueCreateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=256)
     default_max_retries: int | None = Field(default=None, ge=0, le=20)
     default_lease_seconds: int | None = Field(default=None, ge=1, le=86400)
+    task_retention_seconds: int | None = Field(default=None, ge=0)
+    task_retention_action: TaskRetentionAction | None = None
     paused: bool = False
 
     @field_validator("queue")
@@ -88,6 +96,8 @@ class QueueUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=256)
     default_max_retries: int | None = Field(default=None, ge=0, le=20)
     default_lease_seconds: int | None = Field(default=None, ge=1, le=86400)
+    task_retention_seconds: int | None = Field(default=None, ge=0)
+    task_retention_action: TaskRetentionAction | None = None
     paused: bool | None = None
 
     @field_validator("business_id", "default_event_type")
@@ -107,6 +117,10 @@ class AdminQueueResponse(BaseModel):
     description: str | None = None
     default_max_retries: int | None = None
     default_lease_seconds: int | None = None
+    task_retention_seconds: int | None = None
+    task_retention_action: TaskRetentionAction | None = None
+    effective_task_retention_seconds: int = 259200
+    effective_task_retention_action: TaskRetentionAction = "expire"
     paused: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -305,10 +319,23 @@ def _merge_queue_view(
     record: QueueRecord | None,
     stats: QueueStatsResponse | None,
     *,
+    settings: Settings,
     queue_type: QueueType | None = None,
     delivery_modes: list[str] | None = None,
     missing_event_emit_services: list[str] | None = None,
 ) -> AdminQueueResponse:
+    retention_seconds = record.task_retention_seconds if record else None
+    retention_action = record.task_retention_action if record else None
+    effective_seconds = (
+        retention_seconds
+        if retention_seconds is not None
+        else settings.default_task_retention_seconds
+    )
+    effective_action: TaskRetentionAction = (
+        retention_action  # type: ignore[assignment]
+        if retention_action in ("expire", "delete")
+        else settings.default_task_retention_action
+    )
     return AdminQueueResponse(
         queue=queue_name,
         queue_type=queue_type if queue_type is not None else (stats.queue_type if stats else "task"),
@@ -320,6 +347,14 @@ def _merge_queue_view(
         description=record.description if record else None,
         default_max_retries=record.default_max_retries if record else None,
         default_lease_seconds=record.default_lease_seconds if record else None,
+        task_retention_seconds=retention_seconds,
+        task_retention_action=(
+            retention_action  # type: ignore[arg-type]
+            if retention_action in ("expire", "delete")
+            else None
+        ),
+        effective_task_retention_seconds=effective_seconds,
+        effective_task_retention_action=effective_action,
         paused=record.paused if record else False,
         created_at=record.created_at if record else None,
         updated_at=record.updated_at if record else None,
@@ -340,6 +375,7 @@ async def list_admin_queues(
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
+    settings: Settings = Depends(get_app_settings),
 ) -> list[AdminQueueResponse]:
     _require_admin(identity)
     async with session_factory() as session:
@@ -371,6 +407,7 @@ async def list_admin_queues(
             name,
             rec,
             stats_map.get(name),
+            settings=settings,
             queue_type="event" if name in event_queues else "task",
             delivery_modes=modes,
             missing_event_emit_services=missing_map.get(name, []),
@@ -396,6 +433,7 @@ async def create_admin_queue(
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
     cache: MetadataCache | None = Depends(get_metadata_cache),
+    settings: Settings = Depends(get_app_settings),
 ) -> AdminQueueResponse:
     _require_admin(identity)
     async with session_factory.begin() as session:
@@ -414,6 +452,8 @@ async def create_admin_queue(
             description=req.description,
             default_max_retries=req.default_max_retries,
             default_lease_seconds=req.default_lease_seconds,
+            task_retention_seconds=req.task_retention_seconds,
+            task_retention_action=req.task_retention_action,
             paused=req.paused,
         )
         session.add(row)
@@ -442,6 +482,7 @@ async def create_admin_queue(
         req.queue,
         row,
         stats,
+        settings=settings,
         delivery_modes=modes,
         missing_event_emit_services=missing_services,
     )
@@ -453,6 +494,7 @@ async def get_admin_queue(
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
+    settings: Settings = Depends(get_app_settings),
 ) -> AdminQueueResponse:
     _require_admin(identity)
     async with session_factory() as session:
@@ -483,6 +525,7 @@ async def get_admin_queue(
         queue,
         row,
         stats,
+        settings=settings,
         delivery_modes=modes,
         missing_event_emit_services=missing_services,
     )
@@ -496,6 +539,7 @@ async def update_admin_queue(
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
     cache: MetadataCache | None = Depends(get_metadata_cache),
+    settings: Settings = Depends(get_app_settings),
 ) -> AdminQueueResponse:
     _require_admin(identity)
     async with session_factory.begin() as session:
@@ -523,6 +567,10 @@ async def update_admin_queue(
             row.default_max_retries = req.default_max_retries
         if "default_lease_seconds" in req.model_fields_set:
             row.default_lease_seconds = req.default_lease_seconds
+        if "task_retention_seconds" in req.model_fields_set:
+            row.task_retention_seconds = req.task_retention_seconds
+        if "task_retention_action" in req.model_fields_set:
+            row.task_retention_action = req.task_retention_action
         if "paused" in req.model_fields_set and req.paused is not None:
             row.paused = req.paused
         await session.flush()
@@ -554,6 +602,7 @@ async def update_admin_queue(
         queue,
         row,
         stats,
+        settings=settings,
         delivery_modes=modes,
         missing_event_emit_services=missing_services,
     )

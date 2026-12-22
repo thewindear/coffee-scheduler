@@ -128,7 +128,7 @@ class TaskRecord(Base):
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
-        comment="任务状态（DELAYED 延迟 / READY 就绪 / RUNNING 执行中 / SUCCEEDED 成功 / DEAD 死信）",
+        comment="任务状态（DELAYED 延迟 / READY 就绪 / RUNNING 执行中 / SUCCEEDED 成功 / DEAD 死信 / EXPIRED 已过期）",
     )
     idempotency_key: Mapped[str | None] = mapped_column(
         String(128), nullable=True, comment="调用方提交的幂等防重键"
@@ -683,6 +683,16 @@ class QueueRecord(Base):
     )
     default_lease_seconds: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="队列级默认租约时长（秒，为空则回退全局配置）"
+    )
+    task_retention_seconds: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        comment="队列级任务保留时长（秒，为空回退全局默认，0 表示永不过期）",
+    )
+    task_retention_action: Mapped[str | None] = mapped_column(
+        String(16),
+        nullable=True,
+        comment="队列级任务超期清理策略（expire 标记过期 / delete 物理删除，为空回退全局默认）",
     )
     paused: Mapped[bool] = mapped_column(
         Boolean,
