@@ -74,7 +74,7 @@ export function QueuesPage() {
     setSearchText(search.search ?? '')
   }, [search.search])
   const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>('all')
-  const [queueTypeFilter, setQueueTypeFilter] = useState<QueueTypeFilter>('all')
+  const [queueTypeFilter, setQueueTypeFilter] = useState<QueueTypeFilter>('task')
   const [formOpen, setFormOpen] = useState(false)
   const [formMode, setFormMode] = useState<QueueFormMode>('create')
   const [editingQueue, setEditingQueue] = useState<AdminQueueResponse | null>(null)
@@ -608,14 +608,14 @@ export function QueuesPage() {
             </SelectContent>
           </Select>
         )}
-        {(searchText || queueTypeFilter !== 'all' || (admin && statusFilter !== 'all')) && (
+        {(searchText || queueTypeFilter !== 'task' || (admin && statusFilter !== 'all')) && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => {
               setSearchText('')
-              setQueueTypeFilter('all')
+              setQueueTypeFilter('task')
               setStatusFilter('all')
             }}
           >

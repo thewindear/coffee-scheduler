@@ -45,15 +45,21 @@ export function JsonEditor({
   }
 
   return (
-    <div className={cn('space-y-1.5', className)}>
-      <div className="flex items-center justify-between text-xs">
-        <span className={parseError ? 'text-destructive' : 'text-muted-foreground'}>
+    <div className={cn('min-w-0 w-full space-y-1.5', className)}>
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span
+          className={cn(
+            'min-w-0 flex-1 break-words',
+            parseError ? 'text-destructive' : 'text-muted-foreground',
+          )}
+        >
           {parseError ? `${t('json.invalidSyntax')}: ${parseError}` : t('json.valid')}
         </span>
         <Button
           type="button"
           variant="ghost"
           size="sm"
+          className="shrink-0"
           onClick={handleFormat}
           disabled={Boolean(parseError)}
         >
@@ -61,14 +67,21 @@ export function JsonEditor({
           <span>{t('common.format')}</span>
         </Button>
       </div>
-      <div className={cn('overflow-hidden rounded-md border', parseError && 'border-destructive')}>
+      <div
+        className={cn(
+          'min-w-0 w-full max-w-full overflow-hidden rounded-md border',
+          parseError && 'border-destructive',
+        )}
+      >
         <CodeMirror
           value={value}
           onChange={onChange}
+          width="100%"
           minHeight={minHeight}
           maxHeight={maxHeight}
           theme={resolveEffectiveTheme(theme)}
           extensions={[json()]}
+          className="w-full max-w-full text-xs [&_.cm-editor]:max-w-full [&_.cm-scroller]:overflow-x-auto"
         />
       </div>
     </div>
