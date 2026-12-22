@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import dayjs from 'dayjs'
@@ -12,18 +12,27 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  Trash2,
   X,
 } from 'lucide-react'
 import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { fetchQueues } from '@/api/queues'
-import { type TaskDetailResponse, fetchTasks } from '@/api/tasks'
+import { type TaskDetailResponse, deleteTask, fetchTasks } from '@/api/tasks'
 import { DataTable } from '@/components/common/DataTable'
 import { StatusBadge } from '@/components/common/StatusBadge'
 import { TimeDisplay } from '@/components/common/TimeDisplay'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -45,10 +54,12 @@ import {
   MAX_QUERY_SPAN_MS,
   PRESET_SPAN_MS,
   type TimeRangePreset,
+  canDeleteTask,
   extractApiDetail,
   formatDatetimeLocalInput,
   getGrantQueues,
   hasWildcardQueueGrant,
+  isHttpStatus,
   parseDatetimeInputToIso,
 } from './taskUtils'
 
@@ -58,6 +69,7 @@ const RANGE_OPTIONS: TimeRangePreset[] = ['1h', '6h', '24h', '3d', '7d', 'custom
 export function TasksPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const search = useSearch({ strict: false }) as TasksSearch
 
   const identity = useAuthStore((s) => s.identity)
@@ -67,6 +79,8 @@ export function TasksPage() {
   const canRead = hasPermission(identity, 'task_read')
   const canSubmit = hasPermission(identity, 'submit')
   const canMonitor = hasPermission(identity, 'monitor')
+  const canDeleteAny =
+    hasPermission(identity, 'task_delete') || hasPermission(identity, 'dlq_delete')
   const refetchInterval = pollInterval > 0 ? pollInterval : false
 
   const activeRange: TimeRangePreset = search.range ?? '24h'
@@ -89,6 +103,8 @@ export function TasksPage() {
   const [taskIdJump, setTaskIdJump] = useState('')
   const [submitOpen, setSubmitOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<TaskDetailResponse | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
 
   // Cursor stack pagination (local state, preserved when only task_id changes)
   const [cursorStack, setCursorStack] = useState<string[]>([])
@@ -306,6 +322,40 @@ export function TasksPage() {
     }
   }
 
+  const deleteMutation = useMutation({
+    mutationFn: (task: TaskDetailResponse) => deleteTask(task.task_id),
+    onSuccess: (data) => {
+      queryClient.removeQueries({ queryKey: ['task', data.task_id] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['dlq'] })
+      void queryClient.invalidateQueries({ queryKey: ['queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      toast.success(t('tasks.deleteDialog.toastSuccess', { taskId: data.task_id }))
+      setDeleteTarget(null)
+      setDeleteError(null)
+      if (search.task_id === data.task_id) {
+        const { task_id: _ignored, view: _view, ...rest } = search
+        void navigate({ to: '/tasks', search: rest, replace: true })
+      }
+    },
+    onError: (err, task) => {
+      if (isHttpStatus(err, 409)) {
+        const message = t('tasks.deleteDialog.conflictError')
+        setDeleteError(message)
+        toast.error(message)
+        void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+        void queryClient.invalidateQueries({ queryKey: ['task', task.task_id] })
+        void queryClient.invalidateQueries({ queryKey: ['dlq'] })
+        void queryClient.invalidateQueries({ queryKey: ['queues'] })
+        void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      } else {
+        const message = extractApiDetail(err, t('tasks.deleteDialog.toastFailed')).message
+        setDeleteError(message)
+        toast.error(message)
+      }
+    },
+  })
+
   const columns = useMemo<ColumnDef<TaskDetailResponse>[]>(
     () => [
       {
@@ -412,8 +462,37 @@ export function TasksPage() {
           <TimeDisplay value={row.original.created_at} relative className="text-xs" />
         ),
       },
+      ...(canDeleteAny
+        ? ([
+            {
+              id: 'actions',
+              header: () => t('tasks.columns.actions'),
+              cell: ({ row }) => {
+                if (!canDeleteTask(identity, row.original.status)) {
+                  return null
+                }
+                return (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setDeleteError(null)
+                      setDeleteTarget(row.original)
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{t('common.delete')}</span>
+                  </Button>
+                )
+              },
+            },
+          ] as ColumnDef<TaskDetailResponse>[])
+        : []),
     ],
-    [t, copiedId],
+    [t, copiedId, identity, canDeleteAny],
   )
 
   if (!canRead) {
@@ -737,6 +816,68 @@ export function TasksPage() {
           }}
         />
       )}
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !deleteMutation.isPending) {
+            setDeleteTarget(null)
+            setDeleteError(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('tasks.deleteDialog.title')}</DialogTitle>
+            <DialogDescription>{t('tasks.deleteDialog.description')}</DialogDescription>
+          </DialogHeader>
+          {deleteTarget && (
+            <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t('tasks.deleteDialog.taskId')}</span>
+                <span className="font-mono break-all">{deleteTarget.task_id}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t('tasks.deleteDialog.status')}</span>
+                <StatusBadge status={deleteTarget.status} />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t('tasks.deleteDialog.queue')}</span>
+                <span className="font-mono">{deleteTarget.queue}</span>
+              </div>
+            </div>
+          )}
+          {deleteError && (
+            <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{deleteError}</span>
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setDeleteTarget(null)
+                setDeleteError(null)
+              }}
+              disabled={deleteMutation.isPending}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={!deleteTarget || deleteMutation.isPending}
+              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget)}
+            >
+              {deleteMutation.isPending
+                ? t('tasks.deleteDialog.deleting')
+                : t('tasks.deleteDialog.confirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

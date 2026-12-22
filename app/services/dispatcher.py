@@ -3,12 +3,13 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, desc, or_, select, tuple_, update
+from sqlalchemy import and_, delete, desc, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -45,13 +46,17 @@ from app.schemas.events import (
 )
 from app.schemas.tasks import (
     ArtifactRef,
+    DlqBatchDeleteRequest,
+    DlqBatchDeleteResponse,
     DlqBatchRetryRequest,
     EmitEventPayload,
     PulledTask,
+    QueuePurgeResponse,
     QueueStatsResponse,
     QueueType,
     TaskAckRequest,
     TaskAckResponse,
+    TaskDeleteResponse,
     TaskDetailResponse,
     TaskHeartbeatRequest,
     TaskHeartbeatResponse,
@@ -100,6 +105,7 @@ def build_task_hash_fields(
     retry_count: int = 0,
     lease_generation: int = 0,
     idempotency_key: str | None = None,
+    idemp_scope_key: str | None = None,
     business_id: str | None = None,
     trace_id: str | None = None,
     trigger_event_id: str | None = None,
@@ -127,6 +133,7 @@ def build_task_hash_fields(
         fields["depth"] = str(depth)
     for key, value in (
         ("idempotency_key", idempotency_key),
+        ("idemp_scope_key", idemp_scope_key),
         ("business_id", business_id),
         ("trace_id", trace_id),
         ("trigger_event_id", trigger_event_id),
@@ -388,6 +395,7 @@ class TaskDispatcher:
             max_retries=effective_max_retries,
             lease_ttl=effective_lease_seconds,
             idempotency_key=req.idempotency_key,
+            idemp_scope_key=scope_key,
             business_id=business_id,
             trace_id=trace_id,
             depth=0,
@@ -2396,3 +2404,285 @@ class TaskDispatcher:
                 if exc.status_code != 409:
                     raise
         return results
+
+    async def _exec_delete_task_lua(
+        self, task_id: str, queue: str, *, mode: str = "ALL"
+    ) -> str:
+        script = self.redis_mgr.get_script("delete_task")
+        raw = await script(
+            keys=[
+                self.redis_mgr.task_key(task_id),
+                self.redis_mgr.ready_key(queue),
+                self.redis_mgr.delay_key(self.redis_mgr.delay_shard_for(task_id)),
+                self.redis_mgr.dlq_key(queue),
+            ],
+            args=[self.redis_mgr.prefix, task_id, mode],
+        )
+        return _decode(raw)
+
+    async def _delete_task_records_db(
+        self,
+        items: Sequence[tuple[str, datetime | None]],
+        *,
+        allowed_statuses: tuple[str, ...],
+    ) -> None:
+        if not items:
+            return
+        async with self.session_factory.begin() as session:
+            for tid, created_at in items:
+                conditions = [
+                    TaskRecord.task_id == tid,
+                    TaskRecord.status.in_(allowed_statuses),
+                ]
+                if created_at is not None:
+                    conditions.append(TaskRecord.created_at == created_at)
+                else:
+                    ts_ms = extract_uuid7_timestamp_ms(tid)
+                    if ts_ms is not None:
+                        day_start, day_end = day_bounds_utc_naive(ts_ms)
+                        conditions.extend(
+                            [TaskRecord.created_at >= day_start, TaskRecord.created_at < day_end]
+                        )
+                await session.execute(delete(TaskRecord).where(*conditions))
+
+    def _has_grant_match(
+        self, identity: Identity, operation: str, business_id: str | None, queue: str
+    ) -> bool:
+        if identity.administrator:
+            return True
+        return any(
+            grant.operation == operation
+            and (not grant.business_id or grant.business_id == business_id)
+            and (not grant.queue or grant.queue == queue)
+            for grant in identity.grants
+        )
+
+    async def delete_task(self, task_id: str, identity: Identity) -> TaskDeleteResponse:
+        if not identity.administrator and not any(
+            grant.operation in ("task_delete", "dlq_delete") for grant in identity.grants
+        ):
+            raise forbidden()
+
+        detail = await self._get_task(task_id)
+        if detail.status == "DEAD":
+            identity.require_any(("task_delete", "dlq_delete"), detail.business_id, detail.queue)
+        else:
+            identity.require("task_delete", detail.business_id, detail.queue)
+
+        if detail.status not in ("DELAYED", "READY", "DEAD"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot delete task in status {detail.status}",
+            )
+
+        can_delete_pending = self._has_grant_match(
+            identity, "task_delete", detail.business_id, detail.queue
+        )
+        mode = "ALL" if can_delete_pending else "DEAD"
+        allowed_statuses: tuple[str, ...] = (
+            ("DELAYED", "READY", "DEAD") if can_delete_pending else ("DEAD",)
+        )
+
+        outcome = await self._exec_delete_task_lua(task_id, detail.queue, mode=mode)
+        created_at = detail.created_at
+        if outcome.startswith("STATUS_CONFLICT:"):
+            conflict_status = outcome.split(":", 1)[1]
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot delete task in status {conflict_status}",
+            )
+        if outcome == "MISSING":
+            async with self.session_factory() as session:
+                row = await self._find_task_record(session, task_id)
+            if row is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+            if row.status not in allowed_statuses:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot delete task in status {row.status}",
+                )
+            created_at = row.created_at
+
+        await self.flusher.suppress_deleted([task_id])
+        await self._delete_task_records_db(
+            [(task_id, created_at)], allowed_statuses=allowed_statuses
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "task_deleted",
+            task_id=task_id,
+            queue=detail.queue,
+            business_id=detail.business_id,
+            status=detail.status,
+            service_name=identity.service_name,
+        )
+        return TaskDeleteResponse(task_id=task_id, queue=detail.queue, status=detail.status)
+
+    async def delete_dlq_batch(
+        self, queue: str, req: DlqBatchDeleteRequest, identity: Identity
+    ) -> DlqBatchDeleteResponse:
+        scopes = identity.queue_scopes("dlq_delete", queue)
+        skipped_count = 0
+        candidates: list[TaskDetailResponse] = []
+
+        if req.task_ids is not None:
+            for task_id in dict.fromkeys(req.task_ids):
+                try:
+                    detail = await self._get_task(task_id)
+                except HTTPException as exc:
+                    if exc.status_code == status.HTTP_404_NOT_FOUND:
+                        skipped_count += 1
+                        continue
+                    raise
+                if detail.queue != queue:
+                    raise forbidden()
+                identity.require("dlq_delete", detail.business_id, detail.queue)
+                if detail.status != "DEAD":
+                    skipped_count += 1
+                    continue
+                candidates.append(detail)
+        else:
+            candidates = await self._visible_dlq(queue, req.limit, scopes)
+
+        deleted_items: list[tuple[str, datetime | None]] = []
+        for detail in candidates:
+            outcome = await self._exec_delete_task_lua(detail.task_id, queue, mode="DEAD")
+            if outcome == "DELETED":
+                deleted_items.append((detail.task_id, detail.created_at))
+            elif outcome == "MISSING":
+                async with self.session_factory() as session:
+                    row = await self._find_task_record(session, detail.task_id)
+                if row is not None and row.status == "DEAD":
+                    deleted_items.append((detail.task_id, row.created_at))
+                else:
+                    skipped_count += 1
+            else:
+                skipped_count += 1
+
+        deleted_ids = [tid for tid, _ in deleted_items]
+        if deleted_items:
+            await self.flusher.suppress_deleted(deleted_ids)
+            await self._delete_task_records_db(deleted_items, allowed_statuses=("DEAD",))
+            log_event(
+                logger,
+                logging.INFO,
+                "dlq_batch_deleted",
+                queue=queue,
+                deleted_count=len(deleted_ids),
+                skipped_count=skipped_count,
+                service_name=identity.service_name,
+            )
+        return DlqBatchDeleteResponse(
+            deleted_count=len(deleted_ids),
+            skipped_count=skipped_count,
+            deleted_task_ids=deleted_ids,
+        )
+
+    async def purge_queue(self, queue: str, identity: Identity) -> QueuePurgeResponse:
+        if not identity.administrator:
+            raise forbidden()
+
+        batch_size = 200
+        seen_ids: set[str] = set()
+        deleted_count = 0
+        skipped_running_count = 0
+        pending_statuses = ("DELAYED", "READY")
+
+        async def _purge_batch(batch: list[tuple[str, datetime | None]]) -> None:
+            nonlocal deleted_count, skipped_running_count
+            to_delete: list[tuple[str, datetime | None]] = []
+            for tid, created_at in batch:
+                outcome = await self._exec_delete_task_lua(tid, queue, mode="PENDING")
+                if outcome == "DELETED":
+                    to_delete.append((tid, created_at))
+                elif outcome == "STATUS_CONFLICT:RUNNING":
+                    skipped_running_count += 1
+                elif outcome == "MISSING":
+                    if created_at is not None:
+                        to_delete.append((tid, created_at))
+                    else:
+                        async with self.session_factory() as session:
+                            row = await self._find_task_record(session, tid)
+                        if row is not None and row.status in pending_statuses:
+                            to_delete.append((tid, row.created_at))
+            if to_delete:
+                await self.flusher.suppress_deleted([tid for tid, _ in to_delete])
+                await self._delete_task_records_db(to_delete, allowed_statuses=pending_statuses)
+                deleted_count += len(to_delete)
+
+        # Phase A: MySQL keyset-paginated scan of DELAYED/READY records
+        cursor: tuple[datetime, str] | None = None
+        while True:
+            conditions = [
+                TaskRecord.queue == queue,
+                TaskRecord.status.in_(pending_statuses),
+            ]
+            if cursor is not None:
+                conditions.append(
+                    tuple_(TaskRecord.created_at, TaskRecord.task_id) > cursor
+                )
+            async with self.session_factory() as session:
+                rows = (
+                    await session.execute(
+                        select(TaskRecord.task_id, TaskRecord.created_at)
+                        .where(*conditions)
+                        .order_by(TaskRecord.created_at, TaskRecord.task_id)
+                        .limit(batch_size)
+                    )
+                ).all()
+            if not rows:
+                break
+            cursor = (rows[-1][1], rows[-1][0])
+            batch = [(r[0], r[1]) for r in rows if r[0] not in seen_ids]
+            for tid, _ in batch:
+                seen_ids.add(tid)
+            if batch:
+                await _purge_batch(batch)
+
+        # Phase B: Redis ready ZSET (catches un-flushed READY tasks)
+        ready_key = self.redis_mgr.ready_key(queue)
+        ready_ids = [_decode(m) for m in await self.redis.zrange(ready_key, 0, -1)]
+        extra_ready = [(tid, None) for tid in ready_ids if tid not in seen_ids]
+        for i in range(0, len(extra_ready), batch_size):
+            chunk = extra_ready[i : i + batch_size]
+            for tid, _ in chunk:
+                seen_ids.add(tid)
+            await _purge_batch(chunk)
+
+        # Phase C: Redis delay ZSET shards (catches un-flushed DELAYED tasks)
+        delay_candidates: list[tuple[str, datetime | None]] = []
+        for shard in range(self.redis_mgr.delay_shard_count):
+            delay_key = self.redis_mgr.delay_key(shard)
+            shard_ids = [
+                _decode(m)
+                for m in await self.redis.zrange(delay_key, 0, -1)
+                if _decode(m) not in seen_ids
+            ]
+            if not shard_ids:
+                continue
+            async with self.redis.pipeline(transaction=False) as pipe:
+                for tid in shard_ids:
+                    pipe.hget(self.redis_mgr.task_key(tid), "queue")
+                raw_queues = await pipe.execute()
+            for tid, raw_q in zip(shard_ids, raw_queues, strict=True):
+                if raw_q is not None and _decode(raw_q) == queue:
+                    seen_ids.add(tid)
+                    delay_candidates.append((tid, None))
+        for i in range(0, len(delay_candidates), batch_size):
+            await _purge_batch(delay_candidates[i : i + batch_size])
+
+        log_event(
+            logger,
+            logging.INFO,
+            "queue_purged",
+            queue=queue,
+            deleted_count=deleted_count,
+            skipped_running_count=skipped_running_count,
+            service_name=identity.service_name,
+        )
+        return QueuePurgeResponse(
+            queue=queue,
+            deleted_count=deleted_count,
+            skipped_running_count=skipped_running_count,
+        )

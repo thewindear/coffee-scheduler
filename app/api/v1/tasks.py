@@ -11,12 +11,15 @@ from app.api.deps import AuthenticatedRoute, bearer, client_ip, get_dispatcher, 
 from app.core.access import Identity
 from app.core.logging import log_event
 from app.schemas.tasks import (
+    DlqBatchDeleteRequest,
+    DlqBatchDeleteResponse,
     DlqBatchRetryRequest,
     QueueStatsResponse,
     QueueType,
     TaskAckRequest,
     TaskAckResponse,
     TaskBatchSubmitRequest,
+    TaskDeleteResponse,
     TaskDetailResponse,
     TaskHeartbeatRequest,
     TaskHeartbeatResponse,
@@ -220,6 +223,25 @@ async def retry_dlq_batch(
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
 ) -> list[TaskSubmitResponse]:
     return await dispatcher.retry_dlq_batch(queue, req or DlqBatchRetryRequest(), identity)
+
+
+@router.delete("/tasks/{task_id}", response_model=TaskDeleteResponse)
+async def delete_task(
+    task_id: str,
+    identity: Identity = Depends(get_identity),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+) -> TaskDeleteResponse:
+    return await dispatcher.delete_task(task_id, identity)
+
+
+@router.post("/dlq/{queue}/delete", response_model=DlqBatchDeleteResponse)
+async def delete_dlq_batch(
+    queue: str,
+    req: DlqBatchDeleteRequest | None = None,
+    identity: Identity = Depends(get_identity),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+) -> DlqBatchDeleteResponse:
+    return await dispatcher.delete_dlq_batch(queue, req or DlqBatchDeleteRequest(), identity)
 
 
 router.include_router(receipt_router)

@@ -7,13 +7,14 @@ import {
   ExternalLink,
   RefreshCw,
   RotateCcw,
+  Trash2,
 } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Link } from '@tanstack/react-router'
 import { TraceTimeline } from '@/features/events/TraceTimeline'
-import { type TaskRetryRequest, fetchTaskDetail, retryTask } from '@/api/tasks'
+import { type TaskRetryRequest, deleteTask, fetchTaskDetail, retryTask } from '@/api/tasks'
 import { JsonEditor } from '@/components/common/JsonEditor'
 import { JsonViewer } from '@/components/common/JsonViewer'
 import { StatusBadge } from '@/components/common/StatusBadge'
@@ -44,6 +45,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { useUiStore } from '@/stores/uiStore'
 import {
+  canDeleteTask,
   extractApiDetail,
   isHttpStatus,
   parseJsonObject,
@@ -107,10 +109,16 @@ export function TaskDetailDrawer({
   const [retryPayloadText, setRetryPayloadText] = useState('{}')
   const [retryError, setRetryError] = useState<string | null>(null)
 
+  // Delete dialog state
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
   const effectiveTaskId = onSelectTaskId ? taskId : internalTaskId
 
   useEffect(() => {
     setInternalTaskId(taskId)
+    setDeleteOpen(false)
+    setDeleteError(null)
   }, [taskId])
 
   useEffect(() => {
@@ -118,6 +126,8 @@ export function TaskDetailDrawer({
       setHistoryStack([])
       setActiveTab('overview')
       setRetryOpen(false)
+      setDeleteOpen(false)
+      setDeleteError(null)
     }
   }, [open])
 
@@ -187,6 +197,39 @@ export function TaskDetailDrawer({
     },
   })
 
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteTask(id),
+    onSuccess: (data) => {
+      queryClient.removeQueries({ queryKey: ['task', data.task_id] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['dlq'] })
+      void queryClient.invalidateQueries({ queryKey: ['queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      toast.success(t('tasks.deleteDialog.toastSuccess', { taskId: data.task_id }))
+      setDeleteOpen(false)
+      setDeleteError(null)
+      onOpenChange(false)
+    },
+    onError: (err) => {
+      if (isHttpStatus(err, 409)) {
+        const message = t('tasks.deleteDialog.conflictError')
+        setDeleteError(message)
+        toast.error(message)
+        void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+        if (effectiveTaskId) {
+          void queryClient.invalidateQueries({ queryKey: ['task', effectiveTaskId] })
+        }
+        void queryClient.invalidateQueries({ queryKey: ['dlq'] })
+        void queryClient.invalidateQueries({ queryKey: ['queues'] })
+        void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      } else {
+        const message = extractApiDetail(err, t('tasks.deleteDialog.toastFailed')).message
+        setDeleteError(message)
+        toast.error(message)
+      }
+    },
+  })
+
   const openRetryDialog = () => {
     if (!detail) return
     setRetryDelay('0')
@@ -239,6 +282,7 @@ export function TaskDetailDrawer({
   const canShowRetry = canTaskRetry && detail && (
     detail.status === 'DEAD' || (detail.status === 'SUCCEEDED' && !detail.trigger_event_id)
   )
+  const canShowDelete = canDeleteTask(identity, detail?.status)
   const receiptSummary = readStringField(detail?.receipt, 'summary')
   const receiptErrorCode = readStringField(detail?.receipt, 'error_code')
   const receiptErrorMessage = readStringField(detail?.receipt, 'error_message')
@@ -345,11 +389,29 @@ export function TaskDetailDrawer({
 
               <div className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1">
                 <TabsContent value="overview" className="mt-0 space-y-4">
-                  {canShowRetry && (
-                    <Button type="button" size="sm" onClick={openRetryDialog}>
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      <span>{t('tasks.drawer.retry')}</span>
-                    </Button>
+                  {(canShowRetry || canShowDelete) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canShowRetry && (
+                        <Button type="button" size="sm" onClick={openRetryDialog}>
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>{t('tasks.drawer.retry')}</span>
+                        </Button>
+                      )}
+                      {canShowDelete && (
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => {
+                            setDeleteError(null)
+                            setDeleteOpen(true)
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{t('tasks.drawer.delete')}</span>
+                        </Button>
+                      )}
+                    </div>
                   )}
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -558,6 +620,69 @@ export function TaskDetailDrawer({
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Task Confirmation Dialog */}
+      <Dialog
+        open={deleteOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !deleteMutation.isPending) {
+            setDeleteOpen(false)
+            setDeleteError(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('tasks.deleteDialog.title')}</DialogTitle>
+            <DialogDescription>{t('tasks.deleteDialog.description')}</DialogDescription>
+          </DialogHeader>
+          {detail && (
+            <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t('tasks.deleteDialog.taskId')}</span>
+                <span className="font-mono break-all">{detail.task_id}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t('tasks.deleteDialog.status')}</span>
+                <StatusBadge status={detail.status} />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t('tasks.deleteDialog.queue')}</span>
+                <span className="font-mono">{detail.queue}</span>
+              </div>
+            </div>
+          )}
+          {deleteError && (
+            <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{deleteError}</span>
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setDeleteOpen(false)
+                setDeleteError(null)
+              }}
+              disabled={deleteMutation.isPending}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={!detail || deleteMutation.isPending}
+              onClick={() => detail && deleteMutation.mutate(detail.task_id)}
+            >
+              {deleteMutation.isPending
+                ? t('tasks.deleteDialog.deleting')
+                : t('tasks.deleteDialog.confirm')}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </>

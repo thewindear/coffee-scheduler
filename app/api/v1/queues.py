@@ -27,7 +27,7 @@ from app.models.tables import (
     ServiceIdentity,
     SubscriptionQueue,
 )
-from app.schemas.tasks import QueueStatsResponse, QueueType
+from app.schemas.tasks import QueuePurgeResponse, QueueStatsResponse, QueueType
 from app.services.dispatcher import TaskDispatcher
 
 router = APIRouter(
@@ -606,6 +606,16 @@ async def update_admin_queue(
         delivery_modes=modes,
         missing_event_emit_services=missing_services,
     )
+
+
+@router.post("/{queue}/purge", response_model=QueuePurgeResponse)
+async def purge_admin_queue(
+    queue: str,
+    identity: Identity = Depends(get_identity),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+) -> QueuePurgeResponse:
+    _require_admin(identity)
+    return await dispatcher.purge_queue(queue, identity)
 
 
 @router.delete("/{queue}", status_code=status.HTTP_204_NO_CONTENT)

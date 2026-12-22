@@ -199,6 +199,7 @@
       "register": "纳管",
       "pause": "暂停",
       "resume": "恢复",
+      "purge": "清空待执行任务",
       "grantPermissions": "去授权"
     },
     "form": {
@@ -257,13 +258,22 @@
       "title": "确认安全删除队列",
       "description": "即将删除队列 {{queue}} 的元数据并从活跃队列移除。若存在积压/执行中/死信任务或被配置引用将被拦截。"
     },
+    "purgeDialog": {
+      "title": "确认清空队列待执行任务",
+      "description": "即将物理清空队列 {{queue}} 中所有延迟（DELAYED）与就绪（READY）任务，此操作不可恢复并会同步释放幂等键。正在执行中（RUNNING）的任务不会受影响且会被跳过。",
+      "inputLabel": "请输入目标队列名「{{queue}}」以确认清空",
+      "inputPlaceholder": "输入 {{queue}}",
+      "confirm": "确认清空",
+      "purging": "清空中..."
+    },
     "toast": {
       "created": "已创建队列 {{queue}}",
       "registered": "已纳管队列 {{queue}}",
       "updated": "已更新队列 {{queue}}",
       "paused": "已暂停队列 {{queue}} 消费",
       "resumed": "已恢复队列 {{queue}} 消费",
-      "deleted": "已删除队列 {{queue}}"
+      "deleted": "已删除队列 {{queue}}",
+      "purged": "已清空队列 {{queue}}：删除 {{deleted}} 条待执行任务，跳过 {{skipped}} 条执行中任务"
     },
     "viewTasks": "任务列表",
     "viewDlq": "死信队列",
@@ -351,7 +361,8 @@
       "priorityRetry": "优先级 / 重试",
       "workerId": "执行 Worker",
       "scheduledAt": "调度时间",
-      "createdAt": "创建时间"
+      "createdAt": "创建时间",
+      "actions": "操作"
     },
     "pagination": {
       "pageInfo": "第 {{page}} 页（当前页 {{count}} 条）",
@@ -399,6 +410,7 @@
         "receipt": "回执与错误"
       },
       "retry": "重试任务",
+      "delete": "删除任务",
       "fields": {
         "taskId": "Task ID",
         "queue": "所属队列",
@@ -437,6 +449,18 @@
         "retrySuccess": "已发起任务重试：{{taskId}}",
         "retryFailed": "任务重试失败"
       }
+    },
+    "deleteDialog": {
+      "title": "确认物理删除任务",
+      "description": "即将物理删除该任务，此操作不可恢复，且会同步释放关联的幂等键（idempotency_key）。",
+      "taskId": "Task ID",
+      "status": "状态",
+      "queue": "所属队列",
+      "confirm": "确认删除",
+      "deleting": "删除中...",
+      "toastSuccess": "已删除任务 {{taskId}}",
+      "toastFailed": "删除任务失败",
+      "conflictError": "任务当前状态不允许删除（可能已开始执行），请刷新查看最新状态"
     }
   },
   "dlq": {
@@ -462,20 +486,28 @@
     },
     "actions": {
       "retrySelected": "重跑选中 ({{count}})",
+      "deleteSelected": "删除所选 ({{count}})",
       "clearSelection": "清空选择",
       "limitLabel": "Top N 数量",
       "retryTopN": "重跑前 N 条",
+      "clearQueue": "清空当前队列死信",
       "invalidLimit": "数量必须为 1 到 500 的整数"
     },
     "confirmDialog": {
       "selectedTitle": "确认批量重跑选中死信",
       "selectedDesc": "确认将队列 {{queue}} 中选中的 {{count}} 条死信任务重新入队执行吗？",
       "topNTitle": "确认重跑前 N 条死信",
-      "topNDesc": "确认将队列 {{queue}} 中最多前 {{limit}} 条死信任务重新入队执行吗？"
+      "topNDesc": "确认将队列 {{queue}} 中最多前 {{limit}} 条死信任务重新入队执行吗？",
+      "deleteSelectedTitle": "确认批量删除选中死信",
+      "deleteSelectedDesc": "即将物理删除队列 {{queue}} 中选中的 {{count}} 条死信任务，此操作不可恢复并会同步释放幂等键，确认继续吗？",
+      "clearQueueTitle": "确认清空当前队列死信",
+      "clearQueueDesc": "即将物理删除队列 {{queue}} 中的死信任务（单次最多删除 {{limit}} 条，如仍有剩余可再次执行），此操作不可恢复并会同步释放幂等键，确认继续吗？"
     },
     "toast": {
       "retried": "成功重跑 {{count}} 条死信任务",
-      "retryFailed": "死信批量重跑失败"
+      "retryFailed": "死信批量重跑失败",
+      "deleted": "已删除 {{deleted}} 条死信任务（跳过 {{skipped}} 条）",
+      "deleteFailed": "死信删除失败"
     }
   },
   "cronJobs": {

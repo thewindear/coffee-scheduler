@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import time
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import bindparam, case, func
@@ -33,32 +35,99 @@ class AsyncFlusher:
         self._running_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=50000)
         self._pending: list[dict[str, Any]] = []
         self._pending_running: list[dict[str, Any]] = []
+        self._deleted_suppressions: dict[str, float] = {}
         self._flush_lock = asyncio.Lock()
         self._wake = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
+    def _prune_suppressions(self, now: float | None = None) -> None:
+        if not self._deleted_suppressions:
+            return
+        current = time.monotonic() if now is None else now
+        expired = [tid for tid, expiry in self._deleted_suppressions.items() if expiry <= current]
+        for tid in expired:
+            self._deleted_suppressions.pop(tid, None)
+
+    def _is_suppressed(self, task_id: str, now: float | None = None) -> bool:
+        expiry = self._deleted_suppressions.get(task_id)
+        if expiry is None:
+            return False
+        current = time.monotonic() if now is None else now
+        if expiry <= current:
+            self._deleted_suppressions.pop(task_id, None)
+            return False
+        return True
+
+    @staticmethod
+    def _filter_asyncio_queue(
+        q: asyncio.Queue[dict[str, Any]], excluded_ids: set[str]
+    ) -> None:
+        size = q.qsize()
+        for _ in range(size):
+            item = q.get_nowait()
+            if item.get("task_id") not in excluded_ids:
+                q.put_nowait(item)
+
+    async def suppress_deleted(
+        self, task_ids: Iterable[str], *, ttl_seconds: float = 60.0
+    ) -> None:
+        ids = {tid for tid in task_ids if tid}
+        if not ids:
+            return
+        async with self._flush_lock:
+            now = time.monotonic()
+            self._prune_suppressions(now)
+            expiry = now + ttl_seconds
+            for tid in ids:
+                self._deleted_suppressions[tid] = expiry
+            if self._pending:
+                self._pending = [
+                    rec for rec in self._pending if rec.get("task_id") not in ids
+                ]
+            if self._pending_running:
+                self._pending_running = [
+                    rec for rec in self._pending_running if rec.get("task_id") not in ids
+                ]
+            self._filter_asyncio_queue(self.queue, ids)
+            self._filter_asyncio_queue(self._running_queue, ids)
+
     async def enqueue(self, record: dict[str, Any]) -> None:
+        if self._is_suppressed(record.get("task_id", "")):
+            return
         await self.queue.put(record)
         self._wake.set()
 
     async def enqueue_many(self, records: list[dict[str, Any]]) -> None:
         if not records:
             return
+        now = time.monotonic()
+        self._prune_suppressions(now)
+        enqueued = False
         for record in records:
+            if self._is_suppressed(record.get("task_id", ""), now):
+                continue
             await self.queue.put(record)
-        self._wake.set()
+            enqueued = True
+        if enqueued:
+            self._wake.set()
 
     async def enqueue_running_state(self, record: dict[str, Any]) -> None:
+        if self._is_suppressed(record.get("task_id", "")):
+            return
         await self._running_queue.put(record)
         self._wake.set()
 
     async def flush_batch(self, records: list[dict[str, Any]]) -> None:
         if not records:
             return
+        now = time.monotonic()
+        self._prune_suppressions(now)
         # Deduplicate within batch by (task_id, created_at), keeping latest state
         merged: dict[tuple[str, Any], dict[str, Any]] = {}
         for rec in records:
+            if self._is_suppressed(rec.get("task_id", ""), now):
+                continue
             key = (rec["task_id"], rec["created_at"])
             if key not in merged or rec.get("lease_generation", 0) >= merged[key].get(
                 "lease_generation", 0
@@ -132,13 +201,19 @@ class AsyncFlusher:
     async def flush_running_batch(self, records: list[dict[str, Any]]) -> None:
         if not records:
             return
+        now = time.monotonic()
+        self._prune_suppressions(now)
         merged: dict[str, dict[str, Any]] = {}
         for rec in records:
             tid = rec["task_id"]
+            if self._is_suppressed(tid, now):
+                continue
             if tid not in merged or rec.get("lease_generation", 0) >= merged[tid].get(
                 "lease_generation", 0
             ):
                 merged[tid] = rec
+        if not merged:
+            return
 
         partitioned_params: list[dict[str, Any]] = []
         unpartitioned_params: list[dict[str, Any]] = []

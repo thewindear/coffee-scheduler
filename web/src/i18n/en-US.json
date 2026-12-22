@@ -199,6 +199,7 @@
       "register": "Register",
       "pause": "Pause",
       "resume": "Resume",
+      "purge": "Purge Pending",
       "grantPermissions": "Grant access"
     },
     "form": {
@@ -257,13 +258,22 @@
       "title": "Delete Queue",
       "description": "Delete metadata for queue {{queue}} and remove it from active queues. Blocked if tasks remain or configs reference it."
     },
+    "purgeDialog": {
+      "title": "Confirm Purge Pending Tasks",
+      "description": "Permanently delete all DELAYED and READY tasks in queue {{queue}}. This action cannot be undone and will release their idempotency keys. Currently RUNNING tasks are unaffected and will be skipped.",
+      "inputLabel": "Type the queue name \"{{queue}}\" to confirm",
+      "inputPlaceholder": "Enter {{queue}}",
+      "confirm": "Purge Queue",
+      "purging": "Purging..."
+    },
     "toast": {
       "created": "Queue {{queue}} created",
       "registered": "Queue {{queue}} registered",
       "updated": "Queue {{queue}} updated",
       "paused": "Paused consumption on {{queue}}",
       "resumed": "Resumed consumption on {{queue}}",
-      "deleted": "Queue {{queue}} deleted"
+      "deleted": "Queue {{queue}} deleted",
+      "purged": "Purged queue {{queue}}: {{deleted}} pending task(s) deleted, {{skipped}} running task(s) skipped"
     },
     "viewTasks": "Tasks",
     "viewDlq": "DLQ",
@@ -351,7 +361,8 @@
       "priorityRetry": "Priority / Retries",
       "workerId": "Worker",
       "scheduledAt": "Scheduled At",
-      "createdAt": "Created"
+      "createdAt": "Created",
+      "actions": "Actions"
     },
     "pagination": {
       "pageInfo": "Page {{page}} ({{count}} items)",
@@ -399,6 +410,7 @@
         "receipt": "Receipt & Error"
       },
       "retry": "Retry Task",
+      "delete": "Delete Task",
       "fields": {
         "taskId": "Task ID",
         "queue": "Queue",
@@ -437,6 +449,18 @@
         "retrySuccess": "Task retry queued: {{taskId}}",
         "retryFailed": "Failed to retry task"
       }
+    },
+    "deleteDialog": {
+      "title": "Confirm Permanent Task Deletion",
+      "description": "This task will be permanently deleted. This action cannot be undone, and its idempotency key will be released.",
+      "taskId": "Task ID",
+      "status": "Status",
+      "queue": "Queue",
+      "confirm": "Delete Permanently",
+      "deleting": "Deleting...",
+      "toastSuccess": "Deleted task {{taskId}}",
+      "toastFailed": "Failed to delete task",
+      "conflictError": "Task cannot be deleted in its current state (it may have started running). Refreshing latest status."
     }
   },
   "dlq": {
@@ -462,20 +486,28 @@
     },
     "actions": {
       "retrySelected": "Retry Selected ({{count}})",
+      "deleteSelected": "Delete Selected ({{count}})",
       "clearSelection": "Clear Selection",
       "limitLabel": "Top N",
       "retryTopN": "Retry Top N",
+      "clearQueue": "Clear Queue DLQ",
       "invalidLimit": "Limit must be an integer between 1 and 500"
     },
     "confirmDialog": {
       "selectedTitle": "Confirm Selected DLQ Retry",
       "selectedDesc": "Re-enqueue the {{count}} selected dead-letter task(s) in queue {{queue}}?",
       "topNTitle": "Confirm Top N DLQ Retry",
-      "topNDesc": "Re-enqueue up to the top {{limit}} dead-letter task(s) in queue {{queue}}?"
+      "topNDesc": "Re-enqueue up to the top {{limit}} dead-letter task(s) in queue {{queue}}?",
+      "deleteSelectedTitle": "Confirm Delete Selected DLQ Tasks",
+      "deleteSelectedDesc": "Permanently delete {{count}} selected dead-letter task(s) from queue {{queue}}? This action cannot be undone and will release their idempotency keys.",
+      "clearQueueTitle": "Confirm Clear Queue DLQ",
+      "clearQueueDesc": "Permanently delete dead-letter tasks from queue {{queue}} (up to {{limit}} per batch; run again if more remain)? This action cannot be undone and will release their idempotency keys."
     },
     "toast": {
       "retried": "Re-enqueued {{count}} dead-letter task(s)",
-      "retryFailed": "Failed to retry DLQ tasks"
+      "retryFailed": "Failed to retry DLQ tasks",
+      "deleted": "Deleted {{deleted}} dead-letter task(s) ({{skipped}} skipped)",
+      "deleteFailed": "Failed to delete DLQ tasks"
     }
   },
   "cronJobs": {

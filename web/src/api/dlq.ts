@@ -6,6 +6,17 @@ export interface DlqBatchRetryRequest {
   limit?: number
 }
 
+export interface DlqBatchDeleteRequest {
+  task_ids?: string[] | null
+  limit?: number
+}
+
+export interface DlqBatchDeleteResponse {
+  deleted_count: number
+  skipped_count: number
+  deleted_task_ids: string[]
+}
+
 export async function fetchDlqTasks(queue: string, limit = 100): Promise<TaskDetailResponse[]> {
   const response = await apiClient.get<TaskDetailResponse[]>(
     `/api/v1/dlq/${encodeURIComponent(queue)}`,
@@ -20,6 +31,17 @@ export async function retryDlqTasks(
 ): Promise<TaskSubmitResponse[]> {
   const response = await apiClient.post<TaskSubmitResponse[]>(
     `/api/v1/dlq/${encodeURIComponent(queue)}/retry`,
+    req,
+  )
+  return response.data
+}
+
+export async function deleteDlqTasks(
+  queue: string,
+  req: DlqBatchDeleteRequest = {},
+): Promise<DlqBatchDeleteResponse> {
+  const response = await apiClient.post<DlqBatchDeleteResponse>(
+    `/api/v1/dlq/${encodeURIComponent(queue)}/delete`,
     req,
   )
   return response.data

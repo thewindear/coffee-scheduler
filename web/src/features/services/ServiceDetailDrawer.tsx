@@ -59,6 +59,8 @@ const NO_EVENT_TYPE_OPS = new Set([
   'cron_manage',
   'dlq_read',
   'dlq_retry',
+  'task_delete',
+  'dlq_delete',
 ])
 
 interface ServiceDetailDrawerProps {

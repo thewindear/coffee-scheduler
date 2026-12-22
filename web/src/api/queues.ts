@@ -104,6 +104,19 @@ export async function updateQueue(
   return response.data
 }
 
+export interface QueuePurgeResponse {
+  queue: string
+  deleted_count: number
+  skipped_running_count: number
+}
+
 export async function deleteQueue(queue: string): Promise<void> {
   await apiClient.delete(`/api/v1/admin/queues/${encodeURIComponent(queue)}`)
+}
+
+export async function purgeQueue(queue: string): Promise<QueuePurgeResponse> {
+  const response = await apiClient.post<QueuePurgeResponse>(
+    `/api/v1/admin/queues/${encodeURIComponent(queue)}/purge`,
+  )
+  return response.data
 }

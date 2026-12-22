@@ -475,7 +475,7 @@ class ServiceGrant(Base):
     operation: Mapped[str] = mapped_column(
         String(24),
         primary_key=True,
-        comment="授权操作类型（submit/event_emit/pull/task_read/task_retry/task_rerun/dlq_read/dlq_retry/monitor/metrics/cron_read/cron_manage）",
+        comment="授权操作类型（submit/event_emit/pull/task_read/task_retry/task_rerun/task_delete/dlq_read/dlq_retry/dlq_delete/monitor/metrics/cron_read/cron_manage）",
     )
     business_id: Mapped[str] = mapped_column(
         ScopeName,

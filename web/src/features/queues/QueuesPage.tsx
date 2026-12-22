@@ -4,6 +4,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import {
   AlertTriangle,
   ArrowRight,
+  Eraser,
   Pause,
   Pencil,
   Play,
@@ -24,6 +25,7 @@ import {
   deleteQueue,
   fetchQueues,
   listAdminQueues,
+  purgeQueue,
   updateQueue,
 } from '@/api/queues'
 import { DataTable } from '@/components/common/DataTable'
@@ -39,6 +41,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -84,6 +87,8 @@ export function QueuesPage() {
   const [formMode, setFormMode] = useState<QueueFormMode>('create')
   const [editingQueue, setEditingQueue] = useState<AdminQueueResponse | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<AdminQueueResponse | null>(null)
+  const [purgeTarget, setPurgeTarget] = useState<AdminQueueResponse | null>(null)
+  const [purgeConfirmInput, setPurgeConfirmInput] = useState('')
 
   const adminQueuesQuery = useQuery({
     queryKey: ['admin-queues'],
@@ -123,6 +128,27 @@ export function QueuesPage() {
       void queryClient.invalidateQueries({ queryKey: ['queues'] })
       setDeleteTarget(null)
       toast.success(t('queues.toast.deleted', { queue }))
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('errors.unknown')))
+    },
+  })
+
+  const purgeMutation = useMutation({
+    mutationFn: (queue: string) => purgeQueue(queue),
+    onSuccess: (data) => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      setPurgeTarget(null)
+      setPurgeConfirmInput('')
+      toast.success(
+        t('queues.toast.purged', {
+          queue: data.queue,
+          deleted: data.deleted_count,
+          skipped: data.skipped_running_count,
+        }),
+      )
     },
     onError: (err) => {
       toast.error(extractApiDetail(err, t('errors.unknown')))
@@ -446,6 +472,19 @@ export function QueuesPage() {
                   <span>{t('queues.actions.register')}</span>
                 </Button>
               )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                onClick={() => {
+                  setPurgeConfirmInput('')
+                  setPurgeTarget(item)
+                }}
+              >
+                <Eraser className="h-3 w-3" />
+                <span>{t('queues.actions.purge')}</span>
+              </Button>
               <Button asChild variant="outline" size="sm" className="h-7 px-2 text-xs">
                 <Link to="/tasks" search={{ queue: item.queue }}>
                   <span>{t('queues.viewTasks')}</span>
@@ -734,6 +773,71 @@ export function QueuesPage() {
                   onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.queue)}
                 >
                   {t('common.delete')}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          <Dialog
+            open={Boolean(purgeTarget)}
+            onOpenChange={(open) => {
+              if (!open && !purgeMutation.isPending) {
+                setPurgeTarget(null)
+                setPurgeConfirmInput('')
+              }
+            }}
+          >
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2 text-destructive">
+                  <AlertTriangle className="h-5 w-5 shrink-0" />
+                  <span>{t('queues.purgeDialog.title')}</span>
+                </DialogTitle>
+                <DialogDescription>
+                  {t('queues.purgeDialog.description', { queue: purgeTarget?.queue ?? '' })}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-2">
+                <Label htmlFor="purge-confirm-queue" className="text-xs">
+                  {t('queues.purgeDialog.inputLabel', { queue: purgeTarget?.queue ?? '' })}
+                </Label>
+                <Input
+                  id="purge-confirm-queue"
+                  value={purgeConfirmInput}
+                  onChange={(e) => setPurgeConfirmInput(e.target.value)}
+                  placeholder={t('queues.purgeDialog.inputPlaceholder', {
+                    queue: purgeTarget?.queue ?? '',
+                  })}
+                  autoComplete="off"
+                  className="font-mono text-sm"
+                  disabled={purgeMutation.isPending}
+                />
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setPurgeTarget(null)
+                    setPurgeConfirmInput('')
+                  }}
+                  disabled={purgeMutation.isPending}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={
+                    purgeMutation.isPending ||
+                    !purgeTarget ||
+                    purgeConfirmInput !== purgeTarget.queue
+                  }
+                  onClick={() => purgeTarget && purgeMutation.mutate(purgeTarget.queue)}
+                >
+                  {purgeMutation.isPending
+                    ? t('queues.purgeDialog.purging')
+                    : t('queues.purgeDialog.confirm')}
                 </Button>
               </DialogFooter>
             </DialogContent>

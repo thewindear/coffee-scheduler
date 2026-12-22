@@ -70,6 +70,12 @@ export interface TaskRetryRequest {
   delay_seconds?: number
 }
 
+export interface TaskDeleteResponse {
+  task_id: string
+  queue: string
+  status: string
+}
+
 export async function fetchTasks(params: TaskListParams = {}): Promise<TaskListResponse> {
   const cleanParams = Object.fromEntries(
     Object.entries(params).filter(([, v]) => v !== undefined && v !== ''),
@@ -99,6 +105,13 @@ export async function retryTask(
   const response = await apiClient.post<TaskSubmitResponse>(
     `/api/v1/tasks/${encodeURIComponent(taskId)}/retry`,
     req,
+  )
+  return response.data
+}
+
+export async function deleteTask(taskId: string): Promise<TaskDeleteResponse> {
+  const response = await apiClient.delete<TaskDeleteResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}`,
   )
   return response.data
 }

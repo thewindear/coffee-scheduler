@@ -141,6 +141,29 @@ class DlqBatchRetryRequest(BaseModel):
     limit: int = Field(default=100, ge=1, le=500)
 
 
+class TaskDeleteResponse(BaseModel):
+    task_id: str
+    queue: str
+    status: str
+
+
+class DlqBatchDeleteRequest(BaseModel):
+    task_ids: list[str] | None = Field(default=None, max_length=500)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class DlqBatchDeleteResponse(BaseModel):
+    deleted_count: int
+    skipped_count: int
+    deleted_task_ids: list[str]
+
+
+class QueuePurgeResponse(BaseModel):
+    queue: str
+    deleted_count: int
+    skipped_running_count: int
+
+
 class TaskDetailResponse(BaseModel):
     task_id: str
     queue: str

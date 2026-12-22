@@ -9,11 +9,18 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  Trash2,
 } from 'lucide-react'
 import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { type DlqBatchRetryRequest, fetchDlqTasks, retryDlqTasks } from '@/api/dlq'
+import {
+  type DlqBatchDeleteRequest,
+  type DlqBatchRetryRequest,
+  deleteDlqTasks,
+  fetchDlqTasks,
+  retryDlqTasks,
+} from '@/api/dlq'
 import { fetchQueues } from '@/api/queues'
 import type { TaskDetailResponse } from '@/api/tasks'
 import { DataTable } from '@/components/common/DataTable'
@@ -45,7 +52,8 @@ import type { DlqSearch } from '@/routes/router'
 import { useAuthStore } from '@/stores/authStore'
 import { useUiStore } from '@/stores/uiStore'
 
-type ConfirmMode = 'selected' | 'topN' | null
+type ConfirmMode = 'retrySelected' | 'retryTopN' | 'deleteSelected' | 'clearQueue' | null
+const DLQ_CLEAR_BATCH_LIMIT = 500
 
 interface QueueTabItem {
   queue: string
@@ -63,6 +71,8 @@ export function DlqPage() {
 
   const canRead = hasPermission(identity, 'dlq_read')
   const canRetry = hasPermission(identity, 'dlq_retry')
+  const canDelete = hasPermission(identity, 'dlq_delete')
+  const canSelectRows = canRetry || canDelete
   const canMonitor = hasPermission(identity, 'monitor')
   const hasWildcardDlqRead = hasWildcardQueueGrant(identity, 'dlq_read')
   const refetchInterval = pollInterval > 0 ? pollInterval : false
@@ -158,12 +168,37 @@ export function DlqPage() {
       setConfirmMode(null)
       void queryClient.invalidateQueries({ queryKey: ['dlq', selectedQueue] })
       void queryClient.invalidateQueries({ queryKey: ['queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
     },
     onError: (err) => {
       toast.error(extractApiDetail(err, t('dlq.toast.retryFailed')).message)
     },
   })
+
+  const deleteMutation = useMutation({
+    mutationFn: ({ queue, req }: { queue: string; req: DlqBatchDeleteRequest }) =>
+      deleteDlqTasks(queue, req),
+    onSuccess: (data) => {
+      toast.success(
+        t('dlq.toast.deleted', {
+          deleted: data.deleted_count,
+          skipped: data.skipped_count,
+        }),
+      )
+      setRowSelection({})
+      setConfirmMode(null)
+      void queryClient.invalidateQueries({ queryKey: ['dlq'] })
+      void queryClient.invalidateQueries({ queryKey: ['queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('dlq.toast.deleteFailed')).message)
+    },
+  })
+
+  const isMutating = retryMutation.isPending || deleteMutation.isPending
 
   const selectQueue = (queueName: string) => {
     setRowSelection({})
@@ -188,15 +223,15 @@ export function DlqPage() {
       setTopNError(t('dlq.actions.invalidLimit'))
       return
     }
-    setConfirmMode('topN')
+    setConfirmMode('retryTopN')
   }
 
-  const handleConfirmBatchRetry = () => {
+  const handleConfirmAction = () => {
     if (!selectedQueue || !confirmMode) return
-    if (confirmMode === 'selected') {
+    if (confirmMode === 'retrySelected') {
       if (selectedIds.length === 0) return
       retryMutation.mutate({ queue: selectedQueue, req: { task_ids: selectedIds } })
-    } else {
+    } else if (confirmMode === 'retryTopN') {
       const parsed = Number(topNInput)
       if (!Number.isInteger(parsed) || parsed < 1 || parsed > 500) {
         setTopNError(t('dlq.actions.invalidLimit'))
@@ -204,6 +239,11 @@ export function DlqPage() {
         return
       }
       retryMutation.mutate({ queue: selectedQueue, req: { limit: parsed } })
+    } else if (confirmMode === 'deleteSelected') {
+      if (selectedIds.length === 0) return
+      deleteMutation.mutate({ queue: selectedQueue, req: { task_ids: selectedIds } })
+    } else {
+      deleteMutation.mutate({ queue: selectedQueue, req: { limit: DLQ_CLEAR_BATCH_LIMIT } })
     }
   }
 
@@ -235,7 +275,7 @@ export function DlqPage() {
                     : false
               }
               onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked === true)}
-              disabled={!canRetry || table.getRowModel().rows.length === 0}
+              disabled={!canSelectRows || table.getRowModel().rows.length === 0}
               aria-label={t('dlq.selectAll')}
             />
           </div>
@@ -245,7 +285,7 @@ export function DlqPage() {
             <Checkbox
               checked={row.getIsSelected()}
               onCheckedChange={(checked) => row.toggleSelected(checked === true)}
-              disabled={!canRetry}
+              disabled={!canSelectRows}
               aria-label={t('dlq.selectRow', { taskId: row.original.task_id })}
             />
           </div>
@@ -333,7 +373,7 @@ export function DlqPage() {
         cell: ({ row }) => <TimeDisplay value={row.original.finished_at_ms} className="text-xs" />,
       },
     ],
-    [t, canRetry, copiedId],
+    [t, canSelectRows, copiedId],
   )
 
   if (!canRead) {
@@ -444,19 +484,33 @@ export function DlqPage() {
         </div>
       )}
 
-      {/* Batch Retry Action Bar (gated by dlq_retry) */}
-      {canRetry && selectedQueue && (
+      {/* Batch Action Bar (gated by dlq_retry / dlq_delete) */}
+      {(canRetry || canDelete) && selectedQueue && (
         <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              disabled={selectedIds.length === 0 || retryMutation.isPending}
-              onClick={() => setConfirmMode('selected')}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>{t('dlq.actions.retrySelected', { count: selectedIds.length })}</span>
-            </Button>
+            {canRetry && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={selectedIds.length === 0 || isMutating}
+                onClick={() => setConfirmMode('retrySelected')}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{t('dlq.actions.retrySelected', { count: selectedIds.length })}</span>
+              </Button>
+            )}
+            {canDelete && (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={selectedIds.length === 0 || isMutating}
+                onClick={() => setConfirmMode('deleteSelected')}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{t('dlq.actions.deleteSelected', { count: selectedIds.length })}</span>
+              </Button>
+            )}
             {selectedIds.length > 0 && (
               <Button
                 type="button"
@@ -470,32 +524,49 @@ export function DlqPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Label htmlFor="dlq-top-n" className="text-xs text-muted-foreground">
-              {t('dlq.actions.limitLabel')}
-            </Label>
-            <Input
-              id="dlq-top-n"
-              type="number"
-              min={1}
-              max={500}
-              value={topNInput}
-              onChange={(e) => {
-                setTopNInput(e.target.value)
-                setTopNError(null)
-              }}
-              className="h-8 w-24 font-mono text-xs"
-            />
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={dlqItems.length === 0 || retryMutation.isPending}
-              onClick={handleOpenTopNConfirm}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>{t('dlq.actions.retryTopN')}</span>
-            </Button>
-            {topNError && <span className="text-xs text-destructive">{topNError}</span>}
+            {canRetry && (
+              <>
+                <Label htmlFor="dlq-top-n" className="text-xs text-muted-foreground">
+                  {t('dlq.actions.limitLabel')}
+                </Label>
+                <Input
+                  id="dlq-top-n"
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={topNInput}
+                  onChange={(e) => {
+                    setTopNInput(e.target.value)
+                    setTopNError(null)
+                  }}
+                  className="h-8 w-24 font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={dlqItems.length === 0 || isMutating}
+                  onClick={handleOpenTopNConfirm}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{t('dlq.actions.retryTopN')}</span>
+                </Button>
+                {topNError && <span className="text-xs text-destructive">{topNError}</span>}
+              </>
+            )}
+            {canDelete && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="text-destructive hover:text-destructive"
+                disabled={dlqItems.length === 0 || isMutating}
+                onClick={() => setConfirmMode('clearQueue')}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{t('dlq.actions.clearQueue')}</span>
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -523,26 +594,40 @@ export function DlqPage() {
       <Dialog
         open={confirmMode !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setConfirmMode(null)
+          if (!nextOpen && !isMutating) setConfirmMode(null)
         }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {confirmMode === 'selected'
+              {confirmMode === 'retrySelected'
                 ? t('dlq.confirmDialog.selectedTitle')
-                : t('dlq.confirmDialog.topNTitle')}
+                : confirmMode === 'retryTopN'
+                  ? t('dlq.confirmDialog.topNTitle')
+                  : confirmMode === 'deleteSelected'
+                    ? t('dlq.confirmDialog.deleteSelectedTitle')
+                    : t('dlq.confirmDialog.clearQueueTitle')}
             </DialogTitle>
             <DialogDescription>
-              {confirmMode === 'selected'
+              {confirmMode === 'retrySelected'
                 ? t('dlq.confirmDialog.selectedDesc', {
                     count: selectedIds.length,
                     queue: selectedQueue,
                   })
-                : t('dlq.confirmDialog.topNDesc', {
-                    limit: topNInput,
-                    queue: selectedQueue,
-                  })}
+                : confirmMode === 'retryTopN'
+                  ? t('dlq.confirmDialog.topNDesc', {
+                      limit: topNInput,
+                      queue: selectedQueue,
+                    })
+                  : confirmMode === 'deleteSelected'
+                    ? t('dlq.confirmDialog.deleteSelectedDesc', {
+                        count: selectedIds.length,
+                        queue: selectedQueue,
+                      })
+                    : t('dlq.confirmDialog.clearQueueDesc', {
+                        limit: DLQ_CLEAR_BATCH_LIMIT,
+                        queue: selectedQueue,
+                      })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -550,14 +635,19 @@ export function DlqPage() {
               type="button"
               variant="outline"
               onClick={() => setConfirmMode(null)}
-              disabled={retryMutation.isPending}
+              disabled={isMutating}
             >
               {t('common.cancel')}
             </Button>
             <Button
               type="button"
-              onClick={handleConfirmBatchRetry}
-              disabled={retryMutation.isPending}
+              variant={
+                confirmMode === 'deleteSelected' || confirmMode === 'clearQueue'
+                  ? 'destructive'
+                  : 'default'
+              }
+              onClick={handleConfirmAction}
+              disabled={isMutating}
             >
               {t('common.confirm')}
             </Button>

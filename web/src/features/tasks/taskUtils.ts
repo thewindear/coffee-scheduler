@@ -2,6 +2,7 @@ import axios from 'axios'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import type { AuthMeResponse } from '@/api/auth'
+import { hasPermission } from '@/lib/permissions'
 import type { TimezoneMode } from '@/stores/uiStore'
 
 dayjs.extend(utc)
@@ -178,4 +179,17 @@ export function readBooleanField(
   if (!obj) return null
   const val = obj[key]
   return typeof val === 'boolean' ? val : null
+}
+
+export const DELETABLE_TASK_STATUSES = new Set(['DELAYED', 'READY', 'DEAD'])
+
+export function canDeleteTask(
+  identity: AuthMeResponse | null | undefined,
+  status: string | undefined,
+): boolean {
+  if (!status || !DELETABLE_TASK_STATUSES.has(status)) return false
+  if (status === 'DEAD') {
+    return hasPermission(identity, 'task_delete') || hasPermission(identity, 'dlq_delete')
+  }
+  return hasPermission(identity, 'task_delete')
 }

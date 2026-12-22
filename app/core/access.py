@@ -26,8 +26,10 @@ OPERATIONS = (
     "task_read",
     "task_retry",
     "task_rerun",
+    "task_delete",
     "dlq_read",
     "dlq_retry",
+    "dlq_delete",
     "monitor",
     "metrics",
     "cron_read",
@@ -282,6 +284,8 @@ def validate_grant_scope(
         "cron_manage",
         "dlq_read",
         "dlq_retry",
+        "task_delete",
+        "dlq_delete",
     }:
         raise ValueError("This operation is scoped by business and queue")
 
