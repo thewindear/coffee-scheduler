@@ -35,6 +35,9 @@ export interface SubscriptionCreateRequest {
   webhook_headers?: Record<string, string> | null
   webhook_timeout_seconds?: number | null
   webhook_max_retries?: number | null
+  queue_description?: string | null
+  queue_default_max_retries?: number | null
+  queue_default_lease_seconds?: number | null
 }
 
 export interface SubscriptionUpdateRequest {

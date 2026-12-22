@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import (
     AuthenticatedRoute,
     get_app_settings,
+    get_dispatcher,
     get_identity,
     get_kafka_client,
     get_metadata_cache,
@@ -18,7 +19,8 @@ from app.core.config import Settings
 from app.core.delivery_config import default_kafka_topic
 from app.core.metadata_cache import MetadataCache
 from app.core.subscriptions import open_subscription, set_subscription_enabled
-from app.models.tables import EventSubscription, EventTypeConfigRecord
+from app.models.tables import EventSubscription, EventTypeConfigRecord, QueueRecord
+from app.services.dispatcher import TaskDispatcher
 from app.services.kafka_publisher import KafkaAdminError, KafkaClientProtocol
 from app.services.webhook_publisher import validate_webhook_url
 
@@ -44,9 +46,17 @@ class SubscriptionCreateRequest(BaseModel):
     webhook_headers: dict[str, str] | None = None
     webhook_timeout_seconds: int | None = Field(default=None, ge=1, le=60)
     webhook_max_retries: int | None = Field(default=None, ge=0, le=20)
+    queue_description: str | None = Field(default=None, max_length=256)
+    queue_default_max_retries: int | None = Field(default=None, ge=0, le=20)
+    queue_default_lease_seconds: int | None = Field(default=None, ge=1, le=86400)
 
     @model_validator(mode="after")
     def validate_mode_fields(self) -> "SubscriptionCreateRequest":
+        has_queue_config = (
+            self.queue_description is not None
+            or self.queue_default_max_retries is not None
+            or self.queue_default_lease_seconds is not None
+        )
         if self.delivery_mode == "queue":
             if not self.queue:
                 raise ValueError("queue is required when delivery_mode is 'queue'")
@@ -57,6 +67,10 @@ class SubscriptionCreateRequest(BaseModel):
         elif self.delivery_mode == "kafka":
             if self.queue is not None:
                 raise ValueError("queue must be omitted when delivery_mode is 'kafka'")
+            if has_queue_config:
+                raise ValueError(
+                    "queue configuration fields are only allowed when delivery_mode is 'queue'"
+                )
             if self.webhook_url is not None or self.webhook_secret is not None:
                 raise ValueError("webhook fields are only allowed when delivery_mode is 'webhook'")
         else:
@@ -64,6 +78,10 @@ class SubscriptionCreateRequest(BaseModel):
                 raise ValueError("webhook_url is required when delivery_mode is 'webhook'")
             if self.queue is not None:
                 raise ValueError("queue must be omitted when delivery_mode is 'webhook'")
+            if has_queue_config:
+                raise ValueError(
+                    "queue configuration fields are only allowed when delivery_mode is 'queue'"
+                )
             if self.kafka_group_id is not None:
                 raise ValueError("kafka_group_id must be omitted when delivery_mode is 'webhook'")
         return self
@@ -170,6 +188,7 @@ async def create_subscription(
     req: SubscriptionCreateRequest,
     identity: Identity = Depends(get_identity),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
     cache: MetadataCache | None = Depends(get_metadata_cache),
     kafka_client: KafkaClientProtocol | None = Depends(get_kafka_client),
     settings: Settings = Depends(get_app_settings),
@@ -186,6 +205,12 @@ async def create_subscription(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
             ) from exc
+    created_queue: QueueRecord | None = None
+
+    def _capture_created_queue(record: QueueRecord) -> None:
+        nonlocal created_queue
+        created_queue = record
+
     async with session_factory.begin() as session:
         try:
             row = await open_subscription(
@@ -202,6 +227,10 @@ async def create_subscription(
                 webhook_headers=req.webhook_headers,
                 webhook_timeout_seconds=req.webhook_timeout_seconds,
                 webhook_max_retries=req.webhook_max_retries,
+                queue_description=req.queue_description,
+                queue_default_max_retries=req.queue_default_max_retries,
+                queue_default_lease_seconds=req.queue_default_lease_seconds,
+                on_queue_created=_capture_created_queue,
                 kafka_client=kafka_client,
                 settings=settings,
             )
@@ -215,6 +244,7 @@ async def create_subscription(
                 or "different kafka_group_id" in msg
                 or "different webhook_url" in msg
                 or "assigned to another" in msg
+                or "belongs to another business" in msg
                 or "Direct self-loop" in msg
             ):
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=msg) from exc
@@ -225,12 +255,16 @@ async def create_subscription(
             else None
         )
         resp = _row_to_response(row, et_row.kafka_topic if et_row is not None else None)
+    if created_queue is not None:
+        await dispatcher.sync_queue_config(created_queue)
     if cache is not None:
         await cache.publish_invalidation(
             scope="subscription", business_id=req.business_id, event_type=req.event_type
         )
         if req.queue:
             await cache.publish_invalidation(scope="subscription_queue", queue=req.queue)
+        if created_queue is not None and req.queue:
+            await cache.publish_invalidation(scope="queue_binding", queue=req.queue)
         await cache.publish_invalidation(scope="service", service_name=req.recipient_service)
     return resp
 

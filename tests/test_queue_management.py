@@ -348,13 +348,16 @@ async def test_queue_type_classification_and_filtering(app_bundle):
         await client.post("/api/v1/tasks", json={"queue": "task.unmanaged.q", "payload": {}})
     ).status_code == 200
 
-    # 3. Register evt.sub.q via POST /api/v1/admin/queues -> "event"
-    create_evt_resp = await client.post(
+    # 3. evt.sub.q is auto-registered when opening the subscription -> "event"
+    get_evt_resp = await client.get("/api/v1/admin/queues/evt.sub.q")
+    assert get_evt_resp.status_code == 200
+    assert get_evt_resp.json()["registered"] is True
+    assert get_evt_resp.json()["queue_type"] == "event"
+    dup_evt_resp = await client.post(
         "/api/v1/admin/queues",
         json={"queue": "evt.sub.q", "business_id": "biz-a", "description": "Event sub queue"},
     )
-    assert create_evt_resp.status_code == 201
-    assert create_evt_resp.json()["queue_type"] == "event"
+    assert dup_evt_resp.status_code == 409
 
     # PATCH keeps accurate queue_type
     patch_evt = await client.patch(

@@ -277,6 +277,7 @@ def _invalidation_events(args, result) -> list[dict]:
         ]
         if args.queue:
             events.append({"scope": "subscription_queue", "queue": args.queue})
+            events.append({"scope": "queue_binding", "queue": args.queue})
         return events
     if command in ("disable-subscription", "enable-subscription"):
         return [{"scope": "subscription", "business_id": args.business, "event_type": args.event_type}]

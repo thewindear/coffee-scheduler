@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
@@ -124,6 +125,10 @@ async def open_subscription(
     webhook_headers: dict[str, str] | None = None,
     webhook_timeout_seconds: int | None = None,
     webhook_max_retries: int | None = None,
+    queue_description: str | None = None,
+    queue_default_max_retries: int | None = None,
+    queue_default_lease_seconds: int | None = None,
+    on_queue_created: Callable[[QueueRecord], None] | None = None,
     kafka_client: "KafkaClientProtocol | None" = None,
     settings: Settings | None = None,
 ) -> EventSubscription:
@@ -143,12 +148,28 @@ async def open_subscription(
             raise ValueError("queue must not be provided when delivery_mode is 'kafka'")
         if webhook_url is not None:
             raise ValueError("webhook_url is only allowed when delivery_mode is 'webhook'")
+        if (
+            queue_description is not None
+            or queue_default_max_retries is not None
+            or queue_default_lease_seconds is not None
+        ):
+            raise ValueError(
+                "queue configuration fields are only allowed when delivery_mode is 'queue'"
+            )
         kafka_group_id = kafka_group_id or f"cs.{business_id}.{recipient_service}.{step}"
     else:
         if queue is not None:
             raise ValueError("queue must not be provided when delivery_mode is 'webhook'")
         if kafka_group_id is not None:
             raise ValueError("kafka_group_id must not be provided when delivery_mode is 'webhook'")
+        if (
+            queue_description is not None
+            or queue_default_max_retries is not None
+            or queue_default_lease_seconds is not None
+        ):
+            raise ValueError(
+                "queue configuration fields are only allowed when delivery_mode is 'queue'"
+            )
         if not webhook_url:
             raise ValueError("webhook_url is required when delivery_mode is 'webhook'")
         allow_private = settings.webhook_allow_private_networks if settings else False
@@ -177,7 +198,7 @@ async def open_subscription(
 
     if delivery_mode == "queue":
         assert queue is not None
-        bound_queue = await session.get(QueueRecord, queue)
+        bound_queue = await session.get(QueueRecord, queue, with_for_update=True)
         if (
             bound_queue is not None
             and bound_queue.business_id == business_id
@@ -185,6 +206,14 @@ async def open_subscription(
         ):
             raise ValueError(
                 f"Direct self-loop: queue '{queue}' already emits '{event_type}' as its default event"
+            )
+        if (
+            bound_queue is not None
+            and bound_queue.business_id is not None
+            and bound_queue.business_id != business_id
+        ):
+            raise ValueError(
+                f"Queue '{queue}' belongs to another business '{bound_queue.business_id}'"
             )
         await insert_once(
             session,
@@ -197,6 +226,24 @@ async def open_subscription(
         owner = await session.get(SubscriptionQueue, queue, with_for_update=True)
         if (owner.business_id, owner.recipient_service) != (business_id, recipient_service):
             raise ValueError("Queue is assigned to another business or recipient service")
+        if bound_queue is None:
+            resolved_description = (
+                (queue_description or "").strip()
+                or f"订阅 {event_type} ({recipient_service}/{step})"
+            )[:256]
+            created_queue = QueueRecord(
+                queue=queue,
+                business_id=business_id,
+                default_event_type=None,
+                description=resolved_description,
+                default_max_retries=queue_default_max_retries,
+                default_lease_seconds=queue_default_lease_seconds,
+                paused=False,
+            )
+            session.add(created_queue)
+            await session.flush()
+            if on_queue_created is not None:
+                on_queue_created(created_queue)
         row = EventSubscription(
             business_id=business_id,
             event_type=event_type,
