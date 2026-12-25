@@ -6,11 +6,14 @@ services:
       args:
         NPM_REGISTRY: ${NPM_REGISTRY:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        TZ: ${TZ:-Asia/Shanghai}
     image: coffee-scheduler:latest
     container_name: coffee-scheduler
     restart: unless-stopped
     env_file:
       - ${ENV_FILE:-.env.prod}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
     ports:
       - "127.0.0.1:8000:8000"
     stop_grace_period: 30s

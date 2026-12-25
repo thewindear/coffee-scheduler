@@ -32,7 +32,16 @@ COPY alembic/ alembic/
 # ---------- runtime ----------
 FROM python:3.12-slim
 
+ARG TZ=Asia/Shanghai
+ENV TZ=${TZ}
+
 WORKDIR /app
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata \
+    && ln -snf "/usr/share/zoneinfo/${TZ}" /etc/localtime \
+    && echo "${TZ}" > /etc/timezone \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd -r scheduler && useradd -r -g scheduler scheduler
 
