@@ -837,3 +837,27 @@ class EventKafkaOutbox(Base):
         onupdate=func.now(),
         comment="记录最后更新时间（UTC）",
     )
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+    __table_args__ = {
+        "mysql_engine": "InnoDB",
+        "mysql_charset": "utf8mb4",
+        "mysql_collate": "utf8mb4_0900_bin",
+        "comment": "通用系统配置表，持久化全局运维策略与后台任务最近执行快照",
+    }
+
+    key: Mapped[str] = mapped_column(
+        String(64), primary_key=True, comment="配置项唯一键名"
+    )
+    value: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, comment="配置项 JSON 值"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=False),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+        comment="配置最后更新时间（UTC）",
+    )

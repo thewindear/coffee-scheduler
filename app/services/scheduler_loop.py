@@ -17,6 +17,16 @@ from app.core.db import ensure_task_records_partitions
 from app.core.logging import log_event
 from app.core.metrics import TASKS_NACKED
 from app.core.redis_client import RedisLuaManager
+from app.core.system_settings import (
+    EVENT_HISTORY_CLEANUP_LOCK_SECONDS,
+    TASK_HISTORY_CLEANUP_LOCK_SECONDS,
+    event_cleanup_lock_key,
+    get_event_cleanup_policy,
+    get_task_cleanup_policy,
+    run_event_history_cleanup,
+    run_task_history_cleanup,
+    task_cleanup_lock_key,
+)
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms
 from app.models.tables import CronJob, QueueRecord, ServiceIdentity, TaskRecord
 from app.schemas.tasks import TaskSubmitRequest
@@ -500,6 +510,128 @@ class SchedulerEngine:
             self.engine, days_ahead=self.settings.partition_precreate_days
         )
 
+    async def cleanup_task_history_once(
+        self, *, now_local: datetime | None = None
+    ) -> dict[str, Any] | None:
+        now = now_local or datetime.now().astimezone()
+        today_str = now.date().isoformat()
+        now_hhmm = now.strftime("%H:%M")
+
+        policy = await get_task_cleanup_policy(self.session_factory)
+        if not policy["enabled"]:
+            return None
+        if policy["last_scheduled_date"] == today_str:
+            return None
+        if now_hhmm < policy["schedule_time"]:
+            return None
+
+        lock = self.redis.lock(
+            task_cleanup_lock_key(self.redis_mgr.prefix),
+            timeout=TASK_HISTORY_CLEANUP_LOCK_SECONDS,
+        )
+        if not await lock.acquire(blocking=False):
+            return None
+        try:
+            policy = await get_task_cleanup_policy(self.session_factory)
+            if (
+                not policy["enabled"]
+                or policy["last_scheduled_date"] == today_str
+                or now_hhmm < policy["schedule_time"]
+            ):
+                return None
+            summary = await run_task_history_cleanup(
+                self.engine,
+                self.session_factory,
+                policy=policy,
+                triggered_by="scheduled",
+                now_local=now,
+            )
+            if summary["error"] is None:
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "task_history_cleanup_completed",
+                    triggered_by="scheduled",
+                    dropped_partitions=summary["dropped_partitions"],
+                    skipped_partitions=summary["skipped_partitions"],
+                    deleted_rows=summary["deleted_rows"],
+                    duration_ms=summary["duration_ms"],
+                )
+            else:
+                log_event(
+                    logger,
+                    logging.ERROR,
+                    "task_history_cleanup_failed",
+                    triggered_by="scheduled",
+                    error=summary["error"],
+                    duration_ms=summary["duration_ms"],
+                )
+            return summary
+        finally:
+            with suppress(LockNotOwnedError):
+                await lock.release()
+
+    async def cleanup_event_history_once(
+        self, *, now_local: datetime | None = None
+    ) -> dict[str, Any] | None:
+        now = now_local or datetime.now().astimezone()
+        today_str = now.date().isoformat()
+        now_hhmm = now.strftime("%H:%M")
+
+        policy = await get_event_cleanup_policy(self.session_factory)
+        if not policy["enabled"]:
+            return None
+        if policy["last_scheduled_date"] == today_str:
+            return None
+        if now_hhmm < policy["schedule_time"]:
+            return None
+
+        lock = self.redis.lock(
+            event_cleanup_lock_key(self.redis_mgr.prefix),
+            timeout=EVENT_HISTORY_CLEANUP_LOCK_SECONDS,
+        )
+        if not await lock.acquire(blocking=False):
+            return None
+        try:
+            policy = await get_event_cleanup_policy(self.session_factory)
+            if (
+                not policy["enabled"]
+                or policy["last_scheduled_date"] == today_str
+                or now_hhmm < policy["schedule_time"]
+            ):
+                return None
+            summary = await run_event_history_cleanup(
+                self.session_factory,
+                policy=policy,
+                triggered_by="scheduled",
+                now_local=now,
+            )
+            if summary["error"] is None:
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "event_history_cleanup_completed",
+                    triggered_by="scheduled",
+                    deleted_outbox_rows=summary["deleted_outbox_rows"],
+                    deleted_dispatch_rows=summary["deleted_dispatch_rows"],
+                    deleted_event_rows=summary["deleted_event_rows"],
+                    skipped_event_rows=summary["skipped_event_rows"],
+                    duration_ms=summary["duration_ms"],
+                )
+            else:
+                log_event(
+                    logger,
+                    logging.ERROR,
+                    "event_history_cleanup_failed",
+                    triggered_by="scheduled",
+                    error=summary["error"],
+                    duration_ms=summary["duration_ms"],
+                )
+            return summary
+        finally:
+            with suppress(LockNotOwnedError):
+                await lock.release()
+
     def start(self) -> None:
         if self._tasks:
             return
@@ -530,6 +662,22 @@ class SchedulerEngine:
                     self.expire_retention_once,
                 ),
                 name="sched-retention",
+            ),
+            asyncio.create_task(
+                self._run_periodic(
+                    "task-history-cleanup",
+                    60_000,
+                    self.cleanup_task_history_once,
+                ),
+                name="sched-task-history-cleanup",
+            ),
+            asyncio.create_task(
+                self._run_periodic(
+                    "event-history-cleanup",
+                    60_000,
+                    self.cleanup_event_history_once,
+                ),
+                name="sched-event-history-cleanup",
             ),
         ]
         if self.delivery_dispatcher is not None:

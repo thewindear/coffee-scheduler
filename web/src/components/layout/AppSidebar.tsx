@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   ListChecks,
   OctagonAlert,
+  Settings,
   Settings2,
   Users,
 } from 'lucide-react'
@@ -55,6 +56,12 @@ const NAV_GROUPS: Array<{ titleKey: string; items: NavItem[] }> = [
         to: '/admin/services',
         labelKey: 'nav.services',
         icon: Users,
+        adminOnly: true,
+      },
+      {
+        to: '/admin/settings',
+        labelKey: 'nav.settings',
+        icon: Settings,
         adminOnly: true,
       },
     ],

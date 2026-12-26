@@ -155,7 +155,46 @@ python -m scripts.bench_local --real --tasks 5000 --producers 16 --workers 16
 
 ---
 
-## 5. 常见问题排障（FAQ）
+## 5. 历史任务清理（`task_records`）
+
+为了防止已进入终态的历史任务在 MySQL `task_records` 中无限累积，系统内置了基于 `system_settings` 表持久化的定时清理能力（管理接口：`/api/v1/admin/settings/task-cleanup`，可视化入口：`/admin/settings`）：
+
+- **默认策略**：`enabled=false`、`retention_days=7`、`schedule_time="03:00"`（服务端本地时区 `HH:MM`）、`statuses=["SUCCEEDED", "EXPIRED"]`。
+- **强制保护**：`DELAYED`、`READY`、`RUNNING` 活跃状态不可被配置或删除，仅允许配置 `{"SUCCEEDED", "EXPIRED", "DEAD"}` 的非空子集。
+- **执行策略**：
+  - **MySQL**：复用分区维护锁按 UTC 日界扫描过期分区 `pYYYYMMDD`（至少保留 1 个分区）。若分区内不含受保护状态记录，则执行 `ALTER TABLE task_records DROP PARTITION` 瞬时释放 `.ibd` 磁盘空间；若存在残留受保护记录，则跳过删分区并回退为该分区日界内的分批 `DELETE`。
+  - **SQLite / 非分区库**：按 `created_at < cutoff` 且 `status IN statuses` 分批 `DELETE`。
+- **单次执行保障**：Scheduler 每分钟轻量检查一次，到点后通过 Redis 分布式锁 `{prefix}:lock:task_history_cleanup` 与 `last_scheduled_date` 标记保证同一自然日最多自动执行一次；手动触发复用同一把锁，并发冲突时返回 `409 Conflict`。
+
+### 上线步骤与应急回滚
+
+1. **数据库迁移**：执行 `alembic upgrade head`（新增 `system_settings` 表，不修改现有大表结构，无锁表风险）。
+2. **发布应用**：更新后端 API / Scheduler 与前端静态资源。因默认 `enabled=false`，上线后不会自动删除任何数据。
+3. **低峰手动验证并开启**：登录 `/admin/settings` 核对默认策略，建议在业务低峰期先点击「立即执行一次」，确认页面展示的删除分区数、跳过分区数、删除行数与耗时无误后，再开启「启用自动清理」开关。
+4. **应急回滚**：直接在 `/admin/settings` 关闭「启用自动清理」开关（或调用 `PATCH /api/v1/admin/settings/task-cleanup` 置 `enabled=false`）即可立即停止定时清理，无需回滚数据库结构。
+
+---
+
+## 6. 历史事件清理（`event_records` / `delivery_dispatches` / `event_kafka_outbox`）
+
+系统复用 `system_settings` 表持久化历史事件清理策略（配置键：`event_history_cleanup` 与 `event_history_cleanup_last_run`；管理接口：`/api/v1/admin/settings/event-cleanup`；可视化入口：`/admin/settings`），无需额外数据库迁移：
+
+- **默认策略**：`enabled=false`、`retention_days=30`、`schedule_time="03:30"`（服务端本地时区 `HH:MM`，默认与历史任务清理错开 30 分钟）。
+- **分批删除顺序与保护机制**（每批默认 1000 行，独立短事务避免长锁）：
+  1. `event_kafka_outbox`：仅删除 `created_at < cutoff_utc` 且 `status = 'PUBLISHED'` 的记录，强制保护 `PENDING`。
+  2. `delivery_dispatches`：仅删除 `created_at < cutoff_utc` 且 `status != 'PENDING'` 的记录，强制保护 `PENDING`。
+  3. `event_records`：仅删除 `created_at < cutoff_utc` 且不存在任何关联 `delivery_dispatches` 或 `event_kafka_outbox` 记录的事件；仍被 `PENDING` 或近期补跑子记录引用的事件会被跳过并计入 `skipped_event_rows`。
+- **单次执行保障**：Scheduler 每分钟轻量检查一次，到点后通过 Redis 分布式锁 `{prefix}:lock:event_history_cleanup` 与 `last_scheduled_date` 保证同一自然日最多自动执行一次；手动触发复用同一把锁，并发冲突时返回 `409 Conflict`。
+
+### 上线步骤与应急回滚
+
+1. **发布应用**：直接滚动更新后端 API / Scheduler 与前端静态资源（复用 `system_settings`，无需迁移）。因默认 `enabled=false`，上线后不会自动删除任何数据。
+2. **低峰手动验证并开启**：在 `/admin/settings` 的「历史事件清理」卡片点击「立即执行一次」，核对删除的 Outbox/派发/事件行数、跳过事件数与耗时无误后再开启自动清理开关。
+3. **应急回滚**：关闭「启用自动清理」开关（或调用 `PATCH /api/v1/admin/settings/event-cleanup` 置 `enabled=false`）即可立即停止定时清理。
+
+---
+
+## 7. 常见问题排障（FAQ）
 
 | 现象 / 状态码 | 常见原因 | 排查与解决方法 |
 |---|---|---|

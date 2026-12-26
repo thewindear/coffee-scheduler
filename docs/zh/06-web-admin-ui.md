@@ -28,6 +28,7 @@ Coffee Scheduler 在 `web/` 目录内置了基于 `React 19 + TypeScript + Vite 
 | `/admin/event-types` | **事件类型配置** | 动态增删改 `business_id + event_type`（无需绑定采集队列），配置 `kafka_topic` 与 `kafka_partitions`（`1..128`，支持已有 Topic 在线扩容、拒绝缩容）、产物保留时间与 `e2e_timeout_seconds`，无需重启服务 |
 | `/admin/subscriptions` | **结果订阅管理** | 围绕 `event_type` 开通下游订阅（支持 `queue` 与 `kafka` 双交付模式及 `kafka_group_id`）、查看绑定状态，支持一键停用或恢复 |
 | `/admin/services` | **服务与权限管理** | 创建/删除服务、分配 `business_id` 与管理员角色、绑定服务级加密 Kafka 消费配置、签发/轮换凭证（一次性明文复制提示）、吊销旧凭证及增删 `Grant` 授权（含防自锁与最后管理员保护） |
+| `/admin/settings` | **系统配置** | 仅管理员可见；管理全局「历史任务清理」（启用开关、保留天数、每日执行时间 `HH:MM`、可清理终态 `SUCCEEDED`/`EXPIRED`/`DEAD`，强制保护 `DELAYED`/`READY`/`RUNNING`）与「历史事件清理」（启用开关、保留天数、每日执行时间 `HH:MM`，按依赖顺序分批清理并保护 `PENDING` 及仍被子记录引用的事件），查看最近一次执行结果并支持二次确认后「立即执行一次」 |
 
 ---
 

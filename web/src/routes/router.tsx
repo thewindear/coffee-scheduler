@@ -6,6 +6,7 @@ import { DashboardPage } from '@/features/dashboard/DashboardPage'
 import { DlqPage } from '@/features/dlq/DlqPage'
 import { QueuesPage } from '@/features/queues/QueuesPage'
 import { ServicesPage } from '@/features/services/ServicesPage'
+import { SettingsPage } from '@/features/settings/SettingsPage'
 import { SubscriptionsPage } from '@/features/subscriptions/SubscriptionsPage'
 import { EventTypesPage } from '@/features/event-types/EventTypesPage'
 import { EventsPage } from '@/features/events/EventsPage'
@@ -165,6 +166,12 @@ const servicesRoute = createRoute({
   component: ServicesPage,
 })
 
+const settingsRoute = createRoute({
+  getParentRoute: () => authenticatedLayoutRoute,
+  path: '/admin/settings',
+  component: SettingsPage,
+})
+
 const routeTree = rootRoute.addChildren([
   loginRoute,
   authenticatedLayoutRoute.addChildren([
@@ -178,6 +185,7 @@ const routeTree = rootRoute.addChildren([
     eventTypesRoute,
     subscriptionsRoute,
     servicesRoute,
+    settingsRoute,
   ]),
 ])
 

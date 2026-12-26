@@ -28,6 +28,7 @@ The `web/` directory provides a built-in management console built with `React 19
 | `/admin/event-types` | **Event Types** | Dynamically configure `business_id + event_type` (no queue binding), `kafka_topic` and `kafka_partitions` (`1..128`, online expansion on existing topics, shrink rejected), retention, and `e2e_timeout_seconds` without restarts |
 | `/admin/subscriptions` | **Subscriptions** | Create, disable, and re-enable downstream subscriptions bound to an `event_type` (supporting `queue` and `kafka` delivery modes plus `kafka_group_id`) |
 | `/admin/services` | **Services & Access** | Manage services, bind encrypted per-service Kafka consumer configs, issue/rotate/revoke credentials (one-time copy prompt), and add/remove grants with self-lockout and last-admin protection |
+| `/admin/settings` | **System Settings** | Admin-only; configure global **Task History Cleanup** (enable toggle, retention days, daily local run time `HH:MM`, eligible terminal statuses `SUCCEEDED`/`EXPIRED`/`DEAD` with `DELAYED`/`READY`/`RUNNING` always protected) and **Event History Cleanup** (enable toggle, retention days, daily local run time `HH:MM`, dependency-ordered batched cleanup protecting `PENDING` and referenced events), inspect last run summaries, and trigger manual runs with confirmation |
 
 ---
 

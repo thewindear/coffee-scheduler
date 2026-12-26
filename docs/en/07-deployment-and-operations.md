@@ -99,7 +99,46 @@ python -m scripts.bench_local --real --tasks 5000 --producers 16 --workers 16
 
 ---
 
-## 5. Troubleshooting FAQ
+## 5. Historical Task Cleanup (`task_records`)
+
+To prevent terminal task history from growing unbounded in MySQL `task_records`, the system provides a configurable daily cleanup engine persisted in `system_settings` (admin API: `/api/v1/admin/settings/task-cleanup`, UI: `/admin/settings`):
+
+- **Defaults**: `enabled=false`, `retention_days=7`, `schedule_time="03:00"` (server local time `HH:MM`), `statuses=["SUCCEEDED", "EXPIRED"]`.
+- **Mandatory protection**: Active statuses `DELAYED`, `READY`, and `RUNNING` can never be selected or deleted; only non-empty subsets of `{"SUCCEEDED", "EXPIRED", "DEAD"}` are accepted.
+- **Execution strategy**:
+  - **MySQL**: Reuses the partition maintenance advisory lock to inspect expired UTC partitions `pYYYYMMDD` (always keeping at least 1 partition). Clean partitions are dropped via `ALTER TABLE task_records DROP PARTITION` to reclaim `.ibd` disk space immediately; partitions with protected residuals are skipped and cleaned via batched `DELETE` within that day range.
+  - **SQLite / non-partitioned DBs**: Deletes matching terminal rows older than the cutoff in batches.
+- **At-most-once daily trigger**: The scheduler checks every minute and coordinates via Redis lock `{prefix}:lock:task_history_cleanup` plus `last_scheduled_date`. Manual triggers share the same lock and return `409 Conflict` when a run is already in progress.
+
+### Rollout & Emergency Rollback
+
+1. **Migrate database**: Run `alembic upgrade head` (adds `system_settings` without altering existing large tables).
+2. **Deploy app**: Roll out backend API / Scheduler and frontend assets. Auto-cleanup defaults to `enabled=false`, so no data is removed on deploy.
+3. **Verify off-peak & enable**: Visit `/admin/settings`, click **Run now** during off-peak hours to verify dropped/skipped partitions, deleted rows, and duration, then enable automatic cleanup.
+4. **Emergency rollback**: Toggle automatic cleanup off in `/admin/settings` (or `PATCH /api/v1/admin/settings/task-cleanup` with `enabled=false`). No schema rollback is required.
+
+---
+
+## 6. Historical Event Cleanup (`event_records` / `delivery_dispatches` / `event_kafka_outbox`)
+
+The system reuses the `system_settings` table to persist event history cleanup policies (keys: `event_history_cleanup` and `event_history_cleanup_last_run`; admin API: `/api/v1/admin/settings/event-cleanup`; UI: `/admin/settings`). No database migration is required:
+
+- **Defaults**: `enabled=false`, `retention_days=30`, `schedule_time="03:30"` (server local time `HH:MM`, staggered 30 minutes after task history cleanup).
+- **Dependency-ordered batched deletion & protection** (default batch size 1000, each batch in its own short transaction):
+  1. `event_kafka_outbox`: deletes only rows with `created_at < cutoff_utc` and `status = 'PUBLISHED'`; `PENDING` rows are always preserved.
+  2. `delivery_dispatches`: deletes only rows with `created_at < cutoff_utc` and `status != 'PENDING'`; `PENDING` rows are always preserved.
+  3. `event_records`: deletes only rows with `created_at < cutoff_utc` that have no remaining associated `delivery_dispatches` or `event_kafka_outbox` rows. Events still referenced by `PENDING` or recent rerun child rows are preserved and counted in `skipped_event_rows`.
+- **At-most-once daily trigger**: The scheduler checks every minute and coordinates via Redis lock `{prefix}:lock:event_history_cleanup` plus `last_scheduled_date`. Manual triggers share the same lock and return `409 Conflict` when a run is already in progress.
+
+### Rollout & Emergency Rollback
+
+1. **Deploy app**: Roll out backend API / Scheduler and frontend assets (reuses `system_settings`; no migration needed). Auto-cleanup defaults to `enabled=false`.
+2. **Verify off-peak & enable**: Visit `/admin/settings`, click **Run now** on the **Event History Cleanup** card during off-peak hours to check deleted outbox/dispatch/event counts, skipped events, and duration, then enable automatic cleanup.
+3. **Emergency rollback**: Toggle automatic cleanup off in `/admin/settings` (or `PATCH /api/v1/admin/settings/event-cleanup` with `enabled=false`).
+
+---
+
+## 7. Troubleshooting FAQ
 
 | Symptom / Status | Likely Cause | Resolution |
 |---|---|---|

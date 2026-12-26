@@ -21,6 +21,7 @@ from app.api.v1.events import router as events_router
 from app.api.v1.queues import router as queues_router
 from app.api.v1.sdk import router as sdk_router
 from app.api.v1.services import router as services_router
+from app.api.v1.settings import router as settings_router
 from app.api.v1.subscriptions import router as subscriptions_router
 from app.api.v1.tasks import router as tasks_router
 from app.api.v1.workers import router as workers_router
@@ -201,6 +202,7 @@ def create_app(
     application.include_router(event_types_router)
     application.include_router(subscriptions_router)
     application.include_router(services_router)
+    application.include_router(settings_router)
     application.include_router(queues_router)
     application.include_router(sdk_router)
     application.include_router(tasks_router)
