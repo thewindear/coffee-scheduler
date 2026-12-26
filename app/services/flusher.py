@@ -59,6 +59,9 @@ class AsyncFlusher:
             return False
         return True
 
+    def is_suppressed(self, task_id: str) -> bool:
+        return self._is_suppressed(task_id)
+
     @staticmethod
     def _filter_asyncio_queue(
         q: asyncio.Queue[dict[str, Any]], excluded_ids: set[str]

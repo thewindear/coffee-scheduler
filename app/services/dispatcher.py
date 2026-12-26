@@ -2435,13 +2435,17 @@ class TaskDispatcher:
                     TaskRecord.status.in_(allowed_statuses),
                 ]
                 if created_at is not None:
-                    conditions.append(TaskRecord.created_at == created_at)
+                    day_start = created_at.replace(hour=0, minute=0, second=0, microsecond=0)
+                    day_end = day_start + timedelta(days=1)
+                    conditions.extend(
+                        [TaskRecord.created_at >= day_start, TaskRecord.created_at <= day_end]
+                    )
                 else:
                     ts_ms = extract_uuid7_timestamp_ms(tid)
                     if ts_ms is not None:
                         day_start, day_end = day_bounds_utc_naive(ts_ms)
                         conditions.extend(
-                            [TaskRecord.created_at >= day_start, TaskRecord.created_at < day_end]
+                            [TaskRecord.created_at >= day_start, TaskRecord.created_at <= day_end]
                         )
                 await session.execute(delete(TaskRecord).where(*conditions))
 

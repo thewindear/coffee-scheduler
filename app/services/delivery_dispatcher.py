@@ -675,6 +675,8 @@ class DeliveryDispatcher:
 
         to_project: list[tuple[TaskRecord, list[dict[str, Any]] | None]] = []
         for idx, row in enumerate(chunk):
+            if self.dispatcher.flusher.is_suppressed(row.task_id):
+                continue
             status_val = raw[idx * 2]
             ready_score = raw[idx * 2 + 1]
             if status_val is not None and (

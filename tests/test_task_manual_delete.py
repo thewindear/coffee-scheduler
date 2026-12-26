@@ -542,3 +542,143 @@ async def test_admin_purge_queue(app_bundle) -> None:
     assert (await client.get(f"/api/v1/tasks/{dead_id}")).json()["status"] == "DEAD"
     assert (await client.get(f"/api/v1/tasks/{ok_id}")).json()["status"] == "SUCCEEDED"
     assert (await client.get(f"/api/v1/tasks/{other_id}")).json()["status"] == "READY"
+
+
+async def test_delete_task_handles_mysql_second_precision_truncation_and_midnight_rounding(
+    app_bundle,
+) -> None:
+    app, client, fake_redis, _ = app_bundle
+    redis_mgr = app.state.redis_mgr
+    queue = "mysql_fsp0_q"
+
+    # Case 1: DB truncates fractional seconds to .000 while UUIDv7/Redis has non-zero ms
+    now = datetime.now(UTC).replace(tzinfo=None)
+    trunc_dt = now.replace(microsecond=0)
+    trunc_ms = int(trunc_dt.replace(tzinfo=UTC).timestamp() * 1000) + 456
+    tid_trunc = uuid7(trunc_ms)
+
+    await fake_redis.hset(
+        redis_mgr.task_key(tid_trunc),
+        mapping={
+            "queue": queue,
+            "priority": "5",
+            "status": "READY",
+            "payload": "{}",
+            "scheduled_at": str(trunc_ms),
+            "retry_count": "0",
+            "lease_generation": "0",
+            "created_at_ms": str(trunc_ms),
+        },
+    )
+    await fake_redis.zadd(redis_mgr.ready_key(queue), {tid_trunc: 1.0})
+
+    # Case 2: DB rounds 23:59:59.654 up across midnight to next_day 00:00:00
+    base_midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    prev_sec_ms = int((base_midnight.replace(tzinfo=UTC).timestamp() - 1) * 1000) + 654
+    tid_round = uuid7(prev_sec_ms)
+
+    await fake_redis.hset(
+        redis_mgr.task_key(tid_round),
+        mapping={
+            "queue": queue,
+            "priority": "5",
+            "status": "READY",
+            "payload": "{}",
+            "scheduled_at": str(prev_sec_ms),
+            "retry_count": "0",
+            "lease_generation": "0",
+            "created_at_ms": str(prev_sec_ms),
+        },
+    )
+    await fake_redis.zadd(redis_mgr.ready_key(queue), {tid_round: 1.0})
+
+    async with app.state.session_factory.begin() as session:
+        session.add_all(
+            [
+                TaskRecord(
+                    task_id=tid_trunc,
+                    queue=queue,
+                    priority=5,
+                    status="READY",
+                    payload={},
+                    scheduled_at=trunc_ms,
+                    created_at=trunc_dt,
+                    retry_count=0,
+                    lease_generation=0,
+                ),
+                TaskRecord(
+                    task_id=tid_round,
+                    queue=queue,
+                    priority=5,
+                    status="READY",
+                    payload={},
+                    scheduled_at=prev_sec_ms,
+                    created_at=base_midnight,
+                    retry_count=0,
+                    lease_generation=0,
+                ),
+            ]
+        )
+
+    for tid in (tid_trunc, tid_round):
+        resp = await client.delete(f"/api/v1/tasks/{tid}")
+        assert resp.status_code == 200
+        assert await fake_redis.exists(redis_mgr.task_key(tid)) == 0
+        async with app.state.session_factory() as session:
+            row = (
+                await session.scalars(select(TaskRecord).where(TaskRecord.task_id == tid))
+            ).one_or_none()
+            assert row is None
+
+    listing = await client.get("/api/v1/tasks", params={"queue": queue})
+    assert listing.status_code == 200
+    listed_ids = {item["task_id"] for item in listing.json()["items"]}
+    assert tid_trunc not in listed_ids
+    assert tid_round not in listed_ids
+
+
+async def test_reconcile_once_skips_suppressed_deleted_task(app_bundle) -> None:
+    app, _, fake_redis, _ = app_bundle
+    redis_mgr = app.state.redis_mgr
+    now = datetime.now(UTC).replace(tzinfo=None)
+    now_ms = int(now.replace(tzinfo=UTC).timestamp() * 1000)
+
+    tid_suppressed = uuid7(now_ms)
+    tid_normal = uuid7(now_ms)
+    queue = "reconcile_suppress_q"
+
+    async with app.state.session_factory.begin() as session:
+        session.add_all(
+            [
+                TaskRecord(
+                    task_id=tid_suppressed,
+                    queue=queue,
+                    priority=5,
+                    status="READY",
+                    payload={"artifacts": []},
+                    scheduled_at=now_ms,
+                    created_at=now,
+                    retry_count=0,
+                    lease_generation=0,
+                    trigger_event_id=uuid7(now_ms),
+                ),
+                TaskRecord(
+                    task_id=tid_normal,
+                    queue=queue,
+                    priority=5,
+                    status="READY",
+                    payload={"artifacts": []},
+                    scheduled_at=now_ms,
+                    created_at=now,
+                    retry_count=0,
+                    lease_generation=0,
+                    trigger_event_id=uuid7(now_ms),
+                ),
+            ]
+        )
+
+    await app.state.flusher.suppress_deleted([tid_suppressed])
+    repaired = await app.state.delivery_dispatcher.reconcile_once()
+    assert repaired == 1
+    assert await fake_redis.exists(redis_mgr.task_key(tid_suppressed)) == 0
+    assert await fake_redis.exists(redis_mgr.task_key(tid_normal)) == 1
