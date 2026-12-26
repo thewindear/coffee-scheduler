@@ -41,6 +41,8 @@ flowchart LR
 | `cs:lease:{queue}` | ZSET | 执行中租约集合（score = 过期时间戳） |
 | `cs:dlq:{queue}` | List | 死信队列（存放 `DEAD` 任务的 `task_id`） |
 | `cs:queue_cfg:{queue}` | Hash | 队列运行时配置缓存（`paused`、`default_max_retries`、`default_lease_seconds`） |
+| `cs:worker_activity:{queue_hash}:{worker_hash}` | String | 在线 Worker 活跃状态快照（JSON，含 `EX` 心跳 TTL） |
+| `cs:worker_index` | ZSET | 在线 Worker 活跃键索引（score = 过期时间戳 ms），供队列与 Worker 监控 O(活跃 Worker 数) 检索，避免全库 `SCAN` |
 
 ---
 

@@ -1,4 +1,4 @@
--- KEYS: ready queue, lease queue, worker activity
+-- KEYS: ready queue, lease queue, worker activity, worker index
 -- ARGV: prefix, now, batch size, worker ID, default lease ms, activity TTL,
 --       service name, activity JSON, allowed business/service pairs ("" means all), reserved queue flag,
 --       optional max scan limit
@@ -8,6 +8,9 @@ local scopes = ARGV[9] == "" and {} or cjson.decode(ARGV[9])
 local max_scan = tonumber(ARGV[11]) or math.max(batch_size * 10, 512)
 
 redis.call("SET", KEYS[3], ARGV[8], "EX", ARGV[6])
+if KEYS[4] then
+    redis.call("ZADD", KEYS[4], now_ms + tonumber(ARGV[6]) * 1000, KEYS[3])
+end
 
 local results = {}
 local offset = 0

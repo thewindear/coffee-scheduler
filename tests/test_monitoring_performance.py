@@ -244,3 +244,88 @@ async def test_queue_stats_fast_path_and_list_queues_single_worker_scan(app_bund
     assert by_q["owned_q"]["ready_count"] == 3
     assert by_q["shared_q"]["ready_count"] == 2
     assert scan_calls == 1
+
+
+async def test_admin_queues_no_redis_scan_and_constant_sql_queries(app_bundle, monkeypatch):
+    app, client, _, engine = app_bundle
+
+    _, admin_headers = await seed_service(
+        app,
+        "admin-perf",
+        administrator=True,
+    )
+    _, worker_headers = await seed_service(
+        app,
+        "worker-perf",
+        business="biz-p",
+        grants=[
+            Grant("submit", "biz-p"),
+            Grant("pull", "biz-p"),
+        ],
+    )
+
+    async with app.state.session_factory.begin() as session:
+        for idx in range(5):
+            session.add(QueueRecord(queue=f"task_q_{idx}", business_id="biz-p"))
+
+    # Warm auth cache
+    assert (await client.get("/api/v1/admin/queues", headers=admin_headers)).status_code == 200
+
+    # Pull + heartbeat to populate worker_index
+    submit_resp = await client.post(
+        "/api/v1/tasks",
+        headers=worker_headers,
+        json={"queue": "task_q_0", "payload": {}},
+    )
+    assert submit_resp.status_code == 200
+    task_id = submit_resp.json()["task_id"]
+
+    pull_resp = await client.post(
+        "/api/v1/tasks/pull",
+        headers=worker_headers,
+        json={"queue": "task_q_0", "worker_id": "w-perf"},
+    )
+    assert pull_resp.status_code == 200
+    pulled = pull_resp.json()["tasks"]
+    assert len(pulled) == 1
+
+    hb_resp = await client.post(
+        f"/api/v1/tasks/{task_id}/heartbeat",
+        headers=worker_headers,
+        json={
+            "queue": "task_q_0",
+            "worker_id": "w-perf",
+            "lease_generation": pulled[0]["lease_generation"],
+        },
+    )
+    assert hb_resp.status_code == 200
+
+    # Forbid full-keyspace scan_iter on worker_activity
+    def _forbid_scan_iter(*args, **kwargs):
+        raise AssertionError("redis.scan_iter must not be called by worker_activity")
+
+    monkeypatch.setattr(app.state.redis, "scan_iter", _forbid_scan_iter)
+
+    queries = _attach_sql_counter(engine)
+    admin_queues_resp = await client.get("/api/v1/admin/queues", headers=admin_headers)
+    assert admin_queues_resp.status_code == 200
+    by_q = {item["queue"]: item for item in admin_queues_resp.json()}
+    assert by_q["task_q_0"]["worker_count"] == 1
+    assert by_q["task_q_0"]["running_count"] == 1
+    assert by_q["task_q_1"]["worker_count"] == 0
+    # Single DB session with 4 bounded queries (queues, subscription_queues, event_subscriptions, cron_jobs)
+    assert len(queries) <= 5
+
+    workers_resp = await client.get("/api/v1/admin/workers", headers=admin_headers)
+    assert workers_resp.status_code == 200
+    assert workers_resp.json()["online_count"] == 1
+    workers_q = await client.get(
+        "/api/v1/admin/workers", headers=admin_headers, params={"queue": "task_q_0"}
+    )
+    assert workers_q.status_code == 200
+    assert workers_q.json()["online_count"] == 1
+    workers_other = await client.get(
+        "/api/v1/admin/workers", headers=admin_headers, params={"queue": "task_q_1"}
+    )
+    assert workers_other.status_code == 200
+    assert workers_other.json()["online_count"] == 0

@@ -378,22 +378,49 @@ async def list_admin_queues(
     settings: Settings = Depends(get_app_settings),
 ) -> list[AdminQueueResponse]:
     _require_admin(identity)
+    search_term = search.strip().lower() if search and search.strip() else None
     async with session_factory() as session:
-        records = (await session.scalars(select(QueueRecord))).all()
+        records = list((await session.scalars(select(QueueRecord))).all())
+        event_queues = await list_event_queues(session)
+        sub_queues = (await session.scalars(select(EventSubscription.queue).distinct())).all()
+        cron_queues = (await session.scalars(select(CronJob.queue).distinct())).all()
+        known_queues = (
+            {row.queue for row in records}
+            | event_queues
+            | {q for q in sub_queues if q}
+            | {q for q in cron_queues if q}
+        )
+        if registered is False:
+            relevant_records: list[QueueRecord] = []
+        else:
+            relevant_records = [
+                row
+                for row in records
+                if (business_id is None or row.business_id == business_id)
+                and (paused is None or row.paused == paused)
+                and (
+                    queue_type is None
+                    or ("event" if row.queue in event_queues else "task") == queue_type
+                )
+                and (search_term is None or search_term in row.queue.lower())
+            ]
         pairs = {
             (row.business_id, row.default_event_type)
-            for row in records
+            for row in relevant_records
             if row.business_id and row.default_event_type
         }
         modes_map = await _resolve_delivery_modes_map(session, pairs)
-        missing_map = await _compute_missing_event_emit_services_map(session, list(records))
-        event_queues = await list_event_queues(session)
+        missing_map = await _compute_missing_event_emit_services_map(session, relevant_records)
     record_map = {row.queue: row for row in records}
-    stats_list = await dispatcher.list_queues_stats(identity)
+    stats_list = await dispatcher.list_queues_stats(
+        identity,
+        queue_type=queue_type,
+        _known_queues=known_queues,
+        _event_queues=event_queues,
+    )
     stats_map = {item.queue: item for item in stats_list}
 
     all_names = sorted(set(record_map) | set(stats_map))
-    search_term = search.strip().lower() if search and search.strip() else None
 
     results: list[AdminQueueResponse] = []
     for name in all_names:

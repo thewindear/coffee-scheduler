@@ -41,6 +41,8 @@ flowchart LR
 | `cs:lease:{queue}` | ZSET | Active leases (`score = lease_expire_at_ms`) |
 | `cs:dlq:{queue}` | List | Dead-letter queue holding `DEAD` task IDs |
 | `cs:queue_cfg:{queue}` | Hash | Runtime queue config cache (`paused`, `default_max_retries`, `default_lease_seconds`) |
+| `cs:worker_activity:{queue_hash}:{worker_hash}` | String | Active worker heartbeat snapshot JSON (with `EX` TTL) |
+| `cs:worker_index` | ZSET | Active worker key index (`score = expire_at_ms`) for O(active workers) queue/worker monitoring without full-keyspace `SCAN` |
 
 ---
 

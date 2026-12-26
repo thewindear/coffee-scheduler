@@ -46,6 +46,9 @@ class RedisLuaManager:
         digest = hashlib.sha256(json.dumps([service_name, worker_id]).encode()).hexdigest()
         return self.worker_pattern(queue).removesuffix("*") + digest
 
+    def worker_index_key(self) -> str:
+        return f"{self.prefix}:worker_index"
+
     def active_queues_key(self) -> str:
         return f"{self.prefix}:queues"
 

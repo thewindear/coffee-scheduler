@@ -20,7 +20,6 @@ from app.core.delivery_config import (
     get_event_type,
     get_queue_binding,
     is_subscription_target_queue,
-    list_event_queues,
     resolve_event_emission,
 )
 from app.core.logging import log_event
@@ -38,6 +37,7 @@ from app.models.tables import (
     EventRecord,
     EventSubscription,
     QueueRecord,
+    SubscriptionQueue,
     TaskRecord,
 )
 from app.schemas.events import (
@@ -881,14 +881,19 @@ class TaskDispatcher:
         )
 
     async def worker_activity(self, queue: str | None = None) -> list[dict]:
-        keys = {
-            key async for key in self.redis.scan_iter(match=self.redis_mgr.worker_pattern(queue))
-        }
-        return (
-            [json.loads(value) for value in await self.redis.mget(list(keys)) if value]
-            if keys
-            else []
-        )
+        now_ms = _now_ms()
+        index_key = self.redis_mgr.worker_index_key()
+        async with self.redis.pipeline(transaction=False) as pipe:
+            pipe.zremrangebyscore(index_key, "-inf", now_ms)
+            pipe.zrange(index_key, 0, -1)
+            _, raw_keys = await pipe.execute()
+        keys = [_decode(key) for key in raw_keys]
+        if queue is not None:
+            prefix = self.redis_mgr.worker_pattern(queue).removesuffix("*")
+            keys = [key for key in keys if key.startswith(prefix)]
+        if not keys:
+            return []
+        return [json.loads(value) for value in await self.redis.mget(keys) if value]
 
     async def pull_tasks(
         self,
@@ -915,11 +920,13 @@ class TaskDispatcher:
         now_ms = _now_ms()
         queue_cfg = await self._read_queue_config(req.queue)
         if queue_cfg.get("paused") == "1":
-            await self.redis.set(
-                self.redis_mgr.worker_key(req.queue, identity.service_name, req.worker_id),
-                self._worker_activity_json(req, identity, scopes, now_ms, ip),
-                ex=self.settings.worker_heartbeat_ttl_seconds,
-            )
+            worker_key = self.redis_mgr.worker_key(req.queue, identity.service_name, req.worker_id)
+            worker_payload = self._worker_activity_json(req, identity, scopes, now_ms, ip)
+            ttl = self.settings.worker_heartbeat_ttl_seconds
+            async with self.redis.pipeline(transaction=False) as pipe:
+                pipe.set(worker_key, worker_payload, ex=ttl)
+                pipe.zadd(self.redis_mgr.worker_index_key(), {worker_key: now_ms + ttl * 1000})
+                await pipe.execute()
             return []
         filters = [[g.business_id] for g in scopes]
         if owner:
@@ -929,6 +936,7 @@ class TaskDispatcher:
                 self.redis_mgr.ready_key(req.queue),
                 self.redis_mgr.lease_key(req.queue),
                 self.redis_mgr.worker_key(req.queue, identity.service_name, req.worker_id),
+                self.redis_mgr.worker_index_key(),
             ],
             args=[
                 self.redis_mgr.prefix,
@@ -1114,6 +1122,7 @@ class TaskDispatcher:
                     self.redis_mgr.lease_key(req.queue),
                     self.redis_mgr.task_key(task_id),
                     self.redis_mgr.worker_key(req.queue, identity.service_name, req.worker_id),
+                    self.redis_mgr.worker_index_key(),
                 ],
                 args=[
                     *self._lease_args(task_id, req, identity, now_ms),
@@ -2028,9 +2037,24 @@ class TaskDispatcher:
         return count
 
     async def _queue_business_owners(self, queues: list[str]) -> dict[str, str | None]:
+        if not queues:
+            return {}
         owners: dict[str, str | None] = {}
         remaining: list[str] = []
-        for queue in queues:
+        if len(queues) > 1:
+            async with self.session_factory() as session:
+                sub_rows = (
+                    await session.execute(
+                        select(SubscriptionQueue.queue, SubscriptionQueue.business_id).where(
+                            SubscriptionQueue.queue.in_(queues)
+                        )
+                    )
+                ).all()
+                for q_name, biz_id in sub_rows:
+                    owners[q_name] = biz_id
+            remaining = [q for q in queues if q not in owners]
+        else:
+            queue = queues[0]
             sub_owner = await get_subscription_queue(
                 queue, cache=self.metadata_cache, session_factory=self.session_factory
             )
@@ -2160,22 +2184,46 @@ class TaskDispatcher:
         return {_decode(k): _decode(v) for k, v in raw.items()}
 
     async def list_queues_stats(
-        self, identity: Identity, *, queue_type: QueueType | None = None
+        self,
+        identity: Identity,
+        *,
+        queue_type: QueueType | None = None,
+        _known_queues: set[str] | None = None,
+        _event_queues: set[str] | None = None,
     ) -> list[QueueStatsResponse]:
         scopes = identity.scopes("monitor")
-        candidates: set[str] = set()
-        async for raw_queue in self.redis.sscan_iter(self.redis_mgr.active_queues_key(), count=100):
-            candidates.add(raw_queue.decode("utf-8") if isinstance(raw_queue, bytes) else raw_queue)
-        async with self.session_factory() as session:
-            for model in (
-                QueueRecord.queue,
-                EventSubscription.queue,
-                CronJob.queue,
-            ):
-                rows = (await session.scalars(select(model).distinct())).all()
-                candidates.update(q for q in rows if q)
-            event_queues = await list_event_queues(session)
-            candidates.update(event_queues)
+        raw_active = await self.redis.smembers(self.redis_mgr.active_queues_key())
+        candidates: set[str] = {_decode(raw_queue) for raw_queue in raw_active}
+        sub_owners_map: dict[str, str] = {}
+        queue_owners_map: dict[str, str | None] = {}
+        owners_loaded = False
+        if _known_queues is not None and _event_queues is not None:
+            candidates.update(_known_queues)
+            event_queues = _event_queues
+        else:
+            async with self.session_factory() as session:
+                queue_rows = (
+                    await session.execute(select(QueueRecord.queue, QueueRecord.business_id))
+                ).all()
+                for q_name, biz_id in queue_rows:
+                    if q_name:
+                        candidates.add(q_name)
+                        queue_owners_map[q_name] = biz_id
+                for model in (EventSubscription.queue, CronJob.queue):
+                    rows = (await session.scalars(select(model).distinct())).all()
+                    candidates.update(q for q in rows if q)
+                sub_rows = (
+                    await session.execute(
+                        select(SubscriptionQueue.queue, SubscriptionQueue.business_id)
+                    )
+                ).all()
+                event_queues = set()
+                for q_name, biz_id in sub_rows:
+                    if q_name:
+                        event_queues.add(q_name)
+                        candidates.add(q_name)
+                        sub_owners_map[q_name] = biz_id
+            owners_loaded = True
         for grant in scopes:
             if grant.queue:
                 candidates.add(grant.queue)
@@ -2193,21 +2241,30 @@ class TaskDispatcher:
         for worker in all_workers:
             workers_by_queue.setdefault(worker["queue"], []).append(worker)
 
-        owners = await self._queue_business_owners(allowed)
+        businesses_by_queue = {
+            q: {g.business_id for g in identity.queue_scopes("monitor", q)} for q in allowed
+        }
+        need_owner = [q for q in allowed if "" not in businesses_by_queue[q]]
+        if not need_owner:
+            owners: dict[str, str | None] = {}
+        elif owners_loaded:
+            owners = {
+                q: sub_owners_map[q] if q in sub_owners_map else queue_owners_map.get(q)
+                for q in need_owner
+            }
+        else:
+            owners = await self._queue_business_owners(need_owner)
+
         fast_queues: list[tuple[str, set[str]]] = []
         fast_counts: dict[str, list[int]] = {}
-        shared_queues: list[str] = []
 
         for q in allowed:
-            q_scopes = identity.queue_scopes("monitor", q)
-            businesses = {g.business_id for g in q_scopes}
+            businesses = businesses_by_queue[q]
             owner_biz = owners.get(q)
             if "" in businesses or (owner_biz is not None and owner_biz in businesses):
                 fast_queues.append((q, businesses))
             elif owner_biz is not None:
                 fast_counts[q] = [0, 0, 0]
-            else:
-                shared_queues.append(q)
 
         if fast_queues:
             async with self.redis.pipeline(transaction=False) as pipe:
@@ -2228,8 +2285,7 @@ class TaskDispatcher:
             q_workers = workers_by_queue.get(q, [])
             q_type: QueueType = "event" if q in event_queues else "task"
             if q in fast_counts:
-                q_scopes = identity.queue_scopes("monitor", q)
-                businesses = {g.business_id for g in q_scopes}
+                businesses = businesses_by_queue[q]
                 c = fast_counts[q]
                 results.append(
                     QueueStatsResponse(
