@@ -169,7 +169,8 @@ See [examples/kafka_event_consumer.py](../../examples/kafka_event_consumer.py).
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/dlq/{queue}` | List dead-letter tasks |
-| `POST` | `/api/v1/dlq/{queue}/retry` | Batch retry DLQ tasks |
+| `POST` | `/api/v1/dlq/{queue}/retry` | Batch retry selected or top N DLQ tasks (limit <= 500) |
+| `POST` | `/api/v1/dlq/{queue}/retry-all` | Snapshot-based batched retry of all visible DLQ tasks in a queue (`seen_ids` deduplication prevents infinite loops; returns `{queue, retried_count, skipped_count}`) |
 | `GET` | `/api/v1/queues` / `/api/v1/queues/{queue}/stats` | Real-time queue watermarks |
 | `GET/POST/PATCH/DELETE` | `/api/v1/cron-jobs` | Cron rule CRUD |
 

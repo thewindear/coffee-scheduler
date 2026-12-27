@@ -138,7 +138,27 @@ The system reuses the `system_settings` table to persist event history cleanup p
 
 ---
 
-## 7. Troubleshooting FAQ
+## 7. DLQ Auto-Retry
+
+The system reuses the `system_settings` table to persist DLQ auto-retry policies (keys: `dlq_auto_retry` and `dlq_auto_retry_last_run`; admin API: `/api/v1/admin/settings/dlq-auto-retry`; UI: `/admin/settings`). No additional settings table is required:
+
+- **Prerequisite**: Apply the migration that adds `task_records.dlq_retry_count` (`alembic upgrade head`, introduced by `dlq-retry-count`).
+- **Defaults**: `enabled=false`, `schedule_time="04:00"` (server local time `HH:MM`), `max_dlq_retries=3`, `excluded_queues=[]`.
+- **Execution & skip rules**:
+  - Automatically skips queues with `paused=true` (`skipped_paused_queues`) and queues listed in `excluded_queues` (`skipped_excluded_queues`).
+  - Snapshots each eligible queue's Redis DLQ `task_id` list and deduplicates with `seen_ids` so tasks that fail immediately cannot cause an infinite retry loop.
+  - Skips tasks with `dlq_retry_count >= max_dlq_retries` (`skipped_max_retries_count`) and retries all remaining `DEAD` tasks (no per-run cap or error-code filter), incrementing `dlq_retry_count` on each retry. Manual retries remain unrestricted.
+- **At-most-once daily trigger**: The scheduler checks every minute and coordinates via Redis lock `{prefix}:lock:dlq_auto_retry` plus `last_scheduled_date`. Manual triggers share the same lock and return `409 Conflict` when a run is already in progress.
+
+### Rollout & Emergency Rollback
+
+1. **Migrate & deploy**: Ensure the `task_records.dlq_retry_count` migration is applied (`0017_add_task_dlq_retry_count.py`; because `task_records` is daily-partitioned in MySQL, confirm MySQL 8.0+ on large tables so `ADD COLUMN ... DEFAULT 0` uses `ALGORITHM=INSTANT`), then roll out backend API / Scheduler and frontend assets. Auto-retry defaults to `enabled=false`.
+2. **Verify off-peak & enable**: Configure `max_dlq_retries` and `excluded_queues` in the **DLQ Auto-Retry** card at `/admin/settings`, click **Run now** during off-peak hours to check processed/skipped queues, retried tasks, and skipped max-retry counts, then enable automatic retry.
+3. **Emergency rollback**: Toggle automatic retry off in `/admin/settings` (or `PATCH /api/v1/admin/settings/dlq-auto-retry` with `enabled=false`).
+
+---
+
+## 8. Troubleshooting FAQ
 
 | Symptom / Status | Likely Cause | Resolution |
 |---|---|---|

@@ -135,7 +135,7 @@ class AsyncFlusher:
             if key not in merged or rec.get("lease_generation", 0) >= merged[key].get(
                 "lease_generation", 0
             ):
-                merged[key] = rec
+                merged[key] = {**rec, "dlq_retry_count": rec.get("dlq_retry_count", 0)}
 
         rows = list(merged.values())
         if not rows:

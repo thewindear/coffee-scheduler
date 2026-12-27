@@ -31,7 +31,7 @@ flowchart LR
 | `task_retry` | Manually retry a single failed/dead task (also requires `task_read`) | `business_id`, `queue` |
 | `task_rerun` | Rerun a downstream delivery step for an event (also requires `task_read`) | `business_id`, `queue`, `event_type` |
 | `dlq_read` | Inspect dead-letter queue entries | `business_id`, `queue` |
-| `dlq_retry` | Batch retry dead-letter queue entries | `business_id`, `queue` |
+| `dlq_retry` | Batch retry or retry all dead-letter queue entries in a queue (`/dlq/{queue}/retry`, `/dlq/{queue}/retry-all`) | `business_id`, `queue` |
 | `monitor` | Read queue stats, delivery stats, and backlog | `business_id`, `queue` |
 | `metrics` | Access `/metrics` Prometheus endpoint | Global |
 | `cron_read` | List and inspect Cron rules | `business_id`, `queue` |

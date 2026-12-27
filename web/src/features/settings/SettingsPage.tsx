@@ -1,15 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { AxiosError } from 'axios'
-import { AlertTriangle, Play, RefreshCw, Save, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Play, Plus, RefreshCw, Save, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { listAdminQueues } from '@/api/queues'
 import {
   type TaskCleanupStatus,
+  getDlqAutoRetrySettings,
   getEventCleanupSettings,
   getTaskCleanupSettings,
+  runDlqAutoRetryNow,
   runEventCleanupNow,
   runTaskCleanupNow,
+  updateDlqAutoRetrySettings,
   updateEventCleanupSettings,
   updateTaskCleanupSettings,
 } from '@/api/settings'
@@ -59,6 +63,13 @@ export function SettingsPage() {
   const [eventScheduleTime, setEventScheduleTime] = useState('03:30')
   const [eventConfirmOpen, setEventConfirmOpen] = useState(false)
 
+  const [dlqEnabled, setDlqEnabled] = useState(false)
+  const [dlqScheduleTime, setDlqScheduleTime] = useState('04:00')
+  const [dlqMaxRetries, setDlqMaxRetries] = useState('3')
+  const [dlqExcludedQueues, setDlqExcludedQueues] = useState<string[]>([])
+  const [dlqCustomQueueInput, setDlqCustomQueueInput] = useState('')
+  const [dlqConfirmOpen, setDlqConfirmOpen] = useState(false)
+
   const settingsQuery = useQuery({
     queryKey: ['admin-settings', 'task-cleanup'],
     queryFn: getTaskCleanupSettings,
@@ -68,6 +79,18 @@ export function SettingsPage() {
   const eventSettingsQuery = useQuery({
     queryKey: ['admin-settings', 'event-cleanup'],
     queryFn: getEventCleanupSettings,
+    enabled: admin,
+  })
+
+  const dlqSettingsQuery = useQuery({
+    queryKey: ['admin-settings', 'dlq-auto-retry'],
+    queryFn: getDlqAutoRetrySettings,
+    enabled: admin,
+  })
+
+  const adminQueuesQuery = useQuery({
+    queryKey: ['admin-queues'],
+    queryFn: () => listAdminQueues(),
     enabled: admin,
   })
 
@@ -85,6 +108,14 @@ export function SettingsPage() {
     setEventRetentionDays(String(eventSettingsQuery.data.retention_days))
     setEventScheduleTime(eventSettingsQuery.data.schedule_time)
   }, [eventSettingsQuery.data])
+
+  useEffect(() => {
+    if (!dlqSettingsQuery.data) return
+    setDlqEnabled(dlqSettingsQuery.data.enabled)
+    setDlqScheduleTime(dlqSettingsQuery.data.schedule_time)
+    setDlqMaxRetries(String(dlqSettingsQuery.data.max_dlq_retries))
+    setDlqExcludedQueues(dlqSettingsQuery.data.excluded_queues)
+  }, [dlqSettingsQuery.data])
 
   const saveMutation = useMutation({
     mutationFn: updateTaskCleanupSettings,
@@ -164,6 +195,44 @@ export function SettingsPage() {
     },
   })
 
+  const dlqSaveMutation = useMutation({
+    mutationFn: updateDlqAutoRetrySettings,
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['admin-settings', 'dlq-auto-retry'], updated)
+      toast.success(t('settings.dlqAutoRetry.saveSuccess'))
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('common.save')))
+    },
+  })
+
+  const dlqRunMutation = useMutation({
+    mutationFn: runDlqAutoRetryNow,
+    onSuccess: (summary) => {
+      setDlqConfirmOpen(false)
+      void queryClient.invalidateQueries({ queryKey: ['admin-settings', 'dlq-auto-retry'] })
+      if (summary.error) {
+        toast.error(t('settings.dlqAutoRetry.runFailed', { error: summary.error }))
+      } else {
+        toast.success(
+          t('settings.dlqAutoRetry.runSuccess', {
+            retried: summary.retried_count,
+            skipped: summary.skipped_max_retries_count,
+            duration: summary.duration_ms,
+          }),
+        )
+      }
+    },
+    onError: (err) => {
+      const status = (err as AxiosError)?.response?.status
+      if (status === 409) {
+        toast.error(t('settings.dlqAutoRetry.runConflict'))
+      } else {
+        toast.error(extractApiDetail(err, t('settings.dlqAutoRetry.runNow')))
+      }
+    },
+  })
+
   if (!admin) {
     return (
       <Card>
@@ -228,11 +297,55 @@ export function SettingsPage() {
     })
   }
 
+  const toggleExcludedQueue = (queueName: string, checked: boolean) => {
+    setDlqExcludedQueues((prev) => {
+      if (checked) {
+        return prev.includes(queueName) ? prev : [...prev, queueName]
+      }
+      return prev.filter((item) => item !== queueName)
+    })
+  }
+
+  const handleAddCustomExcludedQueue = () => {
+    const trimmed = dlqCustomQueueInput.trim()
+    if (!trimmed) return
+    setDlqExcludedQueues((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]))
+    setDlqCustomQueueInput('')
+  }
+
+  const handleDlqSave = (event: FormEvent) => {
+    event.preventDefault()
+    if (!TIME_RE.test(dlqScheduleTime.trim())) {
+      toast.error(t('settings.dlqAutoRetry.validationTime'))
+      return
+    }
+    const parsedMax = Number(dlqMaxRetries)
+    if (!Number.isInteger(parsedMax) || parsedMax < 1) {
+      toast.error(t('settings.dlqAutoRetry.validationMaxRetries'))
+      return
+    }
+    dlqSaveMutation.mutate({
+      enabled: dlqEnabled,
+      schedule_time: dlqScheduleTime.trim(),
+      max_dlq_retries: parsedMax,
+      excluded_queues: dlqExcludedQueues,
+    })
+  }
+
   const lastRun = settingsQuery.data?.last_run ?? null
   const savedPolicy = settingsQuery.data
   const eventLastRun = eventSettingsQuery.data?.last_run ?? null
   const eventSavedPolicy = eventSettingsQuery.data
-  const isRefreshing = settingsQuery.isFetching || eventSettingsQuery.isFetching
+  const dlqLastRun = dlqSettingsQuery.data?.last_run ?? null
+  const dlqSavedPolicy = dlqSettingsQuery.data
+  const registeredQueueNames = (adminQueuesQuery.data ?? [])
+    .map((q) => q.queue)
+    .sort((a, b) => a.localeCompare(b))
+  const isRefreshing =
+    settingsQuery.isFetching ||
+    eventSettingsQuery.isFetching ||
+    dlqSettingsQuery.isFetching ||
+    adminQueuesQuery.isFetching
 
   return (
     <div className="space-y-6">
@@ -247,6 +360,8 @@ export function SettingsPage() {
           onClick={() => {
             void settingsQuery.refetch()
             void eventSettingsQuery.refetch()
+            void dlqSettingsQuery.refetch()
+            void adminQueuesQuery.refetch()
           }}
           disabled={isRefreshing}
         >
@@ -633,6 +748,280 @@ export function SettingsPage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle>{t('settings.dlqAutoRetry.title')}</CardTitle>
+              <CardDescription className="mt-1">
+                {t('settings.dlqAutoRetry.description')}
+              </CardDescription>
+            </div>
+            <Badge variant={dlqSavedPolicy?.enabled ? 'default' : 'secondary'}>
+              {dlqSavedPolicy?.enabled ? t('common.enabled') : t('common.disabled')}
+            </Badge>
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-6">
+          <form onSubmit={handleDlqSave} className="space-y-5">
+            <div className="flex items-center justify-between rounded-lg border p-4">
+              <div className="space-y-0.5">
+                <Label htmlFor="dlq-auto-retry-enabled" className="text-sm font-medium">
+                  {t('settings.dlqAutoRetry.enabled')}
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  {t('settings.dlqAutoRetry.enabledHint')}
+                </p>
+              </div>
+              <Switch
+                id="dlq-auto-retry-enabled"
+                checked={dlqEnabled}
+                onCheckedChange={setDlqEnabled}
+                disabled={dlqSettingsQuery.isLoading || dlqSaveMutation.isPending}
+              />
+            </div>
+
+            <div className="grid gap-5 md:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="dlq-auto-retry-schedule-time">
+                  {t('settings.dlqAutoRetry.scheduleTime')}
+                </Label>
+                <Input
+                  id="dlq-auto-retry-schedule-time"
+                  type="text"
+                  placeholder="04:00"
+                  value={dlqScheduleTime}
+                  onChange={(e) => setDlqScheduleTime(e.target.value)}
+                  disabled={dlqSettingsQuery.isLoading || dlqSaveMutation.isPending}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t('settings.dlqAutoRetry.scheduleTimeHint')}
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="dlq-auto-retry-max-retries">
+                  {t('settings.dlqAutoRetry.maxDlqRetries')}
+                </Label>
+                <Input
+                  id="dlq-auto-retry-max-retries"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={dlqMaxRetries}
+                  onChange={(e) => setDlqMaxRetries(e.target.value)}
+                  disabled={dlqSettingsQuery.isLoading || dlqSaveMutation.isPending}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t('settings.dlqAutoRetry.maxDlqRetriesHint')}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <Label>{t('settings.dlqAutoRetry.excludedQueues')}</Label>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {t('settings.dlqAutoRetry.excludedQueuesHint')}
+                </p>
+              </div>
+
+              {registeredQueueNames.length > 0 && (
+                <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-lg border p-3">
+                  {registeredQueueNames.map((qName) => (
+                    <label
+                      key={qName}
+                      className="flex cursor-pointer items-center gap-2 font-mono text-xs"
+                    >
+                      <Checkbox
+                        checked={dlqExcludedQueues.includes(qName)}
+                        onCheckedChange={(checked) => toggleExcludedQueue(qName, checked === true)}
+                        disabled={dlqSettingsQuery.isLoading || dlqSaveMutation.isPending}
+                      />
+                      <span>{qName}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex max-w-md items-center gap-2">
+                <Input
+                  type="text"
+                  placeholder={t('settings.dlqAutoRetry.addQueuePlaceholder')}
+                  value={dlqCustomQueueInput}
+                  onChange={(e) => setDlqCustomQueueInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      handleAddCustomExcludedQueue()
+                    }
+                  }}
+                  disabled={dlqSettingsQuery.isLoading || dlqSaveMutation.isPending}
+                  className="font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleAddCustomExcludedQueue}
+                  disabled={
+                    !dlqCustomQueueInput.trim() ||
+                    dlqSettingsQuery.isLoading ||
+                    dlqSaveMutation.isPending
+                  }
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  {t('settings.dlqAutoRetry.addQueue')}
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {dlqExcludedQueues.length === 0 ? (
+                  <span className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.noExcludedQueues')}
+                  </span>
+                ) : (
+                  dlqExcludedQueues.map((qName) => (
+                    <Badge key={qName} variant="secondary" className="gap-1 font-mono text-xs">
+                      <span>{qName}</span>
+                      <button
+                        type="button"
+                        aria-label={t('settings.dlqAutoRetry.removeQueue', { queue: qName })}
+                        onClick={() => toggleExcludedQueue(qName, false)}
+                        disabled={dlqSettingsQuery.isLoading || dlqSaveMutation.isPending}
+                        className="rounded-sm hover:bg-muted-foreground/20"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </Badge>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="submit"
+                disabled={dlqSaveMutation.isPending || dlqSettingsQuery.isLoading}
+              >
+                <Save className="mr-2 h-4 w-4" />
+                {dlqSaveMutation.isPending
+                  ? t('settings.dlqAutoRetry.saving')
+                  : t('settings.dlqAutoRetry.save')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setDlqConfirmOpen(true)}
+                disabled={dlqRunMutation.isPending || dlqSettingsQuery.isLoading}
+              >
+                <Play className="mr-2 h-4 w-4" />
+                {dlqRunMutation.isPending
+                  ? t('settings.dlqAutoRetry.running')
+                  : t('settings.dlqAutoRetry.runNow')}
+              </Button>
+            </div>
+          </form>
+
+          <Separator />
+
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">{t('settings.dlqAutoRetry.lastRunTitle')}</h3>
+              {dlqSavedPolicy?.last_scheduled_date && (
+                <span className="text-xs text-muted-foreground">
+                  {t('settings.dlqAutoRetry.lastScheduledDate')}:{' '}
+                  {dlqSavedPolicy.last_scheduled_date}
+                </span>
+              )}
+            </div>
+
+            {!dlqLastRun ? (
+              <p className="text-sm text-muted-foreground">
+                {t('settings.dlqAutoRetry.noLastRun')}
+              </p>
+            ) : (
+              <div className="grid gap-3 rounded-lg border bg-muted/30 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.triggeredBy')}
+                  </div>
+                  <div className="mt-0.5 font-medium">
+                    {dlqLastRun.triggered_by === 'scheduled'
+                      ? t('settings.dlqAutoRetry.triggeredScheduled')
+                      : t('settings.dlqAutoRetry.triggeredManual')}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.startedAt')}
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs">{dlqLastRun.started_at}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.duration')}
+                  </div>
+                  <div className="mt-0.5 font-medium">{dlqLastRun.duration_ms} ms</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.retriedCount')}
+                  </div>
+                  <div className="mt-0.5 font-medium">{dlqLastRun.retried_count}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.skippedMaxRetriesCount')}
+                  </div>
+                  <div className="mt-0.5 font-medium">{dlqLastRun.skipped_max_retries_count}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.processedQueues')}
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs">
+                    {dlqLastRun.processed_queues.length > 0
+                      ? dlqLastRun.processed_queues.join(', ')
+                      : t('settings.dlqAutoRetry.none')}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.skippedPausedQueues')}
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs">
+                    {dlqLastRun.skipped_paused_queues.length > 0
+                      ? dlqLastRun.skipped_paused_queues.join(', ')
+                      : t('settings.dlqAutoRetry.none')}
+                  </div>
+                </div>
+                <div className="sm:col-span-2">
+                  <div className="text-xs text-muted-foreground">
+                    {t('settings.dlqAutoRetry.skippedExcludedQueues')}
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs">
+                    {dlqLastRun.skipped_excluded_queues.length > 0
+                      ? dlqLastRun.skipped_excluded_queues.join(', ')
+                      : t('settings.dlqAutoRetry.none')}
+                  </div>
+                </div>
+                {dlqLastRun.error && (
+                  <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive sm:col-span-2 lg:col-span-3">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div>
+                      <span className="font-semibold">{t('settings.dlqAutoRetry.error')}: </span>
+                      <span>{dlqLastRun.error}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent>
           <DialogHeader>
@@ -691,6 +1080,36 @@ export function SettingsPage() {
               {eventRunMutation.isPending
                 ? t('settings.eventCleanup.running')
                 : t('settings.eventCleanup.confirmAction')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dlqConfirmOpen} onOpenChange={setDlqConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('settings.dlqAutoRetry.confirmTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('settings.dlqAutoRetry.confirmDescription', {
+                maxRetries: dlqSavedPolicy?.max_dlq_retries ?? Number(dlqMaxRetries || 3),
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setDlqConfirmOpen(false)}
+              disabled={dlqRunMutation.isPending}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              onClick={() => dlqRunMutation.mutate()}
+              disabled={dlqRunMutation.isPending}
+            >
+              {dlqRunMutation.isPending
+                ? t('settings.dlqAutoRetry.running')
+                : t('settings.dlqAutoRetry.confirmAction')}
             </Button>
           </DialogFooter>
         </DialogContent>

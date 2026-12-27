@@ -174,7 +174,8 @@ consumer = KafkaEventConsumer(
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/v1/dlq/{queue}` | 查看队列死信 |
-| `POST` | `/api/v1/dlq/{queue}/retry` | 批量重跑死信 |
+| `POST` | `/api/v1/dlq/{queue}/retry` | 按选中 ID 或前 N 条（上限 500）批量重跑死信 |
+| `POST` | `/api/v1/dlq/{queue}/retry-all` | 快照式分批重试单队列全部可见死信（`seen_ids` 去重防死循环，返回 `{queue, retried_count, skipped_count}`） |
 | `GET` | `/api/v1/queues` / `/api/v1/queues/{queue}/stats` | 授权范围内的队列实时水位 |
 | `GET/POST/PATCH/DELETE` | `/api/v1/cron-jobs` | Cron 定时规则 CRUD |
 

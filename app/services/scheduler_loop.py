@@ -18,11 +18,15 @@ from app.core.logging import log_event
 from app.core.metrics import TASKS_NACKED
 from app.core.redis_client import RedisLuaManager
 from app.core.system_settings import (
+    DLQ_AUTO_RETRY_LOCK_SECONDS,
     EVENT_HISTORY_CLEANUP_LOCK_SECONDS,
     TASK_HISTORY_CLEANUP_LOCK_SECONDS,
+    dlq_auto_retry_lock_key,
     event_cleanup_lock_key,
+    get_dlq_auto_retry_policy,
     get_event_cleanup_policy,
     get_task_cleanup_policy,
+    run_dlq_auto_retry,
     run_event_history_cleanup,
     run_task_history_cleanup,
     task_cleanup_lock_key,
@@ -632,6 +636,69 @@ class SchedulerEngine:
             with suppress(LockNotOwnedError):
                 await lock.release()
 
+    async def auto_retry_dlq_once(
+        self, *, now_local: datetime | None = None
+    ) -> dict[str, Any] | None:
+        now = now_local or datetime.now().astimezone()
+        today_str = now.date().isoformat()
+        now_hhmm = now.strftime("%H:%M")
+
+        policy = await get_dlq_auto_retry_policy(self.session_factory)
+        if not policy["enabled"]:
+            return None
+        if policy["last_scheduled_date"] == today_str:
+            return None
+        if now_hhmm < policy["schedule_time"]:
+            return None
+
+        lock = self.redis.lock(
+            dlq_auto_retry_lock_key(self.redis_mgr.prefix),
+            timeout=DLQ_AUTO_RETRY_LOCK_SECONDS,
+        )
+        if not await lock.acquire(blocking=False):
+            return None
+        try:
+            policy = await get_dlq_auto_retry_policy(self.session_factory)
+            if (
+                not policy["enabled"]
+                or policy["last_scheduled_date"] == today_str
+                or now_hhmm < policy["schedule_time"]
+            ):
+                return None
+            summary = await run_dlq_auto_retry(
+                self.dispatcher,
+                self.session_factory,
+                policy=policy,
+                triggered_by="scheduled",
+                now_local=now,
+            )
+            if summary["error"] is None:
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "dlq_auto_retry_completed",
+                    triggered_by="scheduled",
+                    processed_queues=summary["processed_queues"],
+                    skipped_paused_queues=summary["skipped_paused_queues"],
+                    skipped_excluded_queues=summary["skipped_excluded_queues"],
+                    retried_count=summary["retried_count"],
+                    skipped_max_retries_count=summary["skipped_max_retries_count"],
+                    duration_ms=summary["duration_ms"],
+                )
+            else:
+                log_event(
+                    logger,
+                    logging.ERROR,
+                    "dlq_auto_retry_failed",
+                    triggered_by="scheduled",
+                    error=summary["error"],
+                    duration_ms=summary["duration_ms"],
+                )
+            return summary
+        finally:
+            with suppress(LockNotOwnedError):
+                await lock.release()
+
     def start(self) -> None:
         if self._tasks:
             return
@@ -678,6 +745,14 @@ class SchedulerEngine:
                     self.cleanup_event_history_once,
                 ),
                 name="sched-event-history-cleanup",
+            ),
+            asyncio.create_task(
+                self._run_periodic(
+                    "dlq-auto-retry",
+                    60_000,
+                    self.auto_retry_dlq_once,
+                ),
+                name="sched-dlq-auto-retry",
             ),
         ]
         if self.delivery_dispatcher is not None:

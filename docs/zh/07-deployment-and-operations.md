@@ -194,7 +194,27 @@ python -m scripts.bench_local --real --tasks 5000 --producers 16 --workers 16
 
 ---
 
-## 7. 常见问题排障（FAQ）
+## 7. 死信自动重试（DLQ Auto-Retry）
+
+系统复用 `system_settings` 表持久化死信自动重试策略（配置键：`dlq_auto_retry` 与 `dlq_auto_retry_last_run`；管理接口：`/api/v1/admin/settings/dlq-auto-retry`；可视化入口：`/admin/settings`），无需额外新增配置表：
+
+- **前置依赖**：需先执行包含 `task_records.dlq_retry_count` 字段的数据库迁移（`alembic upgrade head`，来自 `dlq-retry-count`）。
+- **默认策略**：`enabled=false`、`schedule_time="04:00"`（服务端本地时区 `HH:MM`）、`max_dlq_retries=3`、`excluded_queues=[]`。
+- **执行与跳过规则**：
+  - 自动跳过 `paused=true` 的队列（记入 `skipped_paused_queues`）与 `excluded_queues` 中的队列（记入 `skipped_excluded_queues`）。
+  - 对其余存在死信的队列做 Redis DLQ `task_id` 快照并去重（`seen_ids`），防止重跑失败立即回流导致死循环。
+  - 跳过 `dlq_retry_count >= max_dlq_retries` 的任务（记入 `skipped_max_retries_count`），其余 `DEAD` 任务直接重跑（不设单次条数上限、不做错误码过滤），每次重跑递增 `dlq_retry_count`；人工手动重试不受该上限拦截。
+- **单次执行保障**：Scheduler 每分钟轻量检查一次，到点后通过 Redis 分布式锁 `{prefix}:lock:dlq_auto_retry` 与 `last_scheduled_date` 保证同一自然日最多自动执行一次；手动触发复用同一把锁，并发冲突时返回 `409 Conflict`。
+
+### 上线步骤与应急回滚
+
+1. **迁移并发布**：先确保已执行包含 `task_records.dlq_retry_count` 的迁移（`0017_add_task_dlq_retry_count.py`；由于 `task_records` 为按天分区表，大表环境请确认 MySQL 版本为 8.0+，以保证带 `DEFAULT 0` 的 `ADD COLUMN` 走 `ALGORITHM=INSTANT`），再滚动更新后端 API / Scheduler 与前端静态资源。默认 `enabled=false`，上线后不会自动重跑任何死信。
+2. **低峰手动验证并开启**：在 `/admin/settings` 的「死信自动重试」卡片配置 `max_dlq_retries` 与 `excluded_queues`，点击「立即执行一次」核对已处理队列、跳过队列、重跑条数与跳过超限条数无误后再开启自动重试开关。
+3. **应急回滚**：关闭「启用自动重试」开关（或调用 `PATCH /api/v1/admin/settings/dlq-auto-retry` 置 `enabled=false`）即可立即停止定时重试。
+
+---
+
+## 8. 常见问题排障（FAQ）
 
 | 现象 / 状态码 | 常见原因 | 排查与解决方法 |
 |---|---|---|

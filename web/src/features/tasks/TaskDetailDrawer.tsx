@@ -441,6 +441,9 @@ export function TaskDetailDrawer({
                     <MetadataRow label={t('tasks.drawer.fields.retryCount')} mono>
                       {detail.retry_count}
                     </MetadataRow>
+                    <MetadataRow label={t('tasks.drawer.fields.dlqRetryCount')} mono>
+                      <span className="tabular-nums">{detail.dlq_retry_count}</span>
+                    </MetadataRow>
                     <MetadataRow label={t('tasks.drawer.fields.leaseGeneration')} mono>
                       {detail.lease_generation}
                     </MetadataRow>

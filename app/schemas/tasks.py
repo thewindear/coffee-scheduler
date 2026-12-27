@@ -141,6 +141,12 @@ class DlqBatchRetryRequest(BaseModel):
     limit: int = Field(default=100, ge=1, le=500)
 
 
+class DlqRetryAllResponse(BaseModel):
+    queue: str
+    retried_count: int
+    skipped_count: int
+
+
 class TaskDeleteResponse(BaseModel):
     task_id: str
     queue: str
@@ -172,6 +178,7 @@ class TaskDetailResponse(BaseModel):
     payload: dict[str, Any]
     receipt: dict[str, Any] | None = None
     retry_count: int
+    dlq_retry_count: int = 0
     worker_id: str | None = None
     scheduled_at_ms: int
     pulled_at_ms: int | None = None

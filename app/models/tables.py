@@ -142,6 +142,13 @@ class TaskRecord(Base):
     retry_count: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, default=0, comment="已重试次数（默认 0）"
     )
+    dlq_retry_count: Mapped[int] = mapped_column(
+        SmallInteger,
+        nullable=False,
+        default=0,
+        server_default="0",
+        comment="从死信队列累计重跑次数（默认 0）",
+    )
     worker_id: Mapped[str | None] = mapped_column(
         String(128), nullable=True, comment="最近领取该任务的 Worker 实例 ID"
     )

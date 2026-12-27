@@ -19,9 +19,11 @@ import {
   type DlqBatchRetryRequest,
   deleteDlqTasks,
   fetchDlqTasks,
+  retryAllDlqTasks,
   retryDlqTasks,
 } from '@/api/dlq'
 import { fetchQueues } from '@/api/queues'
+import { getDlqAutoRetrySettings } from '@/api/settings'
 import type { TaskDetailResponse } from '@/api/tasks'
 import { DataTable } from '@/components/common/DataTable'
 import { TimeDisplay } from '@/components/common/TimeDisplay'
@@ -46,13 +48,13 @@ import {
   hasWildcardQueueGrant,
   readStringField,
 } from '@/features/tasks/taskUtils'
-import { hasPermission } from '@/lib/permissions'
+import { hasPermission, isAdmin } from '@/lib/permissions'
 import { cn } from '@/lib/utils'
 import type { DlqSearch } from '@/routes/router'
 import { useAuthStore } from '@/stores/authStore'
 import { useUiStore } from '@/stores/uiStore'
 
-type ConfirmMode = 'retrySelected' | 'retryTopN' | 'deleteSelected' | 'clearQueue' | null
+type ConfirmMode = 'retrySelected' | 'retryTopN' | 'retryAll' | 'deleteSelected' | 'clearQueue' | null
 const DLQ_CLEAR_BATCH_LIMIT = 500
 
 interface QueueTabItem {
@@ -74,8 +76,17 @@ export function DlqPage() {
   const canDelete = hasPermission(identity, 'dlq_delete')
   const canSelectRows = canRetry || canDelete
   const canMonitor = hasPermission(identity, 'monitor')
+  const admin = isAdmin(identity)
   const hasWildcardDlqRead = hasWildcardQueueGrant(identity, 'dlq_read')
   const refetchInterval = pollInterval > 0 ? pollInterval : false
+
+  const dlqAutoRetryQuery = useQuery({
+    queryKey: ['admin-settings', 'dlq-auto-retry'],
+    queryFn: getDlqAutoRetrySettings,
+    enabled: canRead && admin,
+    retry: false,
+  })
+  const maxDlqRetries = admin ? (dlqAutoRetryQuery.data?.max_dlq_retries ?? null) : null
 
   const [manualQueueInput, setManualQueueInput] = useState(search.queue ?? '')
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
@@ -176,6 +187,29 @@ export function DlqPage() {
     },
   })
 
+  const retryAllMutation = useMutation({
+    mutationFn: (queue: string) => retryAllDlqTasks(queue),
+    onSuccess: (data) => {
+      toast.success(
+        data.skipped_count > 0
+          ? t('dlq.toast.retriedAllWithSkipped', {
+              count: data.retried_count,
+              skipped: data.skipped_count,
+            })
+          : t('dlq.toast.retriedAll', { count: data.retried_count }),
+      )
+      setRowSelection({})
+      setConfirmMode(null)
+      void queryClient.invalidateQueries({ queryKey: ['dlq', selectedQueue] })
+      void queryClient.invalidateQueries({ queryKey: ['queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-queues'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('dlq.toast.retryFailed')).message)
+    },
+  })
+
   const deleteMutation = useMutation({
     mutationFn: ({ queue, req }: { queue: string; req: DlqBatchDeleteRequest }) =>
       deleteDlqTasks(queue, req),
@@ -198,7 +232,8 @@ export function DlqPage() {
     },
   })
 
-  const isMutating = retryMutation.isPending || deleteMutation.isPending
+  const isMutating =
+    retryMutation.isPending || retryAllMutation.isPending || deleteMutation.isPending
 
   const selectQueue = (queueName: string) => {
     setRowSelection({})
@@ -239,6 +274,8 @@ export function DlqPage() {
         return
       }
       retryMutation.mutate({ queue: selectedQueue, req: { limit: parsed } })
+    } else if (confirmMode === 'retryAll') {
+      retryAllMutation.mutate(selectedQueue)
     } else if (confirmMode === 'deleteSelected') {
       if (selectedIds.length === 0) return
       deleteMutation.mutate({ queue: selectedQueue, req: { task_ids: selectedIds } })
@@ -340,6 +377,34 @@ export function DlqPage() {
         ),
       },
       {
+        accessorKey: 'dlq_retry_count',
+        header: () => t('dlq.columns.dlqRetryCount'),
+        cell: ({ row }) => {
+          const count = row.original.dlq_retry_count
+          const reachedMax = maxDlqRetries !== null && count >= maxDlqRetries
+          return (
+            <div className="flex items-center gap-1.5">
+              <span
+                className={cn(
+                  'font-mono text-xs tabular-nums',
+                  reachedMax && 'font-semibold text-amber-600 dark:text-amber-400',
+                )}
+              >
+                {maxDlqRetries !== null ? `${count} / ${maxDlqRetries}` : count}
+              </span>
+              {reachedMax && (
+                <Badge
+                  variant="outline"
+                  className="border-amber-500/50 bg-amber-500/10 px-1.5 py-0 text-[10px] text-amber-700 dark:text-amber-300"
+                >
+                  {t('dlq.maxAutoRetriesReached')}
+                </Badge>
+              )}
+            </div>
+          )
+        },
+      },
+      {
         id: 'errorCode',
         header: () => t('dlq.columns.errorCode'),
         cell: ({ row }) => {
@@ -373,7 +438,7 @@ export function DlqPage() {
         cell: ({ row }) => <TimeDisplay value={row.original.finished_at_ms} className="text-xs" />,
       },
     ],
-    [t, canSelectRows, copiedId],
+    [t, canSelectRows, copiedId, maxDlqRetries],
   )
 
   if (!canRead) {
@@ -391,6 +456,8 @@ export function DlqPage() {
   }
 
   const dlqItems = dlqQuery.data ?? []
+  const selectedQueueTab = queueTabs.find((item) => item.queue === selectedQueue)
+  const retryAllCount = selectedQueueTab?.dlqCount ?? dlqItems.length
 
   return (
     <div className="space-y-5">
@@ -551,6 +618,16 @@ export function DlqPage() {
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>{t('dlq.actions.retryTopN')}</span>
                 </Button>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={dlqItems.length === 0 || isMutating}
+                  onClick={() => setConfirmMode('retryAll')}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{t('dlq.actions.retryAll')}</span>
+                </Button>
                 {topNError && <span className="text-xs text-destructive">{topNError}</span>}
               </>
             )}
@@ -604,9 +681,11 @@ export function DlqPage() {
                 ? t('dlq.confirmDialog.selectedTitle')
                 : confirmMode === 'retryTopN'
                   ? t('dlq.confirmDialog.topNTitle')
-                  : confirmMode === 'deleteSelected'
-                    ? t('dlq.confirmDialog.deleteSelectedTitle')
-                    : t('dlq.confirmDialog.clearQueueTitle')}
+                  : confirmMode === 'retryAll'
+                    ? t('dlq.confirmDialog.retryAllTitle')
+                    : confirmMode === 'deleteSelected'
+                      ? t('dlq.confirmDialog.deleteSelectedTitle')
+                      : t('dlq.confirmDialog.clearQueueTitle')}
             </DialogTitle>
             <DialogDescription>
               {confirmMode === 'retrySelected'
@@ -619,15 +698,20 @@ export function DlqPage() {
                       limit: topNInput,
                       queue: selectedQueue,
                     })
-                  : confirmMode === 'deleteSelected'
-                    ? t('dlq.confirmDialog.deleteSelectedDesc', {
-                        count: selectedIds.length,
+                  : confirmMode === 'retryAll'
+                    ? t('dlq.confirmDialog.retryAllDesc', {
+                        count: retryAllCount,
                         queue: selectedQueue,
                       })
-                    : t('dlq.confirmDialog.clearQueueDesc', {
-                        limit: DLQ_CLEAR_BATCH_LIMIT,
-                        queue: selectedQueue,
-                      })}
+                    : confirmMode === 'deleteSelected'
+                      ? t('dlq.confirmDialog.deleteSelectedDesc', {
+                          count: selectedIds.length,
+                          queue: selectedQueue,
+                        })
+                      : t('dlq.confirmDialog.clearQueueDesc', {
+                          limit: DLQ_CLEAR_BATCH_LIMIT,
+                          queue: selectedQueue,
+                        })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -14,6 +14,7 @@ from app.schemas.tasks import (
     DlqBatchDeleteRequest,
     DlqBatchDeleteResponse,
     DlqBatchRetryRequest,
+    DlqRetryAllResponse,
     QueueStatsResponse,
     QueueType,
     TaskAckRequest,
@@ -223,6 +224,15 @@ async def retry_dlq_batch(
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
 ) -> list[TaskSubmitResponse]:
     return await dispatcher.retry_dlq_batch(queue, req or DlqBatchRetryRequest(), identity)
+
+
+@router.post("/dlq/{queue}/retry-all", response_model=DlqRetryAllResponse)
+async def retry_dlq_all(
+    queue: str,
+    identity: Identity = Depends(get_identity),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+) -> DlqRetryAllResponse:
+    return await dispatcher.retry_dlq_all(queue, identity)
 
 
 @router.delete("/tasks/{task_id}", response_model=TaskDeleteResponse)

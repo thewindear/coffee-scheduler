@@ -102,3 +102,56 @@ export async function runEventCleanupNow(): Promise<EventCleanupLastRun> {
   )
   return data
 }
+
+export interface DlqAutoRetryLastRun {
+  triggered_by: 'scheduled' | 'manual'
+  started_at: string
+  finished_at: string
+  duration_ms: number
+  processed_queues: string[]
+  skipped_paused_queues: string[]
+  skipped_excluded_queues: string[]
+  retried_count: number
+  skipped_max_retries_count: number
+  error: string | null
+}
+
+export interface DlqAutoRetrySettings {
+  enabled: boolean
+  schedule_time: string
+  max_dlq_retries: number
+  excluded_queues: string[]
+  last_scheduled_date: string | null
+  last_run: DlqAutoRetryLastRun | null
+}
+
+export interface DlqAutoRetrySettingsUpdate {
+  enabled?: boolean
+  schedule_time?: string
+  max_dlq_retries?: number
+  excluded_queues?: string[]
+}
+
+export async function getDlqAutoRetrySettings(): Promise<DlqAutoRetrySettings> {
+  const { data } = await apiClient.get<DlqAutoRetrySettings>(
+    '/api/v1/admin/settings/dlq-auto-retry',
+  )
+  return data
+}
+
+export async function updateDlqAutoRetrySettings(
+  payload: DlqAutoRetrySettingsUpdate,
+): Promise<DlqAutoRetrySettings> {
+  const { data } = await apiClient.patch<DlqAutoRetrySettings>(
+    '/api/v1/admin/settings/dlq-auto-retry',
+    payload,
+  )
+  return data
+}
+
+export async function runDlqAutoRetryNow(): Promise<DlqAutoRetryLastRun> {
+  const { data } = await apiClient.post<DlqAutoRetryLastRun>(
+    '/api/v1/admin/settings/dlq-auto-retry/run',
+  )
+  return data
+}

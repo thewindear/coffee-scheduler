@@ -49,6 +49,7 @@ from app.schemas.tasks import (
     DlqBatchDeleteRequest,
     DlqBatchDeleteResponse,
     DlqBatchRetryRequest,
+    DlqRetryAllResponse,
     EmitEventPayload,
     PulledTask,
     QueuePurgeResponse,
@@ -103,6 +104,7 @@ def build_task_hash_fields(
     max_retries: int | None = None,
     lease_ttl: int | None = None,
     retry_count: int = 0,
+    dlq_retry_count: int = 0,
     lease_generation: int = 0,
     idempotency_key: str | None = None,
     idemp_scope_key: str | None = None,
@@ -127,6 +129,8 @@ def build_task_hash_fields(
         fields["lease_ttl"] = str(lease_ttl)
     if retry_count:
         fields["retry_count"] = str(retry_count)
+    if dlq_retry_count:
+        fields["dlq_retry_count"] = str(dlq_retry_count)
     if lease_generation:
         fields["lease_generation"] = str(lease_generation)
     if depth:
@@ -409,6 +413,7 @@ class TaskDispatcher:
             "payload": req.payload,
             "receipt": None,
             "retry_count": 0,
+            "dlq_retry_count": 0,
             "worker_id": None,
             "worker_service": None,
             "scheduled_at": scheduled,
@@ -1327,6 +1332,7 @@ class TaskDispatcher:
                     payload=json.loads(decoded.get("payload", "{}")),
                     receipt=None,
                     retry_count=int(decoded.get("retry_count", 0)),
+                    dlq_retry_count=int(decoded.get("dlq_retry_count", 0)),
                     worker_id=req.worker_id,
                     worker_service=identity.service_name,
                     scheduled_at=int(decoded.get("scheduled_at", created_ms)),
@@ -1771,6 +1777,7 @@ class TaskDispatcher:
                 "payload": json.loads(decoded.get("payload", "{}")),
                 "receipt": receipt_dict,
                 "retry_count": rc,
+                "dlq_retry_count": int(decoded.get("dlq_retry_count", 0)),
                 "worker_id": worker_id,
                 "worker_service": decoded.get("worker_service") or None,
                 "business_id": decoded.get("business_id") or None,
@@ -1798,6 +1805,7 @@ class TaskDispatcher:
             payload=row.payload,
             receipt=row.receipt,
             retry_count=row.retry_count,
+            dlq_retry_count=row.dlq_retry_count,
             worker_id=row.worker_id,
             scheduled_at_ms=row.scheduled_at,
             pulled_at_ms=row.pulled_at,
@@ -1856,6 +1864,7 @@ class TaskDispatcher:
                 payload=json.loads(d.get("payload", "{}")),
                 receipt=json.loads(d["receipt"]) if d.get("receipt") else None,
                 retry_count=int(d.get("retry_count", 0)),
+                dlq_retry_count=int(d.get("dlq_retry_count", 0)),
                 worker_id=d.get("worker_id") or None,
                 scheduled_at_ms=int(d.get("scheduled_at", created_ms)),
                 pulled_at_ms=int(d["pulled_at"]) if d.get("pulled_at") else None,
@@ -2354,6 +2363,12 @@ class TaskDispatcher:
             row = await self._find_task_record(session, task_id, lock=True)
             if row is not None and detail.trigger_event_id and row.status != "DEAD":
                 raise HTTPException(409, f"Cannot retry task in status {row.status}")
+            current_dlq_retries = (
+                row.dlq_retry_count if row is not None else detail.dlq_retry_count
+            )
+            next_dlq_retry_count = (
+                current_dlq_retries + 1 if detail.status == "DEAD" else current_dlq_retries
+            )
             fields = build_task_hash_fields(
                 queue=detail.queue,
                 priority=priority,
@@ -2361,6 +2376,7 @@ class TaskDispatcher:
                 scheduled_at=scheduled_at,
                 max_retries=row.max_retries if row and row.max_retries is not None else None,
                 lease_ttl=row.lease_seconds if row and row.lease_seconds is not None else None,
+                dlq_retry_count=next_dlq_retry_count,
                 lease_generation=detail.lease_generation + 1,
                 business_id=detail.business_id,
                 trace_id=detail.trace_id,
@@ -2395,6 +2411,7 @@ class TaskDispatcher:
                 )
                 row.worker_id = row.worker_service = row.pulled_at = row.finished_at = None
                 row.retry_count = 0
+                row.dlq_retry_count = next_dlq_retry_count
                 row.lease_generation = detail.lease_generation + 1
             else:
                 session.add(
@@ -2407,6 +2424,7 @@ class TaskDispatcher:
                         receipt=detail.receipt,
                         idempotency_key=None,
                         retry_count=0,
+                        dlq_retry_count=next_dlq_retry_count,
                         scheduled_at=scheduled_at,
                         created_at=_ms_to_naive_utc(created_ms),
                         business_id=detail.business_id,
@@ -2426,6 +2444,7 @@ class TaskDispatcher:
             trace_id=detail.trace_id,
             status=new_status,
             lease_generation=detail.lease_generation + 1,
+            dlq_retry_count=next_dlq_retry_count,
         )
         return TaskSubmitResponse(
             task_id=task_id,
@@ -2460,6 +2479,52 @@ class TaskDispatcher:
                 if exc.status_code != 409:
                     raise
         return results
+
+    async def retry_dlq_all(self, queue: str, identity: Identity) -> DlqRetryAllResponse:
+        scopes = identity.queue_scopes("dlq_retry", queue)
+        key = self.redis_mgr.dlq_key(queue)
+        raw_ids = await self.redis.lrange(key, 0, -1)
+        snapshot_ids = list(dict.fromkeys(_decode(tid) for tid in raw_ids))
+
+        retried_count = 0
+        skipped_count = 0
+        seen_ids: set[str] = set()
+        batch_size = 100
+
+        for start in range(0, len(snapshot_ids), batch_size):
+            batch_ids = [
+                tid for tid in snapshot_ids[start : start + batch_size] if tid not in seen_ids
+            ]
+            seen_ids.update(batch_ids)
+            if not batch_ids:
+                continue
+            async for detail in self._scoped_details(batch_ids, scopes, queue):
+                if detail.status != "DEAD":
+                    skipped_count += 1
+                    continue
+                try:
+                    await self._retry_task(detail, TaskRetryRequest())
+                    retried_count += 1
+                except HTTPException as exc:
+                    if exc.status_code == status.HTTP_409_CONFLICT:
+                        skipped_count += 1
+                        continue
+                    raise
+
+        log_event(
+            logger,
+            logging.INFO,
+            "dlq_retried_all",
+            queue=queue,
+            retried_count=retried_count,
+            skipped_count=skipped_count,
+            service_name=identity.service_name,
+        )
+        return DlqRetryAllResponse(
+            queue=queue,
+            retried_count=retried_count,
+            skipped_count=skipped_count,
+        )
 
     async def _exec_delete_task_lua(
         self, task_id: str, queue: str, *, mode: str = "ALL"

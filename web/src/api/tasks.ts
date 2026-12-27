@@ -8,6 +8,7 @@ export interface TaskDetailResponse {
   payload: Record<string, unknown>
   receipt: Record<string, unknown> | null
   retry_count: number
+  dlq_retry_count: number
   worker_id: string | null
   scheduled_at_ms: number
   pulled_at_ms: number | null

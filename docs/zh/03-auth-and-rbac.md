@@ -31,7 +31,7 @@ flowchart LR
 | `task_retry` | 手动重试单个死信/失败任务（需同时具备 `task_read`） | `business_id`、`queue` |
 | `task_rerun` | 按事件单步补跑下游投递（需同时具备 `task_read`） | `business_id`、`queue`、`event_type` |
 | `dlq_read` | 查看队列死信列表 | `business_id`、`queue` |
-| `dlq_retry` | 批量重跑死信队列任务 | `business_id`、`queue` |
+| `dlq_retry` | 批量重跑或单队列全部重试死信队列任务（`/dlq/{queue}/retry`、`/dlq/{queue}/retry-all`） | `business_id`、`queue` |
 | `monitor` | 查看队列水位、投递统计与积压 | `business_id`、`queue` |
 | `metrics` | 访问 `/metrics` Prometheus 指标端点 | 全局 |
 | `cron_read` | 查看 Cron 定时规则 | `business_id`、`queue` |

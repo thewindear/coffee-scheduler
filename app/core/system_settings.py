@@ -2,8 +2,9 @@ import re
 import time
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from fastapi import HTTPException
 from sqlalchemy import bindparam, delete, exists, func, select, text, tuple_
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -14,9 +15,14 @@ from app.models.tables import (
     DeliveryDispatch,
     EventKafkaOutbox,
     EventRecord,
+    QueueRecord,
     SystemSetting,
     TaskRecord,
 )
+from app.schemas.tasks import TaskRetryRequest
+
+if TYPE_CHECKING:
+    from app.services.dispatcher import TaskDispatcher
 
 TASK_HISTORY_CLEANUP_KEY = "task_history_cleanup"
 TASK_HISTORY_CLEANUP_LAST_RUN_KEY = "task_history_cleanup_last_run"
@@ -24,6 +30,9 @@ TASK_HISTORY_CLEANUP_LOCK_SECONDS = 300
 EVENT_HISTORY_CLEANUP_KEY = "event_history_cleanup"
 EVENT_HISTORY_CLEANUP_LAST_RUN_KEY = "event_history_cleanup_last_run"
 EVENT_HISTORY_CLEANUP_LOCK_SECONDS = 300
+DLQ_AUTO_RETRY_KEY = "dlq_auto_retry"
+DLQ_AUTO_RETRY_LAST_RUN_KEY = "dlq_auto_retry_last_run"
+DLQ_AUTO_RETRY_LOCK_SECONDS = 300
 ALLOWED_CLEANUP_STATUSES = ("SUCCEEDED", "EXPIRED", "DEAD")
 PROTECTED_TASK_STATUSES = ("DELAYED", "READY", "RUNNING")
 PROTECTED_DISPATCH_STATUSES = ("PENDING",)
@@ -38,6 +47,10 @@ def task_cleanup_lock_key(prefix: str) -> str:
 
 def event_cleanup_lock_key(prefix: str) -> str:
     return f"{prefix}:lock:event_history_cleanup"
+
+
+def dlq_auto_retry_lock_key(prefix: str) -> str:
+    return f"{prefix}:lock:dlq_auto_retry"
 
 
 def default_task_cleanup_policy() -> dict[str, Any]:
@@ -57,6 +70,36 @@ def default_event_cleanup_policy() -> dict[str, Any]:
         "schedule_time": "03:30",
         "last_scheduled_date": None,
     }
+
+
+def default_dlq_auto_retry_policy() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "schedule_time": "04:00",
+        "max_dlq_retries": 3,
+        "excluded_queues": [],
+        "last_scheduled_date": None,
+    }
+
+
+def validate_max_dlq_retries(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("max_dlq_retries must be an integer >= 1")
+    return value
+
+
+def validate_excluded_queues(queues: Sequence[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw in queues:
+        if not isinstance(raw, str):
+            raise ValueError("excluded_queues items must be strings")
+        name = raw.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        deduped.append(name)
+    return deduped
 
 
 def validate_retention_days(value: int) -> int:
@@ -529,4 +572,163 @@ async def run_event_history_cleanup(
         updated_policy = dict(active_policy)
         updated_policy["last_scheduled_date"] = local_start.date().isoformat()
         await save_event_cleanup_policy(session_factory, updated_policy)
+    return summary
+
+
+def normalize_dlq_auto_retry_policy(raw: dict[str, Any] | None) -> dict[str, Any]:
+    defaults = default_dlq_auto_retry_policy()
+    if not raw:
+        return defaults
+    enabled = bool(raw.get("enabled", defaults["enabled"]))
+    schedule_time = validate_schedule_time(str(raw.get("schedule_time", defaults["schedule_time"])))
+    max_dlq_retries = validate_max_dlq_retries(
+        raw.get("max_dlq_retries", defaults["max_dlq_retries"])
+    )
+    raw_excluded = raw.get("excluded_queues", defaults["excluded_queues"])
+    if not isinstance(raw_excluded, Sequence) or isinstance(raw_excluded, (str, bytes)):
+        raise ValueError("excluded_queues must be a list of strings")
+    excluded_queues = validate_excluded_queues(raw_excluded)
+    last_scheduled_date = raw.get("last_scheduled_date")
+    if last_scheduled_date is not None:
+        last_scheduled_date = str(last_scheduled_date)
+    return {
+        "enabled": enabled,
+        "schedule_time": schedule_time,
+        "max_dlq_retries": max_dlq_retries,
+        "excluded_queues": excluded_queues,
+        "last_scheduled_date": last_scheduled_date,
+    }
+
+
+async def get_dlq_auto_retry_policy(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> dict[str, Any]:
+    raw = await get_system_setting(session_factory, DLQ_AUTO_RETRY_KEY)
+    return normalize_dlq_auto_retry_policy(raw)
+
+
+async def save_dlq_auto_retry_policy(
+    session_factory: async_sessionmaker[AsyncSession], policy: dict[str, Any]
+) -> dict[str, Any]:
+    normalized = normalize_dlq_auto_retry_policy(policy)
+    await upsert_system_setting(session_factory, DLQ_AUTO_RETRY_KEY, normalized)
+    return normalized
+
+
+async def get_dlq_auto_retry_last_run(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> dict[str, Any] | None:
+    return await get_system_setting(session_factory, DLQ_AUTO_RETRY_LAST_RUN_KEY)
+
+
+async def save_dlq_auto_retry_last_run(
+    session_factory: async_sessionmaker[AsyncSession], summary: dict[str, Any]
+) -> None:
+    await upsert_system_setting(session_factory, DLQ_AUTO_RETRY_LAST_RUN_KEY, summary)
+
+
+async def run_dlq_auto_retry(
+    dispatcher: "TaskDispatcher",
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    policy: dict[str, Any] | None = None,
+    triggered_by: str = "scheduled",
+    now_local: datetime | None = None,
+    batch_size: int = 100,
+) -> dict[str, Any]:
+    local_start = now_local or datetime.now().astimezone()
+    t0 = time.monotonic()
+    active_policy = (
+        normalize_dlq_auto_retry_policy(policy)
+        if policy is not None
+        else await get_dlq_auto_retry_policy(session_factory)
+    )
+    max_dlq_retries = validate_max_dlq_retries(active_policy["max_dlq_retries"])
+    excluded_set = set(validate_excluded_queues(active_policy["excluded_queues"]))
+
+    processed_queues: list[str] = []
+    skipped_paused_queues: list[str] = []
+    skipped_excluded_queues: list[str] = []
+    retried_count = 0
+    skipped_max_retries_count = 0
+    error_message: str | None = None
+
+    try:
+        async with session_factory() as session:
+            queue_rows = (
+                await session.execute(select(QueueRecord.queue, QueueRecord.paused))
+            ).all()
+        paused_map: dict[str, bool] = {row[0]: bool(row[1]) for row in queue_rows}
+
+        raw_active = await dispatcher.redis.smembers(dispatcher.redis_mgr.active_queues_key())
+        active_queues = {
+            q.decode() if isinstance(q, bytes) else str(q) for q in (raw_active or ())
+        }
+        candidate_queues = sorted(set(paused_map.keys()) | active_queues)
+
+        for queue in candidate_queues:
+            if queue in excluded_set:
+                skipped_excluded_queues.append(queue)
+                continue
+            if paused_map.get(queue, False):
+                skipped_paused_queues.append(queue)
+                continue
+
+            raw_ids = await dispatcher.redis.lrange(dispatcher.redis_mgr.dlq_key(queue), 0, -1)
+            if not raw_ids:
+                continue
+
+            processed_queues.append(queue)
+            snapshot_ids = list(
+                dict.fromkeys(
+                    tid.decode() if isinstance(tid, bytes) else str(tid) for tid in raw_ids
+                )
+            )
+            seen_ids: set[str] = set()
+            for start in range(0, len(snapshot_ids), batch_size):
+                batch_ids = [
+                    tid for tid in snapshot_ids[start : start + batch_size] if tid not in seen_ids
+                ]
+                seen_ids.update(batch_ids)
+                for tid in batch_ids:
+                    try:
+                        detail = await dispatcher._get_task(tid)
+                    except HTTPException as exc:
+                        if exc.status_code == 404:
+                            continue
+                        raise
+                    if detail.queue != queue or detail.status != "DEAD":
+                        continue
+                    if detail.dlq_retry_count >= max_dlq_retries:
+                        skipped_max_retries_count += 1
+                        continue
+                    try:
+                        await dispatcher._retry_task(detail, TaskRetryRequest())
+                        retried_count += 1
+                    except HTTPException as exc:
+                        if exc.status_code == 409:
+                            continue
+                        raise
+    except Exception as exc:
+        error_message = f"{type(exc).__name__}: {exc}"
+
+    local_finish = datetime.now().astimezone()
+    duration_ms = int((time.monotonic() - t0) * 1000)
+    summary: dict[str, Any] = {
+        "triggered_by": triggered_by,
+        "started_at": local_start.isoformat(timespec="seconds"),
+        "finished_at": local_finish.isoformat(timespec="seconds"),
+        "duration_ms": duration_ms,
+        "processed_queues": processed_queues,
+        "skipped_paused_queues": skipped_paused_queues,
+        "skipped_excluded_queues": skipped_excluded_queues,
+        "retried_count": retried_count,
+        "skipped_max_retries_count": skipped_max_retries_count,
+        "error": error_message,
+    }
+    await save_dlq_auto_retry_last_run(session_factory, summary)
+    if triggered_by == "scheduled" and error_message is None:
+        updated_policy = dict(active_policy)
+        updated_policy["last_scheduled_date"] = local_start.date().isoformat()
+        await save_dlq_auto_retry_policy(session_factory, updated_policy)
     return summary
