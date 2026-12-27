@@ -143,7 +143,7 @@ export function AppSidebar() {
         <div className="border-t border-sidebar-border px-4 py-2.5 text-[11px] text-muted-foreground">
           <div className="flex items-center gap-1.5">
             <Layers className="h-3.5 w-3.5" />
-            <span>v0.1.0</span>
+            <span>v0.2.0</span>
           </div>
         </div>
       )}

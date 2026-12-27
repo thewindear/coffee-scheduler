@@ -172,7 +172,7 @@ def create_app(
                 await engine.dispose()
             log_event(logger, logging.INFO, "service_stopped", component="api")
 
-    application = FastAPI(title="Coffee Scheduler", version="0.1.0", lifespan=lifespan)
+    application = FastAPI(title="Coffee Scheduler", version="0.2.0", lifespan=lifespan)
 
     @application.middleware("http")
     async def request_id_middleware(request: Request, call_next):
