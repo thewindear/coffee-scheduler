@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchQueues } from '@/api/queues'
 import { type WorkerActivity, fetchWorkers } from '@/api/workers'
-import { DataTable } from '@/components/common/DataTable'
+import { DataTable, type DataTableColumnMeta } from '@/components/common/DataTable'
 import { TimeDisplay } from '@/components/common/TimeDisplay'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -136,8 +136,19 @@ export function WorkersPage() {
       {
         accessorKey: 'last_seen_ip',
         header: () => t('workers.columns.lastSeenIp'),
+        meta: {
+          headClassName:
+            'sticky right-[136px] z-10 w-[144px] min-w-[144px] max-w-[144px] overflow-hidden bg-card shadow-[-1px_0_0_0_var(--border),-6px_0_12px_-6px_rgb(0_0_0/0.08)]',
+          cellClassName:
+            'sticky right-[136px] z-10 w-[144px] min-w-[144px] max-w-[144px] overflow-hidden bg-card shadow-[-1px_0_0_0_var(--border),-6px_0_12px_-6px_rgb(0_0_0/0.08)] group-hover:bg-muted group-data-[state=selected]:bg-muted',
+          skeletonClassName:
+            'sticky right-[136px] z-10 w-[144px] min-w-[144px] max-w-[144px] bg-card shadow-[-1px_0_0_0_var(--border)]',
+        } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-muted-foreground">
+          <span
+            className="block truncate font-mono text-xs text-muted-foreground"
+            title={row.original.last_seen_ip || undefined}
+          >
             {row.original.last_seen_ip || '-'}
           </span>
         ),
@@ -145,6 +156,14 @@ export function WorkersPage() {
       {
         accessorKey: 'last_seen_at',
         header: () => t('workers.columns.lastSeenAt'),
+        meta: {
+          headClassName:
+            'sticky right-0 z-10 w-[136px] min-w-[136px] max-w-[136px] overflow-hidden bg-card shadow-[-1px_0_0_0_var(--border)]',
+          cellClassName:
+            'sticky right-0 z-10 w-[136px] min-w-[136px] max-w-[136px] overflow-hidden bg-card shadow-[-1px_0_0_0_var(--border)] group-hover:bg-muted group-data-[state=selected]:bg-muted',
+          skeletonClassName:
+            'sticky right-0 z-10 w-[136px] min-w-[136px] max-w-[136px] bg-card shadow-[-1px_0_0_0_var(--border)]',
+        } satisfies DataTableColumnMeta,
         cell: ({ row }) => <TimeDisplay value={row.original.last_seen_at} relative />,
       },
     ],
