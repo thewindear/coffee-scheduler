@@ -3,7 +3,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -1989,7 +1989,12 @@ class TaskDispatcher:
                 yield detail
 
     async def _count_scoped_task_ids(
-        self, task_ids: list[Any], businesses: set[str], queue: str
+        self,
+        task_ids: list[Any],
+        businesses: set[str],
+        queue: str,
+        *,
+        required_status: str | None = None,
     ) -> int:
         if not task_ids:
             return 0
@@ -2004,11 +2009,12 @@ class TaskDispatcher:
         count = 0
         missing_tids: list[str] = []
         chunk_size = 200
+        fields = ("queue", "business_id", "status") if required_status else ("queue", "business_id")
         for start in range(0, len(deduped), chunk_size):
             chunk = deduped[start : start + chunk_size]
             async with self.redis.pipeline(transaction=False) as pipe:
                 for tid in chunk:
-                    pipe.hmget(self.redis_mgr.task_key(tid), "queue", "business_id")
+                    pipe.hmget(self.redis_mgr.task_key(tid), *fields)
                 rows = await pipe.execute()
             for tid, vals in zip(chunk, rows, strict=True):
                 q_raw, biz_raw = vals[0], vals[1]
@@ -2018,6 +2024,10 @@ class TaskDispatcher:
                     _decode(q_raw) == queue
                     and biz_raw is not None
                     and _decode(biz_raw) in businesses
+                    and (
+                        required_status is None
+                        or (vals[2] is not None and _decode(vals[2]) == required_status)
+                    )
                 ):
                     count += 1
 
@@ -2035,14 +2045,30 @@ class TaskDispatcher:
                     conds.extend(
                         [TaskRecord.created_at >= min_start, TaskRecord.created_at < max_end]
                     )
-                db_rows = (
-                    await session.execute(
-                        select(TaskRecord.queue, TaskRecord.business_id).where(*conds)
-                    )
-                ).all()
-                for row_queue, row_biz in db_rows:
-                    if row_queue == queue and row_biz in businesses:
-                        count += 1
+                if required_status is not None:
+                    db_rows = (
+                        await session.execute(
+                            select(TaskRecord.queue, TaskRecord.business_id, TaskRecord.status).where(
+                                *conds
+                            )
+                        )
+                    ).all()
+                    for row_queue, row_biz, row_status in db_rows:
+                        if (
+                            row_queue == queue
+                            and row_biz in businesses
+                            and row_status == required_status
+                        ):
+                            count += 1
+                else:
+                    db_rows = (
+                        await session.execute(
+                            select(TaskRecord.queue, TaskRecord.business_id).where(*conds)
+                        )
+                    ).all()
+                    for row_queue, row_biz in db_rows:
+                        if row_queue == queue and row_biz in businesses:
+                            count += 1
         return count
 
     async def _queue_business_owners(self, queues: list[str]) -> dict[str, str | None]:
@@ -2145,7 +2171,13 @@ class TaskDispatcher:
                 pipe.lrange(self.redis_mgr.dlq_key(queue), 0, -1)
                 id_lists = await pipe.execute()
             counts = [
-                await self._count_scoped_task_ids(ids, businesses, queue) for ids in id_lists
+                await self._count_scoped_task_ids(
+                    ids,
+                    businesses,
+                    queue,
+                    required_status="DEAD" if idx == 2 else None,
+                )
+                for idx, ids in enumerate(id_lists)
             ]
 
         workers = _workers if _workers is not None else await self.worker_activity(queue)
@@ -2319,6 +2351,143 @@ class TaskDispatcher:
                 )
         return results
 
+    async def _prune_dlq_entries(
+        self,
+        queue: str,
+        stale_ids: Iterable[str],
+        duplicate_counts: dict[str, int] | None = None,
+    ) -> int:
+        stale_set = {tid for tid in stale_ids if tid}
+        dedup_items = [
+            (tid, excess)
+            for tid, excess in (duplicate_counts or {}).items()
+            if tid and tid not in stale_set and excess > 0
+        ]
+        if not stale_set and not dedup_items:
+            return 0
+        script = self.redis_mgr.get_script("prune_dlq_entry")
+        dlq_key = self.redis_mgr.dlq_key(queue)
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for tid in stale_set:
+                await script(
+                    keys=[dlq_key, self.redis_mgr.task_key(tid)],
+                    args=[tid, queue, "stale", "0"],
+                    client=pipe,
+                )
+            for tid, excess in dedup_items:
+                await script(
+                    keys=[dlq_key, self.redis_mgr.task_key(tid)],
+                    args=[tid, queue, "dedup", str(excess)],
+                    client=pipe,
+                )
+            results = await pipe.execute()
+        return sum(int(res or 0) for res in results)
+
+    async def reconcile_dlq_queue(
+        self, queue: str, *, max_scan: int | None = None
+    ) -> int:
+        key = self.redis_mgr.dlq_key(queue)
+        stop = max_scan - 1 if max_scan is not None else -1
+        raw_ids = await self.redis.lrange(key, 0, stop)
+        if not raw_ids:
+            return 0
+
+        counts: dict[str, int] = {}
+        for raw_tid in raw_ids:
+            tid = _decode(raw_tid)
+            counts[tid] = counts.get(tid, 0) + 1
+
+        unique_ids = list(counts.keys())
+        stale_ids: set[str] = set()
+        missing_tids: list[str] = []
+
+        chunk_size = 200
+        for start in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[start : start + chunk_size]
+            async with self.redis.pipeline(transaction=False) as pipe:
+                for tid in chunk:
+                    pipe.hmget(self.redis_mgr.task_key(tid), "status", "queue")
+                rows = await pipe.execute()
+            for tid, vals in zip(chunk, rows, strict=True):
+                st_raw, q_raw = vals[0], vals[1]
+                if st_raw is None:
+                    missing_tids.append(tid)
+                elif _decode(st_raw) != "DEAD" or (q_raw is not None and _decode(q_raw) != queue):
+                    stale_ids.add(tid)
+
+        if missing_tids:
+            db_map: dict[str, tuple[str, str]] = {}
+            db_chunk_size = 500
+            async with self.session_factory() as session:
+                for start in range(0, len(missing_tids), db_chunk_size):
+                    chunk = missing_tids[start : start + db_chunk_size]
+                    conds = [TaskRecord.task_id.in_(chunk)]
+                    ts_list = [extract_uuid7_timestamp_ms(tid) for tid in chunk]
+                    if all(ts is not None for ts in ts_list):
+                        min_start, _ = day_bounds_utc_naive(
+                            min(ts for ts in ts_list if ts is not None)
+                        )
+                        _, max_end = day_bounds_utc_naive(
+                            max(ts for ts in ts_list if ts is not None)
+                        )
+                        conds.extend(
+                            [TaskRecord.created_at >= min_start, TaskRecord.created_at < max_end]
+                        )
+                    db_rows = (
+                        await session.execute(
+                            select(TaskRecord.task_id, TaskRecord.queue, TaskRecord.status).where(
+                                *conds
+                            )
+                        )
+                    ).all()
+                    for row_tid, row_queue, row_status in db_rows:
+                        db_map[row_tid] = (row_queue, row_status)
+            for tid in missing_tids:
+                if tid not in db_map or db_map[tid] != (queue, "DEAD"):
+                    stale_ids.add(tid)
+
+        duplicate_counts = {
+            tid: cnt - 1
+            for tid, cnt in counts.items()
+            if cnt > 1 and tid not in stale_ids
+        }
+        return await self._prune_dlq_entries(queue, stale_ids, duplicate_counts)
+
+    async def reconcile_all_dlq_queues(
+        self, *, max_scan_per_queue: int | None = None
+    ) -> dict[str, int]:
+        raw_active = await self.redis.smembers(self.redis_mgr.active_queues_key())
+        candidates: set[str] = {_decode(raw_q) for raw_q in (raw_active or ())}
+        async with self.session_factory() as session:
+            queue_rows = (await session.scalars(select(QueueRecord.queue))).all()
+        candidates.update(q for q in queue_rows if q)
+        if not candidates:
+            return {}
+
+        sorted_queues = sorted(candidates)
+        async with self.redis.pipeline(transaction=False) as pipe:
+            for q in sorted_queues:
+                pipe.llen(self.redis_mgr.dlq_key(q))
+            lengths = await pipe.execute()
+
+        removed_by_queue: dict[str, int] = {}
+        for q, length in zip(sorted_queues, lengths, strict=True):
+            if not length:
+                continue
+            removed = await self.reconcile_dlq_queue(q, max_scan=max_scan_per_queue)
+            if removed > 0:
+                removed_by_queue[q] = removed
+
+        if removed_by_queue:
+            log_event(
+                logger,
+                logging.INFO,
+                "dlq_reconciled",
+                total_removed=sum(removed_by_queue.values()),
+                queues=removed_by_queue,
+            )
+        return removed_by_queue
+
     async def list_dlq(
         self, queue: str, limit: int, identity: Identity
     ) -> list[TaskDetailResponse]:
@@ -2327,14 +2496,42 @@ class TaskDispatcher:
 
     async def _visible_dlq(self, queue: str, limit: int, scopes) -> list[TaskDetailResponse]:
         key = self.redis_mgr.dlq_key(queue)
-        results = []
-        for offset in range(0, await self.redis.llen(key), 100):
+        results: list[TaskDetailResponse] = []
+        seen_ids: set[str] = set()
+        stale_ids: set[str] = set()
+        duplicate_counts: dict[str, int] = {}
+
+        total_len = await self.redis.llen(key)
+        for offset in range(0, total_len, 100):
             ids = await self.redis.lrange(key, offset, offset + 99)
-            async for detail in self._scoped_details(ids, scopes, queue):
-                if detail.status == "DEAD":
+            for raw_tid in ids:
+                task_id = _decode(raw_tid)
+                if task_id in seen_ids:
+                    duplicate_counts[task_id] = duplicate_counts.get(task_id, 0) + 1
+                    continue
+                seen_ids.add(task_id)
+                try:
+                    detail = await self._get_task(task_id)
+                except HTTPException as exc:
+                    if exc.status_code != 404:
+                        raise
+                    stale_ids.add(task_id)
+                    continue
+                if detail.queue != queue or detail.status != "DEAD":
+                    stale_ids.add(task_id)
+                    continue
+                if any(
+                    not grant.business_id or detail.business_id == grant.business_id
+                    for grant in scopes
+                ):
                     results.append(detail)
                     if len(results) == limit:
-                        return results
+                        break
+            if len(results) == limit:
+                break
+
+        if stale_ids or duplicate_counts:
+            await self._prune_dlq_entries(queue, stale_ids, duplicate_counts)
         return results
 
     async def retry_task(
@@ -2484,23 +2681,41 @@ class TaskDispatcher:
         scopes = identity.queue_scopes("dlq_retry", queue)
         key = self.redis_mgr.dlq_key(queue)
         raw_ids = await self.redis.lrange(key, 0, -1)
-        snapshot_ids = list(dict.fromkeys(_decode(tid) for tid in raw_ids))
+        counts: dict[str, int] = {}
+        for raw_tid in raw_ids:
+            tid = _decode(raw_tid)
+            counts[tid] = counts.get(tid, 0) + 1
+        snapshot_ids = list(counts.keys())
 
         retried_count = 0
         skipped_count = 0
-        seen_ids: set[str] = set()
+        stale_ids: set[str] = set()
         batch_size = 100
 
         for start in range(0, len(snapshot_ids), batch_size):
-            batch_ids = [
-                tid for tid in snapshot_ids[start : start + batch_size] if tid not in seen_ids
-            ]
-            seen_ids.update(batch_ids)
+            batch_ids = snapshot_ids[start : start + batch_size]
             if not batch_ids:
                 continue
-            async for detail in self._scoped_details(batch_ids, scopes, queue):
-                if detail.status != "DEAD":
-                    skipped_count += 1
+            for task_id in batch_ids:
+                try:
+                    detail = await self._get_task(task_id)
+                except HTTPException as exc:
+                    if exc.status_code != 404:
+                        raise
+                    stale_ids.add(task_id)
+                    continue
+                if detail.queue != queue or detail.status != "DEAD":
+                    stale_ids.add(task_id)
+                    if detail.queue == queue and any(
+                        not grant.business_id or detail.business_id == grant.business_id
+                        for grant in scopes
+                    ):
+                        skipped_count += 1
+                    continue
+                if not any(
+                    not grant.business_id or detail.business_id == grant.business_id
+                    for grant in scopes
+                ):
                     continue
                 try:
                     await self._retry_task(detail, TaskRetryRequest())
@@ -2510,6 +2725,14 @@ class TaskDispatcher:
                         skipped_count += 1
                         continue
                     raise
+
+        duplicate_counts = {
+            tid: cnt - 1
+            for tid, cnt in counts.items()
+            if cnt > 1 and tid not in stale_ids
+        }
+        if stale_ids or duplicate_counts:
+            await self._prune_dlq_entries(queue, stale_ids, duplicate_counts)
 
         log_event(
             logger,

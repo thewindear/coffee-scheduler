@@ -105,6 +105,7 @@ stateDiagram-v2
 - 发生可重试失败（`NACK retryable=true` 或租约超时）时，调度器按 `RETRY_BASE_DELAY_MS * 2^(retry_count - 1)` 计算退避时间后重新放回延迟队列。
 - 当 `retry_count >= max_retries` 或 Worker 显式上报 `retryable=false` 时，任务进入 `DEAD` 状态并写入 `cs:dlq:{queue}`，等待人工排查后通过单任务重试或批量重跑恢复。
 - **计数区分**：`retry_count` 记录单轮执行中的 Worker 自动重试次数，任务重跑时会清零；`dlq_retry_count` 记录任务累计从 `DEAD` 状态触发重跑的次数，以 MySQL `task_records` 为持久真相源并跨再次失败保留，对 `SUCCEEDED` 任务的手动补跑不递增该计数。
+- **DLQ 索引自愈与对账**：`cs:dlq:{queue}` 仅作为 `DEAD` 任务的 Redis 索引列表。读取或批量重试 DLQ（含自动重试）时会惰性剔除已失效（404 / 非 `DEAD` / 跨队列）或重复的指针；同时调度器内置后台对账循环 `sched-dlq-reconcile`（默认每 5 分钟，分布式锁保护）并在历史任务清理删除 `DEAD` 记录后立即触发，所有移除均通过原子 Lua 脚本校验，绝不删除真实 `DEAD` 任务。
 
 ### 4.6 队列任务保留期与自动清理（Retention）
 - 全局默认保留时长为 **3 天（`259200` 秒）**，可在管理端按队列通过 `task_retention_seconds` 覆盖（`0` 表示永不过期）并通过 `task_retention_action` 选择超期处理策略：

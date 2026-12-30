@@ -167,6 +167,7 @@ async def run_task_cleanup(
             request.app.state.engine,
             session_factory,
             triggered_by="manual",
+            dispatcher=request.app.state.dispatcher,
         )
         return TaskCleanupLastRunResponse(**summary)
     finally:

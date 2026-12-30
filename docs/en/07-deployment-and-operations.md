@@ -61,6 +61,7 @@ python -m app.worker_scheduler
 | `DEFAULT_TASK_RETENTION_SECONDS` | `259200` | Global default queue task retention in seconds (3 days; `0` = never expire; overridable per queue via `task_retention_seconds`) |
 | `DEFAULT_TASK_RETENTION_ACTION` | `expire` | Default MySQL action for expired tasks (`expire` marks `EXPIRED` / `delete` physically removes `task_records`; overridable per queue via `task_retention_action`) |
 | `TASK_RETENTION_INTERVAL_MS` / `TASK_RETENTION_BATCH_SIZE` | `60000` / `200` | Background retention cleanup loop (`sched-retention`) interval (ms) & batch size limit |
+| `DLQ_RECONCILE_INTERVAL_MS` / `DLQ_RECONCILE_MAX_SCAN_PER_QUEUE` | `300000` / `5000` | Background DLQ index reconciliation loop (`sched-dlq-reconcile`) interval (ms) & per-queue scan cap per tick |
 | `IDEMPOTENCY_TTL_SECONDS` | `86400` | Idempotency key TTL (seconds) |
 | `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Active worker window (seconds) |
 | `PARTITION_PRECREATE_DAYS` / `MAX_QUERY_SPAN_DAYS` | `7` / `7` | Daily MySQL partition pre-creation & max query span |
@@ -109,6 +110,7 @@ To prevent terminal task history from growing unbounded in MySQL `task_records`,
   - **MySQL**: Reuses the partition maintenance advisory lock to inspect expired UTC partitions `pYYYYMMDD` (always keeping at least 1 partition). Clean partitions are dropped via `ALTER TABLE task_records DROP PARTITION` to reclaim `.ibd` disk space immediately; partitions with protected residuals are skipped and cleaned via batched `DELETE` within that day range.
   - **SQLite / non-partitioned DBs**: Deletes matching terminal rows older than the cutoff in batches.
 - **At-most-once daily trigger**: The scheduler checks every minute and coordinates via Redis lock `{prefix}:lock:task_history_cleanup` plus `last_scheduled_date`. Manual triggers share the same lock and return `409 Conflict` when a run is already in progress.
+- **Redis DLQ reconciliation**: When `DEAD` is included in `statuses` and partitions or rows are deleted, cleanup automatically triggers a Redis DLQ index reconciliation pass (`cs:dlq:{queue}`) to prune stale ghost IDs and keep `dlq_count` aligned with DLQ task details.
 
 ### Rollout & Emergency Rollback
 

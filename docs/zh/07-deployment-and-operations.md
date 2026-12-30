@@ -115,6 +115,7 @@ server {
 | `DEFAULT_TASK_RETENTION_SECONDS` | `259200` | 全局默认队列任务保留时长（秒，默认 3 天，`0` 表示永不过期；可被队列级 `task_retention_seconds` 覆盖） |
 | `DEFAULT_TASK_RETENTION_ACTION` | `expire` | 任务超期后的默认 MySQL 处理策略（`expire` 标记 `EXPIRED` 终态 / `delete` 物理删除 `task_records`；可被队列级 `task_retention_action` 覆盖） |
 | `TASK_RETENTION_INTERVAL_MS` / `TASK_RETENTION_BATCH_SIZE` | `60000` / `200` | 后台保留期清理循环（`sched-retention`）扫描间隔（毫秒）与单批清理上限 |
+| `DLQ_RECONCILE_INTERVAL_MS` / `DLQ_RECONCILE_MAX_SCAN_PER_QUEUE` | `300000` / `5000` | 后台 DLQ 索引对账循环（`sched-dlq-reconcile`）扫描间隔（毫秒）与单轮单队列最大扫描条数 |
 | `IDEMPOTENCY_TTL_SECONDS` | `86400` | 幂等键保留时间（秒） |
 | `WORKER_HEARTBEAT_TTL_SECONDS` | `60` | Worker 在线心跳统计窗口（秒） |
 | `PARTITION_PRECREATE_DAYS` / `MAX_QUERY_SPAN_DAYS` | `7` / `7` | MySQL 按天分区预创建天数与单次查询最大时间跨度 |
@@ -165,6 +166,7 @@ python -m scripts.bench_local --real --tasks 5000 --producers 16 --workers 16
   - **MySQL**：复用分区维护锁按 UTC 日界扫描过期分区 `pYYYYMMDD`（至少保留 1 个分区）。若分区内不含受保护状态记录，则执行 `ALTER TABLE task_records DROP PARTITION` 瞬时释放 `.ibd` 磁盘空间；若存在残留受保护记录，则跳过删分区并回退为该分区日界内的分批 `DELETE`。
   - **SQLite / 非分区库**：按 `created_at < cutoff` 且 `status IN statuses` 分批 `DELETE`。
 - **单次执行保障**：Scheduler 每分钟轻量检查一次，到点后通过 Redis 分布式锁 `{prefix}:lock:task_history_cleanup` 与 `last_scheduled_date` 标记保证同一自然日最多自动执行一次；手动触发复用同一把锁，并发冲突时返回 `409 Conflict`。
+- **Redis DLQ 联动对账**：当清理状态包含 `DEAD` 且实际删除了分区或记录时，清理完成后会自动触发一次全队列 Redis DLQ 索引对账（清理 `cs:dlq:{queue}` 中已失效的幽灵 ID），保证队列死信计数与明细一致。
 
 ### 上线步骤与应急回滚
 

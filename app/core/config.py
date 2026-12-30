@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     default_task_retention_action: Literal["expire", "delete"] = "expire"
     task_retention_interval_ms: int = Field(default=60000, ge=1000)
     task_retention_batch_size: int = Field(default=200, ge=1, le=2000)
+    dlq_reconcile_interval_ms: int = Field(default=300000, ge=1000)
+    dlq_reconcile_max_scan_per_queue: int = Field(default=5000, ge=100)
     idempotency_ttl_seconds: int = 86400
     worker_heartbeat_ttl_seconds: int = Field(default=60, ge=1)
     trusted_proxy_ips: list[str] = Field(default_factory=list)

@@ -40,6 +40,7 @@ from app.services.flusher import AsyncFlusher
 logger = logging.getLogger(__name__)
 CRON_LOCK_SECONDS = 5
 RETENTION_LOCK_SECONDS = 30
+DLQ_RECONCILE_LOCK_SECONDS = 60
 RETENTION_CANDIDATE_STATUSES = ("DELAYED", "READY", "DEAD")
 RETENTION_EXPIRED_RECEIPT = {
     "error_code": "RETENTION_EXPIRED",
@@ -549,6 +550,7 @@ class SchedulerEngine:
                 policy=policy,
                 triggered_by="scheduled",
                 now_local=now,
+                dispatcher=self.dispatcher,
             )
             if summary["error"] is None:
                 log_event(
@@ -699,6 +701,22 @@ class SchedulerEngine:
             with suppress(LockNotOwnedError):
                 await lock.release()
 
+    async def reconcile_dlq_once(self) -> int:
+        lock = self.redis.lock(
+            f"{self.redis_mgr.prefix}:lock:dlq_reconcile",
+            timeout=DLQ_RECONCILE_LOCK_SECONDS,
+        )
+        if not await lock.acquire(blocking=False):
+            return 0
+        try:
+            removed_map = await self.dispatcher.reconcile_all_dlq_queues(
+                max_scan_per_queue=self.settings.dlq_reconcile_max_scan_per_queue
+            )
+            return sum(removed_map.values())
+        finally:
+            with suppress(LockNotOwnedError):
+                await lock.release()
+
     def start(self) -> None:
         if self._tasks:
             return
@@ -753,6 +771,14 @@ class SchedulerEngine:
                     self.auto_retry_dlq_once,
                 ),
                 name="sched-dlq-auto-retry",
+            ),
+            asyncio.create_task(
+                self._run_periodic(
+                    "dlq-reconcile",
+                    self.settings.dlq_reconcile_interval_ms,
+                    self.reconcile_dlq_once,
+                ),
+                name="sched-dlq-reconcile",
             ),
         ]
         if self.delivery_dispatcher is not None:

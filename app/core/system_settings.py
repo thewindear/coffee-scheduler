@@ -293,6 +293,7 @@ async def run_task_history_cleanup(
     batch_size: int = DEFAULT_CLEANUP_BATCH_SIZE,
     today_utc: date | None = None,
     now_local: datetime | None = None,
+    dispatcher: "TaskDispatcher | None" = None,
 ) -> dict[str, Any]:
     local_start = now_local or datetime.now().astimezone()
     t0 = time.monotonic()
@@ -329,6 +330,12 @@ async def run_task_history_cleanup(
             deleted_rows = await _delete_non_partitioned_rows_batched(
                 session_factory, cutoff_utc, statuses, batch_size
             )
+        if (
+            dispatcher is not None
+            and "DEAD" in statuses
+            and (dropped_partitions or deleted_rows > 0)
+        ):
+            await dispatcher.reconcile_all_dlq_queues()
     except Exception as exc:
         error_message = f"{type(exc).__name__}: {exc}"
 
@@ -679,25 +686,24 @@ async def run_dlq_auto_retry(
                 continue
 
             processed_queues.append(queue)
-            snapshot_ids = list(
-                dict.fromkeys(
-                    tid.decode() if isinstance(tid, bytes) else str(tid) for tid in raw_ids
-                )
-            )
-            seen_ids: set[str] = set()
+            counts: dict[str, int] = {}
+            for tid in raw_ids:
+                decoded = tid.decode() if isinstance(tid, bytes) else str(tid)
+                counts[decoded] = counts.get(decoded, 0) + 1
+            snapshot_ids = list(counts.keys())
+            stale_ids: set[str] = set()
             for start in range(0, len(snapshot_ids), batch_size):
-                batch_ids = [
-                    tid for tid in snapshot_ids[start : start + batch_size] if tid not in seen_ids
-                ]
-                seen_ids.update(batch_ids)
+                batch_ids = snapshot_ids[start : start + batch_size]
                 for tid in batch_ids:
                     try:
                         detail = await dispatcher._get_task(tid)
                     except HTTPException as exc:
                         if exc.status_code == 404:
+                            stale_ids.add(tid)
                             continue
                         raise
                     if detail.queue != queue or detail.status != "DEAD":
+                        stale_ids.add(tid)
                         continue
                     if detail.dlq_retry_count >= max_dlq_retries:
                         skipped_max_retries_count += 1
@@ -709,6 +715,13 @@ async def run_dlq_auto_retry(
                         if exc.status_code == 409:
                             continue
                         raise
+            duplicate_counts = {
+                tid: cnt - 1
+                for tid, cnt in counts.items()
+                if cnt > 1 and tid not in stale_ids
+            }
+            if stale_ids or duplicate_counts:
+                await dispatcher._prune_dlq_entries(queue, stale_ids, duplicate_counts)
     except Exception as exc:
         error_message = f"{type(exc).__name__}: {exc}"
 
