@@ -200,7 +200,7 @@ class TaskListResponse(BaseModel):
     next_cursor: str | None = None
 
 
-QueueType = Literal["task", "event"]
+QueueType = Literal["task", "event", "cron"]
 
 
 class QueueStatsResponse(BaseModel):

@@ -1,6 +1,6 @@
 import { apiClient } from './client'
 
-export type QueueType = 'task' | 'event'
+export type QueueType = 'task' | 'event' | 'cron'
 export type TaskRetentionAction = 'expire' | 'delete'
 
 export interface QueueStatsResponse {

@@ -1,4 +1,5 @@
 from app.core.access import Grant
+from app.models.tables import CronJob
 from tests.conftest import seed_service
 
 
@@ -446,6 +447,202 @@ async def test_queue_type_classification_and_filtering(app_bundle):
     assert (
         await client.get("/api/v1/queues/evt.sub.q/stats", headers=monitor_headers)
     ).json()["queue_type"] == "event"
+
+    # Invalid queue_type query parameter -> 422
+    assert (
+        await client.get("/api/v1/admin/queues", params={"queue_type": "invalid"})
+    ).status_code == 422
+    assert (
+        await client.get("/api/v1/queues", params={"queue_type": "invalid"}, headers=monitor_headers)
+    ).status_code == 422
+
+
+async def test_cron_queue_type_classification_priority_and_filtering(app_bundle):
+    app, client, _, _ = app_bundle
+
+    # Seed a plain task queue
+    create_task_resp = await client.post(
+        "/api/v1/admin/queues",
+        json={"queue": "task.normal.q", "business_id": "biz-a"},
+    )
+    assert create_task_resp.status_code == 201
+    assert create_task_resp.json()["queue_type"] == "task"
+
+    # Seed an enabled cron target queue (registered after cron job creation)
+    assert (
+        await client.post(
+            "/api/v1/cron-jobs",
+            json={
+                "name": "cron-enabled-job",
+                "business_id": "biz-a",
+                "queue": "cron.report.q",
+                "cron_expr": "0 * * * *",
+                "payload": {},
+                "enabled": True,
+            },
+        )
+    ).status_code == 201
+    create_cron_resp = await client.post(
+        "/api/v1/admin/queues",
+        json={"queue": "cron.report.q", "business_id": "biz-a"},
+    )
+    assert create_cron_resp.status_code == 201
+    assert create_cron_resp.json()["queue_type"] == "cron"
+
+    # Seed a disabled cron target queue (enabled=False must still classify as "cron")
+    assert (
+        await client.post(
+            "/api/v1/cron-jobs",
+            json={
+                "name": "cron-paused-job",
+                "business_id": "biz-a",
+                "queue": "cron.paused.q",
+                "cron_expr": "0 0 * * *",
+                "payload": {},
+                "enabled": False,
+            },
+        )
+    ).status_code == 201
+    create_paused_cron_resp = await client.post(
+        "/api/v1/admin/queues",
+        json={"queue": "cron.paused.q", "business_id": "biz-a"},
+    )
+    assert create_paused_cron_resp.status_code == 201
+    assert create_paused_cron_resp.json()["queue_type"] == "cron"
+
+    # Seed an event subscription target queue that ALSO has a CronJob row (event > cron)
+    assert (
+        await client.put(
+            "/api/v1/admin/event-types/biz-a/order.done",
+            json={"enabled": True},
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            "/api/v1/admin/services",
+            json={"service_name": "both-consumer", "business_id": "biz-a"},
+        )
+    ).status_code == 201
+    assert (
+        await client.post(
+            "/api/v1/admin/subscriptions",
+            json={
+                "business_id": "biz-a",
+                "event_type": "order.done",
+                "recipient_service": "both-consumer",
+                "step": "sync",
+                "queue": "evt.both.q",
+            },
+        )
+    ).status_code == 201
+    async with app.state.session_factory.begin() as session:
+        session.add(
+            CronJob(
+                name="cron-overlap-evt-job",
+                business_id="biz-a",
+                queue="evt.both.q",
+                cron_expr="*/15 * * * *",
+                payload={},
+                enabled=True,
+                next_run_at=0,
+            )
+        )
+
+    # PATCH preserves accurate queue_type for cron and event-overlap queues
+    patch_cron = await client.patch(
+        "/api/v1/admin/queues/cron.report.q",
+        json={"description": "Report cron queue"},
+    )
+    assert patch_cron.status_code == 200
+    assert patch_cron.json()["queue_type"] == "cron"
+
+    patch_both = await client.patch(
+        "/api/v1/admin/queues/evt.both.q",
+        json={"description": "Event takes precedence over cron"},
+    )
+    assert patch_both.status_code == 200
+    assert patch_both.json()["queue_type"] == "event"
+
+    # Single-queue GET endpoints (admin)
+    assert (await client.get("/api/v1/admin/queues/cron.report.q")).json()["queue_type"] == "cron"
+    assert (await client.get("/api/v1/admin/queues/cron.paused.q")).json()["queue_type"] == "cron"
+    assert (await client.get("/api/v1/admin/queues/evt.both.q")).json()["queue_type"] == "event"
+    assert (await client.get("/api/v1/admin/queues/task.normal.q")).json()["queue_type"] == "task"
+
+    # Admin list & filtering
+    all_admin = {q["queue"]: q["queue_type"] for q in (await client.get("/api/v1/admin/queues")).json()}
+    assert all_admin == {
+        "cron.paused.q": "cron",
+        "cron.report.q": "cron",
+        "evt.both.q": "event",
+        "task.normal.q": "task",
+    }
+    assert [
+        q["queue"]
+        for q in (await client.get("/api/v1/admin/queues", params={"queue_type": "cron"})).json()
+    ] == ["cron.paused.q", "cron.report.q"]
+    assert [
+        q["queue"]
+        for q in (await client.get("/api/v1/admin/queues", params={"queue_type": "event"})).json()
+    ] == ["evt.both.q"]
+    assert [
+        q["queue"]
+        for q in (await client.get("/api/v1/admin/queues", params={"queue_type": "task"})).json()
+    ] == ["task.normal.q"]
+
+    # Monitor service list, single stats & filtering
+    _, monitor_headers = await seed_service(
+        app,
+        "cron-monitor-svc",
+        business="biz-a",
+        grants=[Grant("monitor", "biz-a", "")],
+    )
+    all_monitor = {
+        q["queue"]: q["queue_type"]
+        for q in (await client.get("/api/v1/queues", headers=monitor_headers)).json()
+    }
+    assert all_monitor == {
+        "cron.paused.q": "cron",
+        "cron.report.q": "cron",
+        "evt.both.q": "event",
+        "task.normal.q": "task",
+    }
+    assert [
+        q["queue"]
+        for q in (
+            await client.get(
+                "/api/v1/queues", params={"queue_type": "cron"}, headers=monitor_headers
+            )
+        ).json()
+    ] == ["cron.paused.q", "cron.report.q"]
+    assert [
+        q["queue"]
+        for q in (
+            await client.get(
+                "/api/v1/queues", params={"queue_type": "event"}, headers=monitor_headers
+            )
+        ).json()
+    ] == ["evt.both.q"]
+    assert [
+        q["queue"]
+        for q in (
+            await client.get(
+                "/api/v1/queues", params={"queue_type": "task"}, headers=monitor_headers
+            )
+        ).json()
+    ] == ["task.normal.q"]
+    assert (
+        await client.get("/api/v1/queues/cron.report.q/stats", headers=monitor_headers)
+    ).json()["queue_type"] == "cron"
+    assert (
+        await client.get("/api/v1/queues/cron.paused.q/stats", headers=monitor_headers)
+    ).json()["queue_type"] == "cron"
+    assert (
+        await client.get("/api/v1/queues/evt.both.q/stats", headers=monitor_headers)
+    ).json()["queue_type"] == "event"
+    assert (
+        await client.get("/api/v1/queues/task.normal.q/stats", headers=monitor_headers)
+    ).json()["queue_type"] == "task"
 
     # Invalid queue_type query parameter -> 422
     assert (

@@ -28,7 +28,7 @@ from app.models.tables import (
     SubscriptionQueue,
 )
 from app.schemas.tasks import QueuePurgeResponse, QueueStatsResponse, QueueType
-from app.services.dispatcher import TaskDispatcher
+from app.services.dispatcher import TaskDispatcher, _classify_queue_type
 
 router = APIRouter(
     prefix="/api/v1/admin/queues",
@@ -383,12 +383,13 @@ async def list_admin_queues(
         records = list((await session.scalars(select(QueueRecord))).all())
         event_queues = await list_event_queues(session)
         sub_queues = (await session.scalars(select(EventSubscription.queue).distinct())).all()
-        cron_queues = (await session.scalars(select(CronJob.queue).distinct())).all()
+        cron_queues_raw = (await session.scalars(select(CronJob.queue).distinct())).all()
+        cron_queues = {q for q in cron_queues_raw if q}
         known_queues = (
             {row.queue for row in records}
             | event_queues
             | {q for q in sub_queues if q}
-            | {q for q in cron_queues if q}
+            | cron_queues
         )
         if registered is False:
             relevant_records: list[QueueRecord] = []
@@ -400,7 +401,7 @@ async def list_admin_queues(
                 and (paused is None or row.paused == paused)
                 and (
                     queue_type is None
-                    or ("event" if row.queue in event_queues else "task") == queue_type
+                    or _classify_queue_type(row.queue, event_queues, cron_queues) == queue_type
                 )
                 and (search_term is None or search_term in row.queue.lower())
             ]
@@ -417,6 +418,7 @@ async def list_admin_queues(
         queue_type=queue_type,
         _known_queues=known_queues,
         _event_queues=event_queues,
+        _cron_queues=cron_queues,
     )
     stats_map = {item.queue: item for item in stats_list}
 
@@ -435,7 +437,7 @@ async def list_admin_queues(
             rec,
             stats_map.get(name),
             settings=settings,
-            queue_type="event" if name in event_queues else "task",
+            queue_type=_classify_queue_type(name, event_queues, cron_queues),
             delivery_modes=modes,
             missing_event_emit_services=missing_map.get(name, []),
         )

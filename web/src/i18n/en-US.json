@@ -172,6 +172,7 @@
       "paused": "Paused",
       "allTypes": "All Types",
       "taskQueue": "Task Queue",
+      "cronQueue": "Cron",
       "eventQueue": "Event Queue"
     },
     "badges": {
@@ -179,6 +180,7 @@
       "unmanaged": "Unmanaged",
       "paused": "Paused",
       "taskQueue": "Task Queue",
+      "cronQueue": "Cron",
       "eventQueue": "Event Queue",
       "missingEmitPerm": "Missing emit perm ({{count}})"
     },

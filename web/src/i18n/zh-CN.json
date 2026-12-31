@@ -172,6 +172,7 @@
       "paused": "已暂停",
       "allTypes": "全部类型",
       "taskQueue": "任务队列",
+      "cronQueue": "定时任务",
       "eventQueue": "事件队列"
     },
     "badges": {
@@ -179,6 +180,7 @@
       "unmanaged": "未纳管",
       "paused": "已暂停",
       "taskQueue": "任务队列",
+      "cronQueue": "定时任务",
       "eventQueue": "事件队列",
       "missingEmitPerm": "缺发射权限 ({{count}})"
     },

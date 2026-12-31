@@ -178,6 +178,30 @@ export function QueuesPage() {
     })
   }, [monitorQueuesQuery.data, searchText, queueTypeFilter])
 
+  const renderQueueTypeBadge = (queueType: QueueType) => {
+    if (queueType === 'event') {
+      return (
+        <Badge
+          variant="secondary"
+          className="border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+        >
+          {t('queues.badges.eventQueue')}
+        </Badge>
+      )
+    }
+    if (queueType === 'cron') {
+      return (
+        <Badge
+          variant="secondary"
+          className="border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+        >
+          {t('queues.badges.cronQueue')}
+        </Badge>
+      )
+    }
+    return <Badge variant="outline">{t('queues.badges.taskQueue')}</Badge>
+  }
+
   const adminColumns = useMemo<ColumnDef<AdminQueueResponse>[]>(
     () => [
       {
@@ -202,17 +226,7 @@ export function QueuesPage() {
       {
         accessorKey: 'queue_type',
         header: () => t('queues.columns.type'),
-        cell: ({ row }) =>
-          row.original.queue_type === 'event' ? (
-            <Badge
-              variant="secondary"
-              className="border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
-            >
-              {t('queues.badges.eventQueue')}
-            </Badge>
-          ) : (
-            <Badge variant="outline">{t('queues.badges.taskQueue')}</Badge>
-          ),
+        cell: ({ row }) => renderQueueTypeBadge(row.original.queue_type),
       },
       {
         id: 'status',
@@ -522,17 +536,7 @@ export function QueuesPage() {
       {
         accessorKey: 'queue_type',
         header: () => t('queues.columns.type'),
-        cell: ({ row }) =>
-          row.original.queue_type === 'event' ? (
-            <Badge
-              variant="secondary"
-              className="border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
-            >
-              {t('queues.badges.eventQueue')}
-            </Badge>
-          ) : (
-            <Badge variant="outline">{t('queues.badges.taskQueue')}</Badge>
-          ),
+        cell: ({ row }) => renderQueueTypeBadge(row.original.queue_type),
       },
       {
         accessorKey: 'ready_count',
@@ -683,6 +687,7 @@ export function QueuesPage() {
           <SelectContent>
             <SelectItem value="all">{t('queues.filters.allTypes')}</SelectItem>
             <SelectItem value="task">{t('queues.filters.taskQueue')}</SelectItem>
+            <SelectItem value="cron">{t('queues.filters.cronQueue')}</SelectItem>
             <SelectItem value="event">{t('queues.filters.eventQueue')}</SelectItem>
           </SelectContent>
         </Select>

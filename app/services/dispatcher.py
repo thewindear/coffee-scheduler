@@ -231,6 +231,18 @@ class _PreparedSubmission:
     row_fields: dict[str, Any]
 
 
+def _classify_queue_type(
+    queue: str,
+    event_queues: set[str],
+    cron_queues: set[str],
+) -> QueueType:
+    if queue in event_queues:
+        return "event"
+    if queue in cron_queues:
+        return "cron"
+    return "task"
+
+
 class TaskDispatcher:
     """Core service handling task submission, priority pulling, leases, receipts, and queries."""
 
@@ -2126,7 +2138,16 @@ class TaskDispatcher:
         is_event = await is_subscription_target_queue(
             None, queue, cache=self.metadata_cache, session_factory=self.session_factory
         )
-        return "event" if is_event else "task"
+        if is_event:
+            return "event"
+        async with self.session_factory() as session:
+            has_cron = (
+                await session.scalar(
+                    select(CronJob.id).where(CronJob.queue == queue).limit(1)
+                )
+                is not None
+            )
+        return "cron" if has_cron else "task"
 
     async def get_queue_stats(
         self,
@@ -2231,6 +2252,7 @@ class TaskDispatcher:
         queue_type: QueueType | None = None,
         _known_queues: set[str] | None = None,
         _event_queues: set[str] | None = None,
+        _cron_queues: set[str] | None = None,
     ) -> list[QueueStatsResponse]:
         scopes = identity.scopes("monitor")
         raw_active = await self.redis.smembers(self.redis_mgr.active_queues_key())
@@ -2238,9 +2260,10 @@ class TaskDispatcher:
         sub_owners_map: dict[str, str] = {}
         queue_owners_map: dict[str, str | None] = {}
         owners_loaded = False
-        if _known_queues is not None and _event_queues is not None:
+        if _known_queues is not None and _event_queues is not None and _cron_queues is not None:
             candidates.update(_known_queues)
             event_queues = _event_queues
+            cron_queues = _cron_queues
         else:
             async with self.session_factory() as session:
                 queue_rows = (
@@ -2250,9 +2273,15 @@ class TaskDispatcher:
                     if q_name:
                         candidates.add(q_name)
                         queue_owners_map[q_name] = biz_id
-                for model in (EventSubscription.queue, CronJob.queue):
-                    rows = (await session.scalars(select(model).distinct())).all()
-                    candidates.update(q for q in rows if q)
+                event_sub_rows = (
+                    await session.scalars(select(EventSubscription.queue).distinct())
+                ).all()
+                candidates.update(q for q in event_sub_rows if q)
+                cron_rows = (
+                    await session.scalars(select(CronJob.queue).distinct())
+                ).all()
+                cron_queues = {q for q in cron_rows if q}
+                candidates.update(cron_queues)
                 sub_rows = (
                     await session.execute(
                         select(SubscriptionQueue.queue, SubscriptionQueue.business_id)
@@ -2272,7 +2301,10 @@ class TaskDispatcher:
             q
             for q in candidates
             if any(not g.queue or g.queue == q for g in scopes)
-            and (queue_type is None or (("event" if q in event_queues else "task") == queue_type))
+            and (
+                queue_type is None
+                or _classify_queue_type(q, event_queues, cron_queues) == queue_type
+            )
         )
         if not allowed:
             return []
@@ -2324,7 +2356,7 @@ class TaskDispatcher:
         results: list[QueueStatsResponse] = []
         for q in allowed:
             q_workers = workers_by_queue.get(q, [])
-            q_type: QueueType = "event" if q in event_queues else "task"
+            q_type: QueueType = _classify_queue_type(q, event_queues, cron_queues)
             if q in fast_counts:
                 businesses = businesses_by_queue[q]
                 c = fast_counts[q]
