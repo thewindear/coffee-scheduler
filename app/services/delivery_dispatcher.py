@@ -23,6 +23,7 @@ from app.core.metrics import (
     WEBHOOK_DELIVERIES_TOTAL,
     WEBHOOK_DELIVERY_DURATION,
 )
+from app.core.payload_codec import encode_redis_payload
 from app.core.redis_client import RedisLuaManager
 from app.core.uuidv7 import day_bounds_utc_naive, extract_uuid7_timestamp_ms, uuid7
 from app.models.tables import (
@@ -158,10 +159,11 @@ class DeliveryDispatcher:
                 fields = build_task_hash_fields(
                     queue=task_row.queue,
                     priority=task_row.priority,
-                    payload_json=json.dumps(
+                    payload_value=encode_redis_payload(
                         task_row.payload,
-                        separators=(",", ":"),
-                        ensure_ascii=False,
+                        enabled=self.settings.redis_payload_compression_enabled,
+                        threshold_bytes=self.settings.redis_payload_compression_threshold_bytes,
+                        level=self.settings.redis_payload_compression_level,
                     ),
                     scheduled_at=task_row.scheduled_at,
                     max_retries=(

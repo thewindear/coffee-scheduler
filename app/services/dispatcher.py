@@ -24,6 +24,7 @@ from app.core.delivery_config import (
 )
 from app.core.logging import log_event
 from app.core.metrics import TASKS_ACKED, TASKS_NACKED, TASKS_PULLED, TASKS_SUBMITTED
+from app.core.payload_codec import decode_redis_payload, encode_redis_payload
 from app.core.redis_client import RedisLuaManager
 from app.core.subscriptions import (
     get_subscription_queue,
@@ -99,7 +100,7 @@ def build_task_hash_fields(
     *,
     queue: str,
     priority: int,
-    payload_json: str,
+    payload_value: str | bytes,
     scheduled_at: int,
     max_retries: int | None = None,
     lease_ttl: int | None = None,
@@ -116,11 +117,11 @@ def build_task_hash_fields(
     step: str | None = None,
     rerun_of_task_id: str | None = None,
     artifacts_json: str | None = None,
-) -> dict[str, str]:
-    fields: dict[str, str] = {
+) -> dict[str, str | bytes]:
+    fields: dict[str, str | bytes] = {
         "queue": queue,
         "priority": str(priority),
-        "payload": payload_json,
+        "payload": payload_value,
         "scheduled_at": str(scheduled_at),
     }
     if max_retries is not None:
@@ -163,6 +164,18 @@ def _decode(val: Any) -> str:
     if isinstance(val, bytes):
         return val.decode("utf-8")
     return str(val)
+
+
+def _decode_task_hash(raw: dict[Any, Any]) -> tuple[dict[str, str], bytes | str | None]:
+    decoded: dict[str, str] = {}
+    raw_payload: bytes | str | None = None
+    for k, v in raw.items():
+        key = _decode(k)
+        if key == "payload":
+            raw_payload = v
+        else:
+            decoded[key] = _decode(v)
+    return decoded, raw_payload
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -227,7 +240,7 @@ class _PreparedSubmission:
     now_ms: int
     scheduled: int
     scope_key: str | None
-    fields: dict[str, str]
+    fields: dict[str, str | bytes]
     row_fields: dict[str, Any]
 
 
@@ -261,6 +274,14 @@ class TaskDispatcher:
         self.settings = settings
         self.metadata_cache = metadata_cache
 
+    def _encode_payload(self, payload: Any) -> bytes:
+        return encode_redis_payload(
+            payload,
+            enabled=self.settings.redis_payload_compression_enabled,
+            threshold_bytes=self.settings.redis_payload_compression_threshold_bytes,
+            level=self.settings.redis_payload_compression_level,
+        )
+
     async def _enqueue_task(
         self,
         task_id: str,
@@ -268,7 +289,7 @@ class TaskDispatcher:
         priority: int,
         now_ms: int,
         scheduled_at_ms: int,
-        fields: dict[str, str],
+        fields: dict[str, str | bytes],
         *,
         idempotency_key: str | None = None,
         mode: str = "submit",
@@ -318,7 +339,7 @@ class TaskDispatcher:
 
     async def _enqueue_tasks_pipeline(
         self,
-        specs: list[tuple[str, str, int, int, int, dict[str, str], str | None, str]],
+        specs: list[tuple[str, str, int, int, int, dict[str, str | bytes], str | None, str]],
     ) -> list[tuple[str, str, bool]]:
         if not specs:
             return []
@@ -406,7 +427,7 @@ class TaskDispatcher:
         fields = build_task_hash_fields(
             queue=queue,
             priority=req.priority,
-            payload_json=json.dumps(req.payload, separators=(",", ":"), ensure_ascii=False),
+            payload_value=self._encode_payload(req.payload),
             scheduled_at=scheduled,
             max_retries=effective_max_retries,
             lease_ttl=effective_lease_seconds,
@@ -1008,7 +1029,7 @@ class TaskDispatcher:
                     task_id=tid,
                     queue=queue,
                     priority=int(_decode(row[2])),
-                    payload=json.loads(_decode(row[3])),
+                    payload=decode_redis_payload(row[3]),
                     retry_count=int(_decode(row[4])),
                     max_retries=int(_decode(row[5])),
                     lease_expire_at_ms=int(_decode(row[6])),
@@ -1329,7 +1350,7 @@ class TaskDispatcher:
                 full_snapshot = await self.redis.hgetall(self.redis_mgr.task_key(task_id))
                 if not full_snapshot:
                     raise HTTPException(409, "Task has no active lease")
-                decoded = {_decode(k): _decode(v) for k, v in full_snapshot.items()}
+                decoded, raw_payload = _decode_task_hash(full_snapshot)
                 if decoded.get("queue") != req.queue:
                     raise HTTPException(409, "Task has no active lease")
                 created_ms = int(
@@ -1341,7 +1362,7 @@ class TaskDispatcher:
                     priority=int(decoded.get("priority", 5)),
                     status="RUNNING",
                     idempotency_key=decoded.get("idempotency_key") or None,
-                    payload=json.loads(decoded.get("payload", "{}")),
+                    payload=decode_redis_payload(raw_payload),
                     receipt=None,
                     retry_count=int(decoded.get("retry_count", 0)),
                     dlq_retry_count=int(decoded.get("dlq_retry_count", 0)),
@@ -1774,7 +1795,7 @@ class TaskDispatcher:
         finished_at_ms: int,
         retry_count: int | None = None,
     ) -> None:
-        decoded = {_decode(k): _decode(v) for k, v in snapshot.items()}
+        decoded, raw_payload = _decode_task_hash(snapshot)
         created_ms = int(
             decoded.get("created_at_ms") or extract_uuid7_timestamp_ms(task_id) or finished_at_ms
         )
@@ -1786,7 +1807,7 @@ class TaskDispatcher:
                 "priority": int(decoded.get("priority", 5)),
                 "status": final_status,
                 "idempotency_key": decoded.get("idempotency_key") or None,
-                "payload": json.loads(decoded.get("payload", "{}")),
+                "payload": decode_redis_payload(raw_payload),
                 "receipt": receipt_dict,
                 "retry_count": rc,
                 "dlq_retry_count": int(decoded.get("dlq_retry_count", 0)),
@@ -1837,7 +1858,7 @@ class TaskDispatcher:
     async def _get_task(self, task_id: str) -> TaskDetailResponse:
         raw = await self.redis.hgetall(self.redis_mgr.task_key(task_id))
         if raw:
-            d = {_decode(k): _decode(v) for k, v in raw.items()}
+            d, raw_payload = _decode_task_hash(raw)
             redis_status = d["status"]
             redis_gen = int(d.get("lease_generation", 0))
             db_row = None
@@ -1873,7 +1894,7 @@ class TaskDispatcher:
                 queue=d["queue"],
                 priority=int(d.get("priority", 5)),
                 status=d["status"],
-                payload=json.loads(d.get("payload", "{}")),
+                payload=decode_redis_payload(raw_payload),
                 receipt=json.loads(d["receipt"]) if d.get("receipt") else None,
                 retry_count=int(d.get("retry_count", 0)),
                 dlq_retry_count=int(d.get("dlq_retry_count", 0)),
@@ -2601,7 +2622,7 @@ class TaskDispatcher:
             fields = build_task_hash_fields(
                 queue=detail.queue,
                 priority=priority,
-                payload_json=json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
+                payload_value=self._encode_payload(payload),
                 scheduled_at=scheduled_at,
                 max_retries=row.max_retries if row and row.max_retries is not None else None,
                 lease_ttl=row.lease_seconds if row and row.lease_seconds is not None else None,

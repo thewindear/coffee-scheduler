@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     redis_key_prefix: str = "cs"
     delay_shard_count: int = 16
+    redis_payload_compression_enabled: bool = True
+    redis_payload_compression_threshold_bytes: int = Field(default=512, ge=0)
+    redis_payload_compression_level: int = Field(default=1, ge=1, le=9)
 
     mysql_dsn: str = "mysql+asyncmy://root:coffee_dev_password@127.0.0.1:3306/coffee_scheduler"
     db_pool_size: int = 20
