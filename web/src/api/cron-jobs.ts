@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import type { TaskSubmitResponse } from './tasks'
 
 export interface CronJobResponse {
   id: number
@@ -76,4 +77,9 @@ export async function updateCronJob(
 
 export async function deleteCronJob(jobId: number): Promise<void> {
   await apiClient.delete(`/api/v1/cron-jobs/${jobId}`)
+}
+
+export async function triggerCronJob(jobId: number): Promise<TaskSubmitResponse> {
+  const response = await apiClient.post<TaskSubmitResponse>(`/api/v1/cron-jobs/${jobId}/trigger`)
+  return response.data
 }

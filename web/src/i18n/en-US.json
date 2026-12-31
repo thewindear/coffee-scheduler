@@ -527,6 +527,7 @@
     "create": "Create Cron Job",
     "edit": "Edit Cron Job",
     "editAction": "Edit",
+    "triggerAction": "Run Once",
     "permissionDeniedTitle": "Access Denied to Cron Jobs",
     "permissionDeniedDesc": "Your token lacks the cron_read permission required to view scheduled jobs.",
     "errorBanner": "Failed to load cron jobs. Please try again.",
@@ -585,6 +586,14 @@
       "cronInvalid": "Cron expression is invalid",
       "payloadMustBeObject": "Payload must be a valid JSON object ({...})"
     },
+    "triggerDialog": {
+      "title": "Run Cron Job Once",
+      "description": "This will immediately enqueue a new task using the saved configuration without changing its enabled state or next scheduled run time.",
+      "jobName": "Job Name",
+      "queue": "Target Queue",
+      "payload": "Task Payload",
+      "confirm": "Run Now"
+    },
     "deleteDialog": {
       "title": "Delete Cron Job",
       "description": "Are you sure you want to delete cron job \"{{name}}\"? It will no longer trigger automatically."
@@ -594,7 +603,9 @@
       "updated": "Cron job updated",
       "toggledOn": "Enabled cron job \"{{name}}\"",
       "toggledOff": "Disabled cron job \"{{name}}\"",
-      "deleted": "Cron job \"{{name}}\" deleted"
+      "deleted": "Cron job \"{{name}}\" deleted",
+      "triggered": "Triggered cron job \"{{name}}\" (Task ID: {{taskId}})",
+      "viewTask": "View Task"
     }
   },
   "eventTypes": {

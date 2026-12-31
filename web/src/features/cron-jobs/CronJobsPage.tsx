@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { AlertTriangle, Pencil, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
+import { AlertTriangle, Pencil, Play, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
 import { type FormEvent, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -8,6 +9,7 @@ import {
   type CronJobResponse,
   deleteCronJob,
   listCronJobs,
+  triggerCronJob,
   updateCronJob,
 } from '@/api/cron-jobs'
 import { DataTable } from '@/components/common/DataTable'
@@ -42,6 +44,7 @@ type EnabledFilterValue = '__all__' | 'true' | 'false'
 
 export function CronJobsPage() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const identity = useAuthStore((s) => s.identity)
   const locale = useUiStore((s) => s.locale)
@@ -49,6 +52,8 @@ export function CronJobsPage() {
 
   const canRead = hasPermission(identity, 'cron_read')
   const canManage = hasPermission(identity, 'cron_manage')
+  const canTrigger = canManage && hasPermission(identity, 'submit')
+  const canReadTasks = hasPermission(identity, 'task_read')
 
   const [queueInput, setQueueInput] = useState('')
   const [appliedQueue, setAppliedQueue] = useState('')
@@ -56,6 +61,7 @@ export function CronJobsPage() {
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingJob, setEditingJob] = useState<CronJobResponse | null>(null)
+  const [triggerTarget, setTriggerTarget] = useState<CronJobResponse | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<CronJobResponse | null>(null)
   const [togglingId, setTogglingId] = useState<number | null>(null)
 
@@ -102,6 +108,28 @@ export function CronJobsPage() {
       void queryClient.invalidateQueries({ queryKey: ['cron-jobs'] })
       toast.success(t('cronJobs.toast.deleted', { name: job.name }))
       setDeleteTarget(null)
+    },
+    onError: (err) => {
+      toast.error(extractApiDetail(err, t('errors.unknown')))
+    },
+  })
+
+  const triggerMutation = useMutation({
+    mutationFn: (job: CronJobResponse) => triggerCronJob(job.id),
+    onSuccess: (data, job) => {
+      setTriggerTarget(null)
+      toast.success(
+        t('cronJobs.toast.triggered', { name: job.name, taskId: data.task_id }),
+        canReadTasks
+          ? {
+              action: {
+                label: t('cronJobs.toast.viewTask'),
+                onClick: () =>
+                  void navigate({ to: '/tasks', search: { task_id: data.task_id } }),
+              },
+            }
+          : undefined,
+      )
     },
     onError: (err) => {
       toast.error(extractApiDetail(err, t('errors.unknown')))
@@ -233,6 +261,17 @@ export function CronJobsPage() {
               header: t('common.actions'),
               cell: ({ row }: { row: { original: CronJobResponse } }) => (
                 <div className="flex items-center gap-1">
+                  {canTrigger && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setTriggerTarget(row.original)}
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      <span>{t('cronJobs.triggerAction')}</span>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
@@ -258,7 +297,7 @@ export function CronJobsPage() {
           ]
         : []),
     ],
-    [t, locale, canManage, togglingId, toggleMutation],
+    [t, locale, canManage, canTrigger, togglingId, toggleMutation],
   )
 
   if (!canRead) {
@@ -373,6 +412,59 @@ export function CronJobsPage() {
       />
 
       <CronJobDrawer open={drawerOpen} onOpenChange={setDrawerOpen} editingJob={editingJob} />
+
+      <Dialog
+        open={triggerTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !triggerMutation.isPending) setTriggerTarget(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('cronJobs.triggerDialog.title')}</DialogTitle>
+            <DialogDescription>{t('cronJobs.triggerDialog.description')}</DialogDescription>
+          </DialogHeader>
+          {triggerTarget && (
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
+                <span className="text-muted-foreground">{t('cronJobs.triggerDialog.jobName')}</span>
+                <span className="font-mono text-xs font-medium break-all">
+                  {triggerTarget.name}
+                </span>
+                <span className="text-muted-foreground">{t('cronJobs.triggerDialog.queue')}</span>
+                <div>
+                  <Badge variant="outline" className="font-mono text-xs">
+                    {triggerTarget.queue}
+                  </Badge>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-muted-foreground">{t('cronJobs.triggerDialog.payload')}</div>
+                <pre className="max-h-60 overflow-auto rounded-md border bg-muted/50 p-3 font-mono text-xs">
+                  {JSON.stringify(triggerTarget.payload ?? {}, null, 2)}
+                </pre>
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setTriggerTarget(null)}
+              disabled={triggerMutation.isPending}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              disabled={triggerMutation.isPending || !triggerTarget}
+              onClick={() => triggerTarget && triggerMutation.mutate(triggerTarget)}
+            >
+              {triggerMutation.isPending ? t('common.loading') : t('cronJobs.triggerDialog.confirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <DialogContent>

@@ -1,16 +1,20 @@
 import asyncio
+import json
+import logging
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from prometheus_client.parser import text_string_to_metric_families
 from sqlalchemy import update
 
-from app.core.access import Identity
-from app.models.tables import CronJob
+from app.core.access import Grant, Identity
+from app.models.tables import CronJob, SubscriptionQueue
 from app.schemas.tasks import TaskSubmitRequest
 from app.services.flusher import AsyncFlusher
+from tests.conftest import seed_service
 
 
 async def test_scripts_are_preloaded_and_recover_after_script_flush(app_bundle):
@@ -262,3 +266,156 @@ async def test_flusher_retries_failed_batch_before_later_records(monkeypatch):
     finally:
         await flusher.stop()
     assert [attempted.get_nowait() for _ in range(3)] == ["1", "1", "2"]
+
+
+async def test_trigger_cron_job_enabled_and_disabled_without_mutating_rule(app_bundle, caplog):
+    app, client, redis, _ = app_bundle
+    payload = {"job": "nightly", "batch": 42}
+    created = await client.post(
+        "/api/v1/cron-jobs",
+        json={
+            "name": "manual-enabled",
+            "queue": "cron-manual-q",
+            "business_id": "biz-a",
+            "priority": 7,
+            "cron_expr": "0 2 * * *",
+            "payload": payload,
+            "max_retries": 5,
+            "lease_seconds": 120,
+            "enabled": True,
+        },
+    )
+    assert created.status_code == 201
+    job_data = created.json()
+    job_id = job_data["id"]
+
+    with caplog.at_level(logging.INFO, logger="app.api.v1.cron_jobs"):
+        first = await client.post(f"/api/v1/cron-jobs/{job_id}/trigger")
+        second = await client.post(f"/api/v1/cron-jobs/{job_id}/trigger")
+
+    assert first.status_code == 201
+    assert second.status_code == 201
+    body_1 = first.json()
+    body_2 = second.json()
+    assert body_1["task_id"] != body_2["task_id"]
+    assert body_1["deduplicated"] is False
+    assert body_2["deduplicated"] is False
+    assert body_1["queue"] == "cron-manual-q"
+    assert body_1["business_id"] == "biz-a"
+    assert await redis.zcard(app.state.redis_mgr.ready_key("cron-manual-q")) == 2
+
+    task_hash = await redis.hgetall(app.state.redis_mgr.task_key(body_1["task_id"]))
+    assert task_hash[b"priority"] == b"7"
+    assert task_hash[b"max_retries"] == b"5"
+    assert task_hash[b"lease_ttl"] == b"120"
+    assert json.loads(task_hash[b"payload"].decode("utf-8")) == payload
+
+    after = (await client.get(f"/api/v1/cron-jobs/{job_id}")).json()
+    assert after["enabled"] is True
+    assert after["next_run_at"] == job_data["next_run_at"]
+    assert after["version"] == job_data["version"]
+
+    manual_logs = [
+        record for record in caplog.records if record.getMessage() == "cron_manual_triggered"
+    ]
+    assert len(manual_logs) == 2
+    assert manual_logs[0].fields == {
+        "cron_job_id": job_id,
+        "cron_name": "manual-enabled",
+        "task_id": body_1["task_id"],
+        "queue": "cron-manual-q",
+        "business_id": "biz-a",
+        "triggered_by": "test-admin",
+    }
+
+    # Disabled cron job can still be triggered manually without altering state or schedule
+    disabled = await client.post(
+        "/api/v1/cron-jobs",
+        json={
+            "name": "manual-disabled",
+            "queue": "cron-manual-disabled-q",
+            "cron_expr": "0 3 * * *",
+            "payload": {"mode": "dry"},
+            "enabled": False,
+        },
+    )
+    assert disabled.status_code == 201
+    disabled_data = disabled.json()
+    triggered_disabled = await client.post(f"/api/v1/cron-jobs/{disabled_data['id']}/trigger")
+    assert triggered_disabled.status_code == 201
+    assert triggered_disabled.json()["deduplicated"] is False
+    assert await redis.zcard(app.state.redis_mgr.ready_key("cron-manual-disabled-q")) == 1
+
+    disabled_after = (await client.get(f"/api/v1/cron-jobs/{disabled_data['id']}")).json()
+    assert disabled_after["enabled"] is False
+    assert disabled_after["next_run_at"] == disabled_data["next_run_at"]
+    assert disabled_after["version"] == disabled_data["version"]
+
+
+async def test_trigger_cron_job_permissions_subscription_queue_and_404(app_bundle):
+    app, admin_client, redis, _ = app_bundle
+
+    # Non-existent job returns 404
+    missing = await admin_client.post("/api/v1/cron-jobs/999999/trigger")
+    assert missing.status_code == 404
+
+    created = await admin_client.post(
+        "/api/v1/cron-jobs",
+        json={
+            "name": "perm-cron",
+            "queue": "perm-q",
+            "business_id": "biz-perm",
+            "cron_expr": "0 4 * * *",
+        },
+    )
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+
+    _, cron_only_headers = await seed_service(
+        app,
+        "cron-only",
+        business="biz-perm",
+        grants=(Grant("cron_manage", "biz-perm", "perm-q"),),
+    )
+    _, submit_only_headers = await seed_service(
+        app,
+        "submit-only",
+        business="biz-perm",
+        grants=(Grant("submit", "biz-perm", "perm-q"),),
+    )
+    _, both_headers = await seed_service(
+        app,
+        "cron-and-submit",
+        business="biz-perm",
+        grants=(
+            Grant("cron_manage", "biz-perm", "perm-q"),
+            Grant("submit", "biz-perm", "perm-q"),
+        ),
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as anon:
+        assert (
+            await anon.post(f"/api/v1/cron-jobs/{job_id}/trigger", headers=cron_only_headers)
+        ).status_code == 403
+        assert (
+            await anon.post(f"/api/v1/cron-jobs/{job_id}/trigger", headers=submit_only_headers)
+        ).status_code == 403
+        ok = await anon.post(f"/api/v1/cron-jobs/{job_id}/trigger", headers=both_headers)
+        assert ok.status_code == 201
+        assert await redis.zcard(app.state.redis_mgr.ready_key("perm-q")) == 1
+
+    # Target queue becomes a subscription target queue -> 403
+    async with app.state.session_factory.begin() as session:
+        session.add(
+            SubscriptionQueue(
+                queue="perm-q",
+                business_id="biz-perm",
+                recipient_service="cron-and-submit",
+            )
+        )
+    cache = getattr(app.state, "metadata_cache", None)
+    if cache is not None:
+        cache.invalidate_subscription_queue("perm-q")
+    forbidden_sub = await admin_client.post(f"/api/v1/cron-jobs/{job_id}/trigger")
+    assert forbidden_sub.status_code == 403

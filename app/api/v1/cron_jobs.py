@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 
 from croniter import croniter
@@ -8,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import AuthenticatedRoute, get_dispatcher, get_identity, get_session_factory
 from app.core.access import Identity, forbidden, load_identity
+from app.core.logging import log_event
 from app.models.tables import CronJob, ServiceIdentity
 from app.schemas.cron_jobs import CronJobCreate, CronJobResponse, CronJobUpdate
-from app.schemas.tasks import TaskSubmitRequest
+from app.schemas.tasks import TaskSubmitRequest, TaskSubmitResponse
 from app.services.dispatcher import TaskDispatcher
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/cron-jobs", tags=["cron-jobs"], route_class=AuthenticatedRoute)
 
 
@@ -143,6 +146,52 @@ async def update_cron_job(
         await session.commit()
         await session.refresh(job)
         return CronJobResponse.model_validate(job)
+
+
+@router.post(
+    "/{job_id}/trigger",
+    response_model=TaskSubmitResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def trigger_cron_job(
+    job_id: int,
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+    identity: Identity = Depends(get_identity),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> TaskSubmitResponse:
+    async with session_factory() as session:
+        job = await session.get(CronJob, job_id)
+        if not job:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cron job not found")
+        identity.require("cron_manage", job.business_id, job.queue)
+        job_id_val = job.id
+        job_name = job.name
+        job_queue = job.queue
+        job_business_id = job.business_id
+        request = TaskSubmitRequest(
+            queue=job.queue,
+            business_id=job.business_id,
+            payload=job.payload,
+            priority=job.priority,
+            max_retries=job.max_retries,
+            lease_seconds=job.lease_seconds,
+        )
+        route = await dispatcher.submission_route(
+            request, identity, session, use_home_business=False
+        )
+    resp = await dispatcher.submit_task(request, identity=identity, route=route)
+    log_event(
+        logger,
+        logging.INFO,
+        "cron_manual_triggered",
+        cron_job_id=job_id_val,
+        cron_name=job_name,
+        task_id=resp.task_id,
+        queue=job_queue,
+        business_id=job_business_id,
+        triggered_by=identity.service_name,
+    )
+    return resp
 
 
 @router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
