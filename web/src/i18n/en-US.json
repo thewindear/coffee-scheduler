@@ -1032,5 +1032,24 @@
       "error": "Error",
       "none": "None"
     }
+  },
+  "artifacts": {
+    "payloadTitle": "Payload Artifacts",
+    "receiptTitle": "Receipt Artifacts",
+    "emitEventTitle": "Emitted Event Artifacts",
+    "preview": "Preview",
+    "previewTitle": "Artifact Preview",
+    "download": "Download",
+    "downloadOriginal": "Download Original File",
+    "close": "Close",
+    "decompressed": "Decompressed",
+    "truncatedWarning": "Content exceeds preview size limit and has been truncated. Please download the original file to view all content.",
+    "unsupportedMessage": "This artifact is binary or non-UTF-8 content and cannot be previewed inline. Please download the original file.",
+    "popupBlocked": "Browser blocked the new tab popup. Use the link or copy action below.",
+    "popupBlockedHint": "Download popup blocked by browser:",
+    "openLink": "Open Link",
+    "copyLink": "Copy Link",
+    "downloadFailed": "Failed to generate artifact download URL",
+    "previewFailed": "Failed to preview artifact"
   }
 }

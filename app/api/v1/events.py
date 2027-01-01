@@ -1,7 +1,12 @@
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.api.deps import AuthenticatedRoute, get_dispatcher, get_identity
+from app.api.deps import AuthenticatedRoute, get_artifact_storage, get_dispatcher, get_identity
 from app.core.access import Identity
+from app.schemas.artifacts import (
+    ArtifactAccessRequest,
+    ArtifactDownloadUrlResponse,
+    ArtifactPreviewResponse,
+)
 from app.schemas.delivery import (
     KafkaReceiptBatchRequest,
     KafkaReceiptBatchResponse,
@@ -18,6 +23,7 @@ from app.schemas.events import (
     EventListResponse,
     TraceResponse,
 )
+from app.services.artifact_storage import ArtifactStorageService, find_owned_artifact
 from app.services.delivery_dispatcher import DeliveryDispatcher
 from app.services.dispatcher import TaskDispatcher
 
@@ -91,6 +97,38 @@ async def get_event_artifacts(
     delivery_dispatcher: DeliveryDispatcher = Depends(get_delivery_dispatcher),
 ) -> EventArtifactsResponse:
     return await delivery_dispatcher.get_event_artifacts(event_id, identity)
+
+
+@router.post(
+    "/events/{event_id}/artifacts/download-url",
+    response_model=ArtifactDownloadUrlResponse,
+)
+async def create_event_artifact_download_url(
+    event_id: str,
+    req: ArtifactAccessRequest,
+    identity: Identity = Depends(get_identity),
+    delivery_dispatcher: DeliveryDispatcher = Depends(get_delivery_dispatcher),
+    artifact_storage: ArtifactStorageService = Depends(get_artifact_storage),
+) -> ArtifactDownloadUrlResponse:
+    event_artifacts = await delivery_dispatcher.get_event_artifacts(event_id, identity)
+    artifact = find_owned_artifact(event_artifacts.artifacts, req.storage, req.uri)
+    return artifact_storage.presign_download_url(artifact)
+
+
+@router.post(
+    "/events/{event_id}/artifacts/preview",
+    response_model=ArtifactPreviewResponse,
+)
+async def preview_event_artifact(
+    event_id: str,
+    req: ArtifactAccessRequest,
+    identity: Identity = Depends(get_identity),
+    delivery_dispatcher: DeliveryDispatcher = Depends(get_delivery_dispatcher),
+    artifact_storage: ArtifactStorageService = Depends(get_artifact_storage),
+) -> ArtifactPreviewResponse:
+    event_artifacts = await delivery_dispatcher.get_event_artifacts(event_id, identity)
+    artifact = find_owned_artifact(event_artifacts.artifacts, req.storage, req.uri)
+    return await artifact_storage.fetch_preview(artifact)
 
 
 @router.post(

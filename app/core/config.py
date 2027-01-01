@@ -87,6 +87,15 @@ class Settings(BaseSettings):
     webhook_secret_encryption_key: str = ""
     webhook_deliver_interval_ms: int = Field(default=100, ge=10)
 
+    cos_secret_id: str = ""
+    cos_secret_key: str = ""
+    cos_bucket: str = ""
+    cos_region: str = ""
+    cos_domain: str = ""
+    cos_scheme: str = "https"
+    cos_presign_expires_seconds: int = Field(default=300, ge=1, le=86400)
+    cos_preview_max_bytes: int = Field(default=2097152, ge=1024)
+
     log_level: str = "INFO"
     log_format: str = "text"
     web_dist_dir: str = "web/dist"
@@ -105,6 +114,14 @@ class Settings(BaseSettings):
         normalized = value.strip().lower()
         if normalized not in {"text", "json"}:
             raise ValueError(f"Unsupported LOG_FORMAT: {value}")
+        return normalized
+
+    @field_validator("cos_scheme")
+    @classmethod
+    def validate_cos_scheme(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"http", "https"}:
+            raise ValueError(f"Unsupported COS_SCHEME: {value}")
         return normalized
 
     @field_validator("trusted_proxy_ips")

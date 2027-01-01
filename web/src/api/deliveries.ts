@@ -6,6 +6,29 @@ export interface ArtifactRef {
   meta: Record<string, unknown>
 }
 
+export interface ArtifactAccessRequest {
+  storage: string
+  uri: string
+}
+
+export interface ArtifactDownloadUrlResponse {
+  url: string
+  expires_in_seconds: number
+  filename: string
+}
+
+export interface ArtifactPreviewResponse {
+  kind: 'json' | 'text' | 'unsupported'
+  filename: string
+  content_type: string | null
+  decompressed: boolean
+  truncated: boolean
+  size_bytes: number
+  json_value: unknown
+  text_value: string | null
+  message: string | null
+}
+
 export interface TargetTaskTrace {
   task_id: string
   status: string

@@ -10,6 +10,7 @@ from app.core.access import Identity, authenticate_cached
 from app.core.config import Settings
 from app.core.logging import log_event
 from app.core.metadata_cache import MetadataCache
+from app.services.artifact_storage import ArtifactStorageService
 from app.services.dispatcher import TaskDispatcher
 from app.services.kafka_publisher import KafkaClientProtocol
 
@@ -35,6 +36,10 @@ def get_app_settings(request: Request) -> Settings:
 
 def get_kafka_client(request: Request) -> KafkaClientProtocol | None:
     return getattr(request.app.state, "kafka_client", None)
+
+
+def get_artifact_storage(request: Request) -> ArtifactStorageService:
+    return request.app.state.artifact_storage
 
 
 async def get_identity(

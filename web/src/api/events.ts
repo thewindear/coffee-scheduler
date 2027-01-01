@@ -1,6 +1,14 @@
 import { apiClient } from './client'
-import type { ArtifactRef, DispatchTraceItem } from './deliveries'
+import type {
+  ArtifactAccessRequest,
+  ArtifactDownloadUrlResponse,
+  ArtifactPreviewResponse,
+  ArtifactRef,
+  DispatchTraceItem,
+} from './deliveries'
 import type { TaskDetailResponse } from './tasks'
+
+export type { ArtifactAccessRequest, ArtifactDownloadUrlResponse, ArtifactPreviewResponse }
 
 export interface EventEmitRequest {
   event_type: string
@@ -93,6 +101,27 @@ export async function fetchEventDeliveries(eventId: string) {
 
 export async function fetchEventArtifacts(eventId: string) {
   return (await apiClient.get<EventArtifactsResponse>(`${eventPath(eventId)}/artifacts`)).data
+}
+
+export async function createEventArtifactDownloadUrl(
+  eventId: string,
+  req: ArtifactAccessRequest,
+): Promise<ArtifactDownloadUrlResponse> {
+  return (
+    await apiClient.post<ArtifactDownloadUrlResponse>(
+      `${eventPath(eventId)}/artifacts/download-url`,
+      req,
+    )
+  ).data
+}
+
+export async function previewEventArtifact(
+  eventId: string,
+  req: ArtifactAccessRequest,
+): Promise<ArtifactPreviewResponse> {
+  return (
+    await apiClient.post<ArtifactPreviewResponse>(`${eventPath(eventId)}/artifacts/preview`, req)
+  ).data
 }
 
 export async function fetchTrace(traceId: string) {

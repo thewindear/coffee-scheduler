@@ -1,7 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useState } from 'react'
-import { fetchEvent, fetchEventArtifacts, fetchEventDeliveries } from '@/api/events'
+import {
+  createEventArtifactDownloadUrl,
+  fetchEvent,
+  fetchEventArtifacts,
+  fetchEventDeliveries,
+  previewEventArtifact,
+} from '@/api/events'
+import { ArtifactList } from '@/components/common/ArtifactList'
 import { JsonViewer } from '@/components/common/JsonViewer'
 import { TimeDisplay } from '@/components/common/TimeDisplay'
 import {
@@ -97,6 +104,23 @@ export function EventDetailDrawer({ eventId, onClose }: { eventId: string; onClo
                   {artifacts.data.artifact_deleted
                     ? t('tasks.drawer.artifactDeleted')
                     : artifacts.data.artifact_expired && t('tasks.drawer.artifactExpired')}
+                  {artifacts.data.artifacts.length > 0 && (
+                    <ArtifactList
+                      artifacts={artifacts.data.artifacts}
+                      onDownloadUrl={(artifact) =>
+                        createEventArtifactDownloadUrl(eventId, {
+                          storage: artifact.storage,
+                          uri: artifact.uri,
+                        })
+                      }
+                      onPreview={(artifact) =>
+                        previewEventArtifact(eventId, {
+                          storage: artifact.storage,
+                          uri: artifact.uri,
+                        })
+                      }
+                    />
+                  )}
                   <JsonViewer value={artifacts.data.artifacts} />
                 </>
               )}

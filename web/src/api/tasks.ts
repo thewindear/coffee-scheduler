@@ -1,4 +1,11 @@
 import { apiClient } from './client'
+import type {
+  ArtifactAccessRequest,
+  ArtifactDownloadUrlResponse,
+  ArtifactPreviewResponse,
+} from './deliveries'
+
+export type { ArtifactAccessRequest, ArtifactDownloadUrlResponse, ArtifactPreviewResponse }
 
 export interface TaskDetailResponse {
   task_id: string
@@ -113,6 +120,28 @@ export async function retryTask(
 export async function deleteTask(taskId: string): Promise<TaskDeleteResponse> {
   const response = await apiClient.delete<TaskDeleteResponse>(
     `/api/v1/tasks/${encodeURIComponent(taskId)}`,
+  )
+  return response.data
+}
+
+export async function createTaskArtifactDownloadUrl(
+  taskId: string,
+  req: ArtifactAccessRequest,
+): Promise<ArtifactDownloadUrlResponse> {
+  const response = await apiClient.post<ArtifactDownloadUrlResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts/download-url`,
+    req,
+  )
+  return response.data
+}
+
+export async function previewTaskArtifact(
+  taskId: string,
+  req: ArtifactAccessRequest,
+): Promise<ArtifactPreviewResponse> {
+  const response = await apiClient.post<ArtifactPreviewResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts/preview`,
+    req,
   )
   return response.data
 }

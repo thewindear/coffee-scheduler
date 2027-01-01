@@ -1032,5 +1032,24 @@
       "error": "错误信息",
       "none": "无"
     }
+  },
+  "artifacts": {
+    "payloadTitle": "Payload 产物",
+    "receiptTitle": "回执产物",
+    "emitEventTitle": "触发事件产物",
+    "preview": "预览",
+    "previewTitle": "产物预览",
+    "download": "下载",
+    "downloadOriginal": "下载原文件",
+    "close": "关闭",
+    "decompressed": "已解压",
+    "truncatedWarning": "内容超过预览大小限制，已截断显示。请下载原文件查看完整内容。",
+    "unsupportedMessage": "该产物为二进制或非 UTF-8 内容，暂不支持在线预览，请下载原文件查看。",
+    "popupBlocked": "浏览器拦截了新标签页弹窗，请点击下方链接或复制地址打开。",
+    "popupBlockedHint": "下载窗口被浏览器拦截：",
+    "openLink": "打开链接",
+    "copyLink": "复制链接",
+    "downloadFailed": "获取产物下载链接失败",
+    "previewFailed": "预览产物内容失败"
   }
 }

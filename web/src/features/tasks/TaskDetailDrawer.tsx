@@ -14,7 +14,15 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Link } from '@tanstack/react-router'
 import { TraceTimeline } from '@/features/events/TraceTimeline'
-import { type TaskRetryRequest, deleteTask, fetchTaskDetail, retryTask } from '@/api/tasks'
+import {
+  type TaskRetryRequest,
+  createTaskArtifactDownloadUrl,
+  deleteTask,
+  fetchTaskDetail,
+  previewTaskArtifact,
+  retryTask,
+} from '@/api/tasks'
+import { ArtifactList, extractArtifactRefs } from '@/components/common/ArtifactList'
 import { JsonEditor } from '@/components/common/JsonEditor'
 import { JsonViewer } from '@/components/common/JsonViewer'
 import { StatusBadge } from '@/components/common/StatusBadge'
@@ -288,6 +296,13 @@ export function TaskDetailDrawer({
   const receiptErrorMessage = readStringField(detail?.receipt, 'error_message')
   const receiptDurationMs = readNumberField(detail?.receipt, 'duration_ms')
   const receiptRetryable = readBooleanField(detail?.receipt, 'retryable')
+  const payloadArtifacts = extractArtifactRefs(detail?.payload?.artifacts)
+  const receiptArtifacts = extractArtifactRefs(detail?.receipt?.artifacts)
+  const emitEventRaw =
+    detail?.receipt && typeof detail.receipt.emit_event === 'object' && detail.receipt.emit_event !== null
+      ? (detail.receipt.emit_event as Record<string, unknown>)
+      : null
+  const emitEventArtifacts = extractArtifactRefs(emitEventRaw?.artifacts)
 
   const renderTaskLinkButton = (targetId: string | null | undefined) => {
     if (!targetId) return <span className="text-muted-foreground">-</span>
@@ -475,6 +490,25 @@ export function TaskDetailDrawer({
                     </MetadataRow>
                   </div>
 
+                  {payloadArtifacts.length > 0 && (
+                    <ArtifactList
+                      title={t('artifacts.payloadTitle')}
+                      artifacts={payloadArtifacts}
+                      onDownloadUrl={(artifact) =>
+                        createTaskArtifactDownloadUrl(detail.task_id, {
+                          storage: artifact.storage,
+                          uri: artifact.uri,
+                        })
+                      }
+                      onPreview={(artifact) =>
+                        previewTaskArtifact(detail.task_id, {
+                          storage: artifact.storage,
+                          uri: artifact.uri,
+                        })
+                      }
+                    />
+                  )}
+
                   <div className="space-y-1.5">
                     <h3 className="text-xs font-semibold text-muted-foreground">
                       {t('tasks.drawer.payloadTitle')}
@@ -523,6 +557,44 @@ export function TaskDetailDrawer({
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {receiptArtifacts.length > 0 && (
+                    <ArtifactList
+                      title={t('artifacts.receiptTitle')}
+                      artifacts={receiptArtifacts}
+                      onDownloadUrl={(artifact) =>
+                        createTaskArtifactDownloadUrl(detail.task_id, {
+                          storage: artifact.storage,
+                          uri: artifact.uri,
+                        })
+                      }
+                      onPreview={(artifact) =>
+                        previewTaskArtifact(detail.task_id, {
+                          storage: artifact.storage,
+                          uri: artifact.uri,
+                        })
+                      }
+                    />
+                  )}
+
+                  {emitEventArtifacts.length > 0 && (
+                    <ArtifactList
+                      title={t('artifacts.emitEventTitle')}
+                      artifacts={emitEventArtifacts}
+                      onDownloadUrl={(artifact) =>
+                        createTaskArtifactDownloadUrl(detail.task_id, {
+                          storage: artifact.storage,
+                          uri: artifact.uri,
+                        })
+                      }
+                      onPreview={(artifact) =>
+                        previewTaskArtifact(detail.task_id, {
+                          storage: artifact.storage,
+                          uri: artifact.uri,
+                        })
+                      }
+                    />
                   )}
 
                   <div className="space-y-1.5">

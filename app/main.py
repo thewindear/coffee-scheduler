@@ -31,6 +31,7 @@ from app.core.logging import configure_logging, log_event, request_id_var, sanit
 from app.core.metadata_cache import MetadataCache
 from app.core.metrics import refresh_queue_metrics
 from app.core.redis_client import RedisLuaManager
+from app.services.artifact_storage import ArtifactStorageService
 from app.services.delivery_dispatcher import DeliveryDispatcher
 from app.services.dispatcher import TaskDispatcher
 from app.services.flusher import AsyncFlusher
@@ -57,6 +58,7 @@ def create_app(
     db_engine: AsyncEngine | None = None,
     kafka_client: KafkaClientProtocol | None = None,
     webhook_publisher: WebhookPublisherProtocol | None = None,
+    artifact_storage: ArtifactStorageService | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     configure_logging(cfg.log_level, cfg.log_format)
@@ -138,6 +140,7 @@ def create_app(
         app.state.scheduler = scheduler
         app.state.kafka_client = k_client
         app.state.webhook_publisher = w_publisher
+        app.state.artifact_storage = artifact_storage or ArtifactStorageService(cfg)
 
         await metadata_cache.start()
         flusher.start()

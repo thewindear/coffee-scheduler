@@ -7,9 +7,21 @@ from fastapi.responses import Response
 from fastapi.routing import APIRoute
 from starlette.types import Message
 
-from app.api.deps import AuthenticatedRoute, bearer, client_ip, get_dispatcher, get_identity
+from app.api.deps import (
+    AuthenticatedRoute,
+    bearer,
+    client_ip,
+    get_artifact_storage,
+    get_dispatcher,
+    get_identity,
+)
 from app.core.access import Identity
 from app.core.logging import log_event
+from app.schemas.artifacts import (
+    ArtifactAccessRequest,
+    ArtifactDownloadUrlResponse,
+    ArtifactPreviewResponse,
+)
 from app.schemas.tasks import (
     DlqBatchDeleteRequest,
     DlqBatchDeleteResponse,
@@ -32,6 +44,11 @@ from app.schemas.tasks import (
     TaskRetryRequest,
     TaskSubmitRequest,
     TaskSubmitResponse,
+)
+from app.services.artifact_storage import (
+    ArtifactStorageService,
+    extract_task_artifacts,
+    find_owned_artifact,
 )
 from app.services.dispatcher import TaskDispatcher
 
@@ -146,6 +163,38 @@ async def get_task(
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
 ) -> TaskDetailResponse:
     return await dispatcher.get_task(task_id, identity)
+
+
+@router.post(
+    "/tasks/{task_id}/artifacts/download-url",
+    response_model=ArtifactDownloadUrlResponse,
+)
+async def create_task_artifact_download_url(
+    task_id: str,
+    req: ArtifactAccessRequest,
+    identity: Identity = Depends(get_identity),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+    artifact_storage: ArtifactStorageService = Depends(get_artifact_storage),
+) -> ArtifactDownloadUrlResponse:
+    task = await dispatcher.get_task(task_id, identity)
+    artifact = find_owned_artifact(extract_task_artifacts(task), req.storage, req.uri)
+    return artifact_storage.presign_download_url(artifact)
+
+
+@router.post(
+    "/tasks/{task_id}/artifacts/preview",
+    response_model=ArtifactPreviewResponse,
+)
+async def preview_task_artifact(
+    task_id: str,
+    req: ArtifactAccessRequest,
+    identity: Identity = Depends(get_identity),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+    artifact_storage: ArtifactStorageService = Depends(get_artifact_storage),
+) -> ArtifactPreviewResponse:
+    task = await dispatcher.get_task(task_id, identity)
+    artifact = find_owned_artifact(extract_task_artifacts(task), req.storage, req.uri)
+    return await artifact_storage.fetch_preview(artifact)
 
 
 @router.get("/tasks", response_model=TaskListResponse)
